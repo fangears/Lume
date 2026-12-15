@@ -298,10 +298,11 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         g.action=b.action;
         g.down=i==state.pressed;
         if (g.action==Action::Switch) {
-            if (b.index<0 || size_t(b.index)>=m.windows.size()) return false;
-            g.active=m.windows[b.index].isActive;
+            const auto* item=m.DockItem(b.index);
+            if (!item) return false;
+            g.active=item->isActive;
             if (b.index==m.explorer) g.action=Action::Directory;
-            else g.image=b.dockSlot>=0?m.DockIcon(b.dockSlot):m.windows[b.index].icon;
+            else g.image=b.dockSlot>=0?m.DockIcon(b.dockSlot):item->icon;
         } else if (g.action==Action::LaunchPin) {
             g.action=Action::Switch;
             g.image=m.DockIcon(b.index);

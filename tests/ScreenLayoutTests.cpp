@@ -53,6 +53,91 @@ void CheckPage(const Layout& page,int height) {
         bottom=card.bottom();
     }
 }
+
+void CheckLocalFront(HMONITOR a,HMONITOR b,HMONITOR c,bool automatic) {
+    Model m;
+    m.displays={a,b,c};
+    m.stageMode=automatic;
+    std::vector<WindowItem> items{
+        Window(10,a,L"C:\\Shared.exe"),Window(11,a),Window(12,b),
+        Window(13,b,L"c:\\shared.EXE"),Window(14,b),Window(15,c)
+    };
+    items[2].isMinimized=items[5].isMinimized=true;
+    // 使用与窗口刷新相同的顺序。每个新快照都只有一个全局焦点或完全失焦。
+    auto refresh=[&](int active,bool reset=false,HMONITOR clicked=nullptr) {
+        auto next=items;
+        for (int i=0;i<static_cast<int>(next.size());++i) next[i].isActive=i==active;
+        m.PreserveFront(next,clicked,reset);
+        for (int i=0;i<static_cast<int>(next.size());++i) {
+            CheckScreen(next[i].isActive==(i==active));
+            if (next[i].isActive || next[i].isMinimized) CheckScreen(!next[i].stillOnStage);
+        }
+        m.SetWindows(std::move(next));
+    };
+    auto cards=[&](HMONITOR screen) {
+        auto result=Switches(m.Rail(true,screen,800));
+        std::ranges::sort(result);
+        CheckScreen(m.Rail(false,screen,800).count==static_cast<int>(result.size()));
+        return result;
+    };
+    refresh(1);
+    // 首次启动时跳过排在前面的已最小化窗口。第三屏没有可见前台。
+    CheckScreen(m.FrontOn(a)==&m.windows[1] && m.FrontOn(b)==&m.windows[3] && !m.FrontOn(c));
+    CheckScreen(cards(a)==std::vector<int>{0} && cards(b)==std::vector<int>{2,4});
+    CheckScreen(cards(c)==std::vector<int>{5});
+    CheckScreen(m.recent==std::vector<HWND>{items[1].handle});
+    for (int repeat=0;repeat<4;++repeat) {
+        refresh(4);
+        CheckScreen(m.FrontOn(a)==&m.windows[1] && m.FrontOn(b)==&m.windows[4]);
+        CheckScreen(cards(a)==std::vector<int>{0} && cards(b)==std::vector<int>{2,3});
+        CheckScreen(m.Rail(true,a,800,0,items[2].handle)==m.Rail(true,a,800));
+        CheckScreen(Switches(m.Rail(true,a,800,0,items[0].handle))==std::vector<int>{1});
+        refresh(1);
+        refresh(-1); // 临时焦点进入面板。
+        CheckScreen(m.FrontOn(a)==&m.windows[1] && m.FrontOn(b)==&m.windows[4]);
+        CheckScreen(cards(a)==std::vector<int>{0} && cards(b)==std::vector<int>{2,3});
+    }
+    refresh(0);
+    refresh(4);
+    CheckScreen(cards(a)==std::vector<int>{1} && cards(b)==std::vector<int>{2,3});
+    // 同屏切换后，最小化、关闭或句柄被另一进程复用都不能吸走原有后台卡片。
+    items[0].isMinimized=true;
+    for (int repeat=0;repeat<3;++repeat) {
+        refresh(4);
+        CheckScreen(!m.FrontOn(a) && cards(a)==std::vector<int>{0,1});
+    }
+    refresh(1);
+    items[1].processId+=100;
+    refresh(4);
+    CheckScreen(!m.FrontOn(a) && cards(a)==std::vector<int>{0,1});
+    items.push_back(Window(16,a));
+    refresh(6);
+    refresh(4);
+    CheckScreen(m.FrontOn(a)==&m.windows[6]);
+    items.pop_back();
+    refresh(4);
+    refresh(-1);
+    CheckScreen(!m.FrontOn(a) && cards(a)==std::vector<int>{0,1});
+    // 窗口换屏，旧屏记录失效，目标屏仍只排除自己的前台。
+    refresh(1);
+    items[1].monitor=b;
+    refresh(4);
+    CheckScreen(!m.FrontOn(a) && cards(a)==std::vector<int>{0});
+    CheckScreen(m.FrontOn(b)==&m.windows[4] && cards(b)==std::vector<int>{1,2,3});
+    items[1].monitor=a;
+    items[0].isMinimized=false;
+    refresh(1);
+    // 切换虚拟桌面时即便同一应用固定在所有桌面，也须从当前堆叠顺序重新选择。
+    refresh(4,true);
+    CheckScreen(m.FrontOn(a)==&m.windows[0] && cards(a)==std::vector<int>{1});
+    refresh(-1,true);
+    CheckScreen(m.FrontOn(b)==&m.windows[3] && cards(b)==std::vector<int>{2,4});
+    refresh(-1,false,a);
+    CheckScreen(cards(a).empty() && cards(b)==std::vector<int>{2,4});
+    items[0].isMinimized=items[1].isMinimized=true;
+    refresh(-1);
+    CheckScreen(!m.FrontOn(a) && cards(a)==std::vector<int>{0,1} && cards(b)==std::vector<int>{2,4});
+}
 } // namespace
 
 void TestScreenLayout() {
@@ -60,7 +145,9 @@ void TestScreenLayout() {
     const auto first=reinterpret_cast<HMONITOR>(UINT_PTR{1});
     const auto second=reinterpret_cast<HMONITOR>(UINT_PTR{2});
     const auto third=reinterpret_cast<HMONITOR>(UINT_PTR{3});
+    for (bool automatic:{false,true}) CheckLocalFront(first,second,third,automatic);
     Model m;
+    m.dockScreens=false;
     m.displays={first,second,third};
     std::vector<WindowItem> apps{
         Window(1,second,L"C:\\A.exe"),Window(2,first,L"C:\\A.exe"),
@@ -70,23 +157,27 @@ void TestScreenLayout() {
     };
     apps[2].isActive=true;
     m.SetWindows(apps);
-    CheckScreen(m.FrontOn(first)==&m.windows[2] && m.FrontOn(second)==&m.windows[0] && !m.FrontOn(third));
     {
         // 点击壁纸后先失焦，稍后才最小化。同一应用的其他同屏窗口也不能抢占空位。
         Model test=m;
+        auto initial=apps;
+        test.PreserveFront(initial,nullptr,true);
+        test.SetWindows(initial);
+        CheckScreen(test.FrontOn(first)==&test.windows[2] && test.FrontOn(second)==&test.windows[0] &&
+                    !test.FrontOn(third));
         auto lost=apps;
         lost[2].isActive=false;
         test.PreserveFront(lost,nullptr);
         test.SetWindows(lost);
         CheckScreen(test.FrontOn(first)==&test.windows[2]);
         CheckScreen(Switches(test.Rail(true,first,800))==std::vector<int>{5,6});
-        CheckScreen(Switches(test.Rail(true,second,800))==std::vector<int>{0,3,7});
+        CheckScreen(Switches(test.Rail(true,second,800))==std::vector<int>{3,7});
         auto pending=apps;
         pending[2].isActive=false;
         test.PreserveFront(pending,first);
         test.SetWindows(pending);
         CheckScreen(Switches(test.Rail(true,first,800))==std::vector<int>{6});
-        CheckScreen(Switches(test.Rail(true,second,800))==std::vector<int>{0,3,7});
+        CheckScreen(Switches(test.Rail(true,second,800))==std::vector<int>{3,7});
         auto done=apps;
         done[2].isActive=false;
         for (auto& item:done) if (item.monitor==first) item.isMinimized=true;
@@ -115,9 +206,10 @@ void TestScreenLayout() {
     apps[4].isActive=true;
     m.SetWindows(apps);
     const auto mainDock=m.Dock();
-    CheckScreen(Switches(mainDock)==std::vector<int>{2,5,6});
+    // 程序坞优先切到本屏未最小化的窗口，侧栏仍以最近使用的窗口为代表。
+    CheckScreen(Switches(mainDock)==std::vector<int>{1,5,6});
     for (const auto& b:mainDock.buttons)
-        if (b.action==Action::Switch && b.index==2) CheckScreen(b.tip.find(L"2 个窗口")!=b.tip.npos);
+        if (b.action==Action::Switch && b.index==1) CheckScreen(b.tip.find(L"2 个窗口")!=b.tip.npos);
     const auto order=m.order,recent=m.recent;
     for (bool automatic:{false,true}) {
         m.stageMode=automatic;
@@ -128,9 +220,9 @@ void TestScreenLayout() {
         CheckScreen(Switches(predicted)==std::vector<int>{4,7});
         CheckScreen(Switches(m.Rail(true,second,800,0,reinterpret_cast<HWND>(UINT_PTR{99})))==
                     std::vector<int>{3,7});
-        // 跨屏预测指向同应用的另一成员时，原前台所在屏不再排除它。
+        // 跨屏预测指向同应用的另一成员时，原前台所在屏依旧排除自己的前台。
         CheckScreen(Switches(m.Rail(true,first,800,0,apps[1].handle))==std::vector<int>{5,6});
-        CheckScreen(Switches(m.Rail(true,second,800,0,apps[1].handle))==std::vector<int>{4,3,7});
+        CheckScreen(Switches(m.Rail(true,second,800,0,apps[1].handle))==std::vector<int>{3,7});
         CheckScreen(m.windows==apps && m.recent==recent && m.order==order);
         Model committed=m;
         auto restored=apps;

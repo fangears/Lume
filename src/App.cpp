@@ -373,7 +373,7 @@ bool App::DesktopTap::Recent(DWORD now,DWORD eventTime,SHORT primary,bool other,
 
 void App::RememberDesktopTap(DWORD eventTime) {
     // 只在外壳获得前台或鼠标捕获时查询一次。菜单、键盘切换和程序失焦不构成桌面点击。
-    if (!stage_.Enabled() || switchingSpace_ || menuOpen_ || drag_.source || closing_) return;
+    if (!stage_.Enabled() || !model_.parkOnDesktop || switchingSpace_ || menuOpen_ || drag_.source || closing_) return;
     const bool swapped=GetSystemMetrics(SM_SWAPBUTTON)!=0;
     const auto button=GetAsyncKeyState(swapped?VK_RBUTTON:VK_LBUTTON);
     const bool other=(GetAsyncKeyState(swapped?VK_LBUTTON:VK_RBUTTON)&0x8000) ||
@@ -406,10 +406,8 @@ void App::ChangeSpace() {
         ClearPreviews();
         StopTransition();
         active_=false;
-        model_.firstDock=0;
         framedWindow_=nullptr;
         dock_.motion.Clear();
-        model_.order.clear();
         model_.recent.clear();
         model_.selectedFile.clear();
         for (auto s:{&board_,&rail_,&dock_,&bar_,&control_}) windows_.EnsureCurrentDesktop(s->hwnd,next);
@@ -444,7 +442,7 @@ void App::RefreshWindows(bool force) {
     const bool nowDesktop=keepDesktop || shellFocused;
     const auto click=desktopTap_;
     desktopTap_={};
-    const auto clicked=shellFocused && stage_.Enabled() && !switchingSpace_ && !active_
+    const auto clicked=shellFocused && stage_.Enabled() && model_.parkOnDesktop && !switchingSpace_ && !active_
         ? click.Match(fg,GetTickCount()) : nullptr;
     const bool nativeFull=windows_.IsFullScreen();
     const auto current=fg?MonitorFromWindow(fg,MONITOR_DEFAULTTONULL):nullptr;
@@ -470,7 +468,8 @@ void App::RefreshWindows(bool force) {
     fullScreen_=fullscreen;
     WatchForeground();
     ++snapshots_;
-    auto next=windows_.Snapshot();
+    std::vector<WindowItem> others;
+    auto next=windows_.Snapshot(model_.dockDesktops && space_.count!=1?&others:nullptr);
     // 自己的日历等临时面板获得焦点时，保留其下方的应用身份和侧栏筛选。
     if (fg && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd || fg==trayPanel_.hwnd) && !active_) {
         for (const auto& old:model_.windows) if (old.isActive && !old.isMinimized) {
@@ -480,7 +479,7 @@ void App::RefreshWindows(bool force) {
         }
     }
     const auto focus=std::ranges::find_if(next,[](const auto& item){return item.isActive && !item.isMinimized;});
-    if (!switchingSpace_ && focus==next.end()) model_.PreserveFront(next,clicked);
+    model_.PreserveFront(next,clicked,switchingSpace_);
     const auto priorWindow=framedWindow_;
     const auto priorPid=framedPid_;
     const auto priorRect=lastFrame_;
@@ -493,8 +492,11 @@ void App::RefreshWindows(bool force) {
             lastFrame_=bounds;
         }
     }
-    if (!force && !surfaceChange && !clicked && model_.windows==next) return;
-    if (model_.windows!=next) {
+    const bool localChanged=model_.windows!=next;
+    const bool remoteChanged=model_.otherWindows!=others;
+    if (!force && !surfaceChange && !clicked && !localChanged && !remoteChanged) return;
+    if (remoteChanged) dockDirty_=true;
+    if (localChanged) {
         if (trayRead_ && !switchingSpace_ && model_.ApplicationsChanged(next)) ScheduleTray();
         previewsDirty_=dockDirty_=true;
         fonts_.icons.clear();
@@ -503,10 +505,11 @@ void App::RefreshWindows(bool force) {
     RECT previousFrame{},arrival{};
     bool wasMinimized=false;
     const auto target=focus==next.end()?nullptr:focus->handle;
-    if (animations_ && !switchingSpace_ && (!screen || fitted) && !active_) {
+    if (animations_ && model_.stageAnimations && !switchingSpace_ && (!screen || fitted) && !active_) {
+        const auto local=clicked?clicked:target?focus->monitor:nullptr;
         for (const auto& item:model_.windows) {
             if ((item.isActive || (clicked && item.stillOnStage && item.handle==priorWindow)) &&
-                (!clicked || item.monitor==clicked) && !item.isMinimized && item.handle!=target) {
+                (!local || item.monitor==local) && !item.isMinimized && item.handle!=target) {
                 previous=item.handle;
                 if (priorWindow==previous && priorPid==item.processId) previousFrame=priorRect;
             }
@@ -515,7 +518,6 @@ void App::RefreshWindows(bool force) {
                 arrival=CardFor(item);
             }
         }
-        const auto local=clicked?clicked:target?focus->monitor:nullptr;
         if (local && stage_.Enabled()) {
             if (const auto* top=model_.FrontOn(local);top && top->handle!=target && top->handle!=previous) {
                 previous=top->handle;
@@ -524,7 +526,7 @@ void App::RefreshWindows(bool force) {
             }
         }
     }
-    model_.SetWindows(std::move(next));
+    model_.SetWindows(std::move(next),std::move(others));
     if (dockDirty_) palette_.art.Retain(model_);
     model_.desktopAction=reveal_.Next(model_.windows,space_.id,stage_.Enabled());
     if (IsWindowVisible(control_.hwnd)) Position(control_,model_.Control());
@@ -1095,7 +1097,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         glassWorker_.join();
         if (palette_.transparent) palette_.Replace(std::move(pendingBands_));
         else pendingBands_.clear();
-        if (palette_.transparent && animations_ && model_.stageMode) stageBackgrounds_=std::move(pendingStage_);
+        if (palette_.transparent && animations_ && model_.stageMode && model_.stageAnimations) stageBackgrounds_=std::move(pendingStage_);
         else {pendingStage_.clear();stageBackgrounds_.clear();}
         if (IsWindowVisible(dock_.hwnd)) PresentDock(dock_);
         if (refreshGlass_) {refreshGlass_=false;RefreshGlass();}

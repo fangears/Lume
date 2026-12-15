@@ -59,25 +59,34 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         add(Control,L"设置…");
         if (m.stageMode) reserve();
     } else if (action==Action::Switch || action==Action::Windows) {
-        if (index<0 || size_t(index)>=m.windows.size()) return {};
-        const auto& app=m.windows[index];
-        for (int i=0;i<static_cast<int>(m.windows.size());++i) {
-            const auto& w=m.windows[i];
-            if (!SameApp(w,app) || !m.OnScreen(w,app.monitor)) continue;
-            add(Window,w.title.empty()?w.appName:w.title,i,w.isActive);
+        const bool dock=s.view==View::Dock;
+        const auto* selected=m.DockItem(index);
+        if (!selected || (!dock && size_t(index)>=m.windows.size())) return {};
+        const auto& app=*selected;
+        const int slot=s.button.dockSlot;
+        if (dock && slot>=0 && m.DockWindow(slot)==index) {
+            if (m.Pinned(slot)) add(Unpin,L"取消常驻",slot,true);
+            else if (m.CanPin(slot)) add(Pin,L"常驻程序坞",slot);
+            line();
         }
-        if (!app.isMinimized || s.canGroup || !app.exePath.empty()) line();
-        if (!app.isMinimized) add(Minimize,L"最小化此窗口");
+        if (dock) {
+            for (int i:m.DockMembers(index)) {
+                const auto& w=*m.DockItem(i);
+                add(Window,w.title.empty()?w.appName:w.title,i,w.isActive);
+            }
+        } else for (int i=0;i<static_cast<int>(m.windows.size());++i) {
+            const auto& w=m.windows[i];
+            if (SameApp(w,app) && m.OnScreen(w,app.monitor))
+                add(Window,w.title.empty()?w.appName:w.title,i,w.isActive);
+        }
+        const bool minimize=!app.isMinimized && size_t(index)<m.windows.size();
+        if (minimize || s.canGroup || !app.exePath.empty()) line();
+        if (minimize) add(Minimize,L"最小化此窗口");
         if (s.canGroup) {
             if (s.together) add(Separate,L"从当前组合移出");
             else add(Group,L"加入当前组合");
         }
         if (!app.exePath.empty()) add(Reveal,L"在文件夹中显示");
-        const int slot=s.button.dockSlot;
-        if (s.view==View::Dock && m.DockWindow(slot)==index) {
-            if (m.Pinned(slot)) {line();add(Unpin,L"取消常驻",slot);}
-            else if (m.CanPin(slot)) {line();add(Pin,L"在程序坞中常驻",slot);}
-        }
         if (s.view==View::Rail && !m.stageDisplays.empty() && s.screen>=0) {line();reserve();}
     } else if (s.view==View::Zone) {
         const auto zone=m.zones.find(s.zone);
@@ -112,8 +121,9 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         switch (action) {
         case Action::LaunchPin:
             if (m.Pinned(index)) {
+                add(Unpin,L"取消常驻",index,true);
+                line();
                 add(Open,L"打开");
-                add(Unpin,L"取消常驻",index);
             }
             break;
         case Action::Directory:

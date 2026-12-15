@@ -225,11 +225,13 @@ void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointe
         c.label({52,4,w-135,22},m.files[it->second.files[browse]].name,13,primary,true);
         c.label({52,25,w-135,20},std::to_wstring(browse+1)+L" / "+std::to_wstring(l.count)+L"  ·  "+title,11,color);
     } else {
-        const int countWidth=l.count>999?48:l.count>99?38:29;
+        const int countWidth=!m.zoneCounts?0:l.count>999?48:l.count>99?38:29;
         const int length=std::min(w-139-countWidth,std::max(48,static_cast<int>(title.size())*16+4));
         c.label({52,0,length,50},title,15,primary,true);
-        c.rect({57+length,15,countWidth,20},mix(night,color,14),9);
-        c.number({57+length,14,countWidth,20},std::to_wstring(l.count),12,color,true);
+        if (m.zoneCounts) {
+            c.rect({57+length,15,countWidth,20},mix(night,color,14),9);
+            c.number({57+length,14,countWidth,20},std::to_wstring(l.count),12,color,true);
+        }
     }
     for (const auto& b:l.buttons) {
         if (b.action!=Action::Fold && b.action!=Action::Menu) continue;

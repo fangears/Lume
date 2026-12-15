@@ -1,8 +1,10 @@
 #include "Services/WindowService.h"
 #include <shobjidl.h>
 #include <wrl/client.h>
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
 #include <source_location>
 
 using namespace lume;
@@ -40,6 +42,14 @@ void TestVirtualDesktops() {
     HWND target = CreateWindowW(L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, nullptr, nullptr);
     Expect(target != nullptr);
     Expect(!service.EnsureCurrentDesktop(target, desktop));
+    WindowItem invalid;
+    invalid.handle = target;
+    invalid.processId = GetCurrentProcessId();
+    invalid.desktopId = ids[2];
+    invalid.desktopIndex = 3;
+    Expect(!service.ActivateOther({}) && !service.ActivateOther(invalid));
+    invalid.processId = 0;
+    Expect(!service.ActivateOther(invalid));
     Expect(!service.WatchDesktops(target, 0));
     constexpr UINT notify = WM_APP + 65;
     if (service.WatchDesktops(target, notify)) {
@@ -53,13 +63,42 @@ void TestVirtualDesktops() {
     Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
     CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
                      IID_PPV_ARGS(manager.GetAddressOf()));
-    const auto items = service.Snapshot();
+    const auto previous = service.Snapshot();
+    std::vector<WindowItem> others{invalid};
+    const auto items = service.Snapshot(&others);
+    std::set<HWND> handles;
     for (const auto& item : items) {
-        Expect(item.monitor != nullptr);
+        Expect(item.monitor && item.handle && handles.insert(item.handle).second);
+        Expect(item.desktopIndex == 0 && item.desktopId == GUID{});
+        const auto it = std::ranges::find(previous,item.handle,&WindowItem::handle);
+        if (it != previous.end() && it->processId == item.processId) Expect(it->icon == item.icon);
         Expect(!service.EnsureCurrentDesktop(item.handle, desktop));
         BOOL current{};
         if (manager && SUCCEEDED(manager->IsWindowOnCurrentVirtualDesktop(item.handle, &current)) &&
             IsWindow(item.handle) && desktop == service.CurrentDesktop())
             Expect(current != FALSE);
     }
+    // 检查系统报告的真实归属。常规测试只读，不向用户窗口发送激活或还原请求。
+    for (const auto& item : others) {
+        Expect(item.monitor && item.handle && handles.insert(item.handle).second);
+        Expect(!item.isActive && item.desktopIndex > 0 && item.desktopId != GUID{});
+        Expect(manager && item.processId && item.processId != GetCurrentProcessId());
+        if (desktop != service.CurrentDesktop()) continue;
+        Expect(item.desktopIndex <= desktop.count && item.desktopIndex != desktop.index &&
+               item.desktopId != desktop.id);
+        BOOL current{};
+        GUID live{};
+        if (SUCCEEDED(manager->IsWindowOnCurrentVirtualDesktop(item.handle,&current)) &&
+            SUCCEEDED(manager->GetWindowDesktopId(item.handle,&live)) &&
+            IsWindow(item.handle) && desktop == service.CurrentDesktop())
+            Expect(!current && live == item.desktopId);
+    }
+    const auto saved = others;
+    service.Snapshot(&others);
+    for (const auto& item : others) {
+        const auto it = std::ranges::find(saved,item.handle,&WindowItem::handle);
+        if (it != saved.end() && it->processId == item.processId) Expect(it->icon == item.icon);
+    }
+    // 默认接口始终只返回本桌面，传入额外列表不改变后续调用的语义。
+    for (const auto& item : service.Snapshot()) Expect(!item.desktopIndex && item.desktopId == GUID{});
 }

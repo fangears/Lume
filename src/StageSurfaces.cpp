@@ -102,7 +102,7 @@ void App::RenderRail(Surface& s,bool force) {
     s.layout=std::move(layout);
     const auto r=s.layout.bounds.pixels(s.Scale(dpi_));
     const POINT destination{s.band.bounds.left+r.left,s.band.bounds.top+r.top};
-    const bool animate=animations_ && !strip.slide.duration && !switchingSpace_ && !drag_.source;
+    const bool animate=animations_ && model_.stageAnimations && !strip.slide.duration && !switchingSpace_ && !drag_.source;
     strip.Sync(s.hwnd,s.layout,model_,s.Scale(dpi_),s.pointer,palette_,destination,animate);
     if (strip.Moving()) clock_.Request();
     MoveRail(s,Clock::now());
@@ -127,7 +127,7 @@ void App::ArmRail(Surface& s,bool show,bool hover) {
         const auto start=strip.slide.duration?strip.slide.Value(now):strip.open?1.:0.;
         strip.open=show;
         if (show) strip.offset=0;
-        const int duration=animations_ && (show || s.layout.count)?
+        const int duration=animations_ && model_.stageAnimations && (show || s.layout.count)?
             static_cast<int>((show?218:171)*std::sqrt(std::abs(start-(show?1.:0.)))):0;
         strip.slide.Begin(start,show?1.:0.,duration);
         if (duration) {
@@ -244,7 +244,7 @@ void App::StopTransition(HMONITOR screen) {
     });
 }
 void App::TransitionTo(const WindowItem* old,RECT from,const WindowItem* next,RECT to,RECT previousFrame) {
-    if (!animations_ || switchingSpace_) return;
+    if (!animations_ || !model_.stageAnimations || switchingSpace_) return;
     auto leaving=valid(old)?old->handle:nullptr;
     auto entering=valid(next)?next->handle:nullptr;
     const auto monitor=entering?next->monitor:leaving?old->monitor:nullptr;

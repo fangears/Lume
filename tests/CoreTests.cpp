@@ -180,7 +180,18 @@ void ZoneSettings() {
     CHECK(copy.assigned.size()==1 && copy.zones.at(3).files.size()==2);
     CHECK(copy.Assign(model.files[1].path,0));
     CHECK(copy.assigned.empty() && copy.zones.at(3).files.size()==1);
+    CHECK(copy.dockScreens && copy.dockDesktops && copy.dockMagnify && copy.stageAnimations &&
+          copy.parkOnDesktop && copy.zoneCounts);
+    copy.dockScreens=copy.dockDesktops=copy.dockMagnify=false;
+    copy.stageAnimations=copy.parkOnDesktop=copy.zoneCounts=false;
     CHECK(copy.Save(path.wstring()));
+    Model restored;
+    CHECK(restored.Load(path.wstring()));
+    CHECK(!restored.dockScreens && !restored.dockDesktops && !restored.dockMagnify &&
+          !restored.stageAnimations && !restored.parkOnDesktop && !restored.zoneCounts);
+    CHECK(model.Save(path.wstring()) && restored.Load(path.wstring()));
+    CHECK(restored.dockScreens && restored.dockDesktops && restored.dockMagnify &&
+          restored.stageAnimations && restored.parkOnDesktop && restored.zoneCounts);
     CHECK(fs::remove(path));
 }
 

@@ -1,4 +1,5 @@
 #include "Services/StageManager.h"
+#include "src/Model.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +28,43 @@ HWND WINAPI ReadDesktopFocus() {
     ++reads;
     return focus;
 }
+
+void CheckDesktopIsolation(HMONITOR main,HMONITOR side) {
+    Model m;
+    m.displays={main,side};
+    m.stageMode=true;
+    auto local=App(41,L"C:\\Shared.exe",main);
+    auto one=App(42,L"C:\\One.exe",side);
+    auto two=App(43,L"C:\\Two.exe",side);
+    auto remote=App(44,L"C:\\Shared.exe",main);
+    for (auto* item:{&local,&one,&two,&remote})
+        item->handle=reinterpret_cast<HWND>(static_cast<UINT_PTR>(item->processId));
+    local.isActive=remote.isActive=true;
+    std::vector<WindowItem> next{local,one,two};
+    m.PreserveFront(next,nullptr);
+    m.SetWindows(next,{remote});
+    const std::vector<HWND> order{local.handle,one.handle,two.handle,remote.handle};
+    CheckStage(m.order==order && m.recent==std::vector<HWND>{local.handle});
+    CheckStage(!m.Rail(true,main,800).count && m.Rail(true,side,800).count==1);
+    CheckStage(m.FrontOn(main)==&m.windows[0] && m.FrontOn(side)==&m.windows[1]);
+
+    // 两扇副屏窗口固定到所有桌面，切换后堆叠顺序改变，复用句柄也不能沿用旧标记。
+    next={remote,two,m.windows[1]};
+    m.PreserveFront(next,nullptr,true);
+    m.SetWindows(next,{local});
+    CheckStage(m.order==order && m.recent==std::vector<HWND>{remote.handle});
+    CheckStage(m.FrontOn(side)==&m.windows[1] && !m.windows[2].stillOnStage);
+    const auto rail=m.Rail(true,side,800);
+    CheckStage(rail.count==1 && rail.buttons.front().index==2);
+
+    // 其他虚拟桌面的程序只供程序坞使用，不能提供前台、最近应用或侧栏条目。
+    m.SetWindows({},{remote,two,one,local});
+    CheckStage(m.order==order && m.recent.empty());
+    CheckStage(!m.FrontOn(main) && !m.FrontOn(side));
+    CheckStage(!m.Rail(true,main,800).count && !m.Rail(true,side,800).count);
+    m.SetWindows({one},{local});
+    CheckStage(m.order==std::vector<HWND>{local.handle,one.handle} && m.recent.empty());
+}
 } // namespace
 
 void TestStageManager() {
@@ -34,6 +72,7 @@ void TestStageManager() {
     const GUID home{1}, work{2};
     const auto main = reinterpret_cast<HMONITOR>(UINT_PTR{1});
     const auto side = reinterpret_cast<HMONITOR>(UINT_PTR{2});
+    CheckDesktopIsolation(main,side);
     const auto a = App(10, L"C:\\A.exe", main);
     const auto a2 = App(11, L"c:\\a.EXE", main);
     const auto a3 = App(10, L"C:\\A.exe", side);

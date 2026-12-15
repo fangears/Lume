@@ -49,7 +49,7 @@ void App::MoveDockItem(int slot,DockDrop drop) {
 void App::RefreshGlass() {
     if (glassWorker_.joinable()) {refreshGlass_=true; return;}
     if (!palette_.transparent || closing_) return;
-    const bool withStage=model_.stageMode && animations_;
+    const bool withStage=model_.stageMode && model_.stageAnimations && animations_;
     glassWorker_=std::thread([this,withStage] {
         const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
         pendingStage_.clear();
@@ -104,6 +104,7 @@ void App::HideDock(Surface& s) {
 }
 
 void App::AimDock(Surface& s,const POINT* client) {
+    if (!model_.dockMagnify) return;
     const int dpi=s.Scale(dpi_);
     const auto now=Clock::now();
     if (client) {

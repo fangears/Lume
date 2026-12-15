@@ -210,6 +210,7 @@ void DockArt::Retain(const Model& m) {
     std::erase_if(tiles_,[&](const auto& entry){
         const auto image=entry.first.second;
         return image && std::ranges::none_of(m.windows,[&](const auto& w){return w.icon==image;}) &&
+            std::ranges::none_of(m.otherWindows,[&](const auto& w){return w.icon==image;}) &&
             std::ranges::none_of(m.pins,[&](const auto& p){return p.icon.get()==image;});
     });
 }

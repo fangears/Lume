@@ -93,6 +93,8 @@ struct Model {
     int barHeight{28};
     bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{true};
     bool overlay{}, systemHidden{}, stageMode{};
+    bool dockScreens{true},dockDesktops{true},dockMagnify{true};
+    bool stageAnimations{true},parkOnDesktop{true},zoneCounts{true};
     SYSTEMTIME calendarDate{};
     std::vector<TrayItem> trayItems;
     std::wstring selectedFile;
@@ -114,7 +116,8 @@ struct Model {
     std::vector<DesktopItem> files;
     std::vector<DesktopItem> downloads;
     bool loadingDownloads{};
-    std::vector<WindowItem> windows;
+    // 台前调度和桌面操作只访问当前桌面。程序坞按顺序索引两组快照。
+    std::vector<WindowItem> windows,otherWindows;
     std::vector<HWND> order,recent;
     std::vector<DockPin> pins;
     std::vector<int> dockApps;
@@ -123,8 +126,8 @@ struct Model {
     std::map<std::wstring,int> assigned;
     int firstDock{};
     Model();
-    void SetWindows(std::vector<WindowItem> next);
-    void PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked) const;
+    void SetWindows(std::vector<WindowItem> next,std::vector<WindowItem> others={});
+    void PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked,bool reset=false) const;
     const WindowItem* FrontOn(HMONITOR screen) const;
     bool OnScreen(const WindowItem& item,HMONITOR screen) const;
     bool ApplicationsChanged(const std::vector<WindowItem>& next) const;
@@ -136,6 +139,10 @@ struct Model {
     int DockCount() const { return PinnedCount()+static_cast<int>(dockApps.size()); }
     bool Pinned(int slot) const { return slot>=0 && slot<PinnedCount(); }
     int DockWindow(int slot) const;
+    int WindowCount() const { return static_cast<int>(windows.size()+otherWindows.size()); }
+    const WindowItem* DockItem(int index) const;
+    std::vector<int> DockMembers(int index) const;
+    std::wstring DockLocation(int index) const;
     HICON DockIcon(int slot) const;
     bool CanPin(int slot) const;
     bool MoveDockItem(int slot,DockDrop drop);
@@ -162,7 +169,9 @@ struct Model {
 private:
     HMONITOR primaryDock_{};
     void UpdatePrimaryDock();
-    std::vector<int> Applications(HMONITOR screen,bool stableOrder) const;
+    bool dockScreensApplied_{true},dockDesktopsApplied_{true};
+    bool DockIncludes(int index) const;
+    std::vector<int> Applications(HMONITOR screen) const;
     std::wstring AppTip(int index) const;
 };
 

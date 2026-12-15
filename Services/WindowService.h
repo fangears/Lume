@@ -22,6 +22,8 @@ struct WindowItem {
     bool stillOnStage{}; // 短暂失焦或收起未完成，屏幕上仍有这扇前台窗口。
     bool genericIcon{}; // 系统通用占位图不能作为通知区的应用标志。
     std::wstring appId; // 仅保存系统确认的包应用身份，不从窗口名称推断。
+    GUID desktopId{};
+    int desktopIndex{}; // 其他虚拟桌面的实际序号从 1 开始，当前桌面为 0。
     bool operator==(const WindowItem&) const = default;
 };
 
@@ -42,8 +44,11 @@ public:
     // 只通知变化，收到消息后重新读取。传空窗口停止订阅。
     bool WatchDesktops(HWND target, UINT message);
     bool EnsureCurrentDesktop(HWND ownWindow, const VirtualDesktopInfo& desktop);
-    std::vector<WindowItem> Snapshot();
+    // 返回当前桌面。可选输出只收录已确认属于其他虚拟桌面的窗口，图标借用期相同。
+    std::vector<WindowItem> Snapshot(std::vector<WindowItem>* others=nullptr);
     bool Activate(HWND handle, bool toggle = false);
+    // 仅由用户明确选中异桌面窗口时调用。成功表示系统已接受前台请求，切换可能异步完成。
+    bool ActivateOther(const WindowItem& item);
     bool Recover(HWND handle);
     void Minimize(HWND handle);
     bool IsFullScreen();
@@ -54,6 +59,7 @@ private:
     struct Metadata {
         DWORD processId{};
         std::wstring appName, exePath, appId;
+        GUID desktopId{};
         HICON icon{};
         bool seen{},genericIcon{};
 

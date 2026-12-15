@@ -70,6 +70,33 @@ GUID ReadCurrentId(const wchar_t* key) {
     return {};
 }
 
+struct DesktopOrder {
+    std::vector<GUID> ids;
+    VirtualDesktopInfo current;
+
+    int OtherIndex(const GUID& id) const {
+        if (!current.index || id == GUID{} || id == current.id) return 0;
+        return VirtualDesktopInfo::FromIds(ids,id).index;
+    }
+};
+
+DesktopOrder ReadOrder() {
+    DWORD bytes{};
+    auto read = [&](GUID* ids) {
+        return RegGetValueW(HKEY_CURRENT_USER, desktopKey, L"VirtualDesktopIDs",
+                            RRF_RT_REG_BINARY, nullptr, ids, &bytes) == ERROR_SUCCESS;
+    };
+    if (!read(nullptr) || !bytes || bytes % sizeof(GUID) || bytes > 4096 * sizeof(GUID)) return {};
+    DesktopOrder order;
+    order.ids.resize(bytes / sizeof(GUID));
+    if (!read(order.ids.data()) || bytes % sizeof(GUID)) return {};
+    order.ids.resize(bytes / sizeof(GUID));
+    order.current = VirtualDesktopInfo::FromIds(order.ids, ReadCurrentId(desktopKey));
+    if (!order.current.index)
+        order.current = VirtualDesktopInfo::FromIds(order.ids, ReadCurrentId(SessionKey().c_str()));
+    return order;
+}
+
 BOOL CALLBACK CheckTitle(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
     MONITORINFO info{sizeof(info)};
     const auto& bounds = *reinterpret_cast<const RECT*>(data);
@@ -96,17 +123,24 @@ DWORD ProcessId(HWND window) {
     return pid;
 }
 
-bool OnDesktop(IVirtualDesktopManager* manager, HWND window) {
+// 只有系统明确判定为异桌面且提供了归属标识，才写入 other。被应用自己隐藏的窗口排除。
+bool OnDesktop(IVirtualDesktopManager* manager, HWND window, GUID* other = nullptr) {
+    if (other) *other = {};
     DWORD cloaked{};
     DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
-    if (cloaked && (cloaked != DWM_CLOAKED_SHELL || !IsIconic(window))) return false;
+    if (cloaked && (cloaked != DWM_CLOAKED_SHELL || (!other && !IsIconic(window)))) return false;
     // 最小化的异桌面窗口不一定被系统隐藏。以系统的成员判断为准，
     // 不比较两个桌面编号，避免漏掉固定在所有桌面上的窗口。
     BOOL current{};
-    if (!manager || FAILED(manager->IsWindowOnCurrentVirtualDesktop(window, &current)))
+    if (!manager || manager->IsWindowOnCurrentVirtualDesktop(window, &current) != S_OK)
         return !cloaked;
-    if (!current) return false;
+    if (!current) {
+        GUID id{};
+        if (other && manager->GetWindowDesktopId(window, &id) == S_OK) *other = id;
+        return false;
+    }
     if (!cloaked) return true;
+    if (!IsIconic(window)) return false;
     GUID id{};
     return SUCCEEDED(manager->GetWindowDesktopId(window, &id)) && id != GUID{};
 }
@@ -146,6 +180,21 @@ BOOL CALLBACK FindHostedApp(HWND child, LPARAM data) {
         return FALSE;
     }
     return TRUE;
+}
+
+bool OtherAppWindow(HWND window, std::wstring_view name, DWORD pid) {
+    // 系统会暂存已关闭界面的无边框子视图及空宿主。它们与异桌面窗口一样可能被外壳隐藏。
+    if (IsIconic(window)) return true;
+    if (name == L"Windows.UI.Core.CoreWindow") {
+        const auto style = GetWindowLongPtrW(window,GWL_STYLE);
+        const auto ex = GetWindowLongPtrW(window,GWL_EXSTYLE);
+        return !(style & WS_POPUP) || (style & WS_CAPTION) || (ex & WS_EX_APPWINDOW) ||
+               !(ex & WS_EX_NOREDIRECTIONBITMAP);
+    }
+    if (name != L"ApplicationFrameWindow") return true;
+    DWORD child{};
+    EnumChildWindows(window,FindHostedApp,reinterpret_cast<LPARAM>(&child));
+    return child && child != pid;
 }
 
 bool LocalImage(const std::wstring& path) {
@@ -191,6 +240,8 @@ struct Enumeration {
     HWND active;
     IVirtualDesktopManager* manager;
     std::vector<WindowItem> items;
+    std::vector<WindowItem>* others;
+    std::optional<DesktopOrder> order;
 };
 
 BOOL CALLBACK Collect(HWND window, LPARAM data) {
@@ -205,13 +256,24 @@ BOOL CALLBACK Collect(HWND window, LPARAM data) {
     wchar_t title[1024], name[128];
     if (!GetWindowTextW(window, title, static_cast<int>(std::size(title))) ||
         !GetClassNameW(window, name, static_cast<int>(std::size(name))) ||
-        ShellClass(name) || !OnDesktop(state.manager, window)) return TRUE;
+        ShellClass(name)) return TRUE;
 
-    auto& item = state.items.emplace_back();
+    GUID other{};
+    int index{};
+    if (!OnDesktop(state.manager, window, state.others ? &other : nullptr)) {
+        if (!state.others || other == GUID{} || !OtherAppWindow(window,name,pid)) return TRUE;
+        // 仅发现异桌面窗口时读取一次顺序，避免普通单桌面刷新访问注册表。
+        if (!state.order) state.order = ReadOrder();
+        index = state.order->OtherIndex(other);
+        if (!index) return TRUE;
+    }
+    auto& item = (index ? *state.others : state.items).emplace_back();
+    item.desktopId = other;
+    item.desktopIndex = index;
     item.handle = window;
     item.processId = pid;
     item.title = title;
-    item.isActive = window == state.active;
+    item.isActive = !index && window == state.active;
     item.isMinimized = IsIconic(window) != FALSE;
     item.monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
     return TRUE;
@@ -232,23 +294,13 @@ WindowService::WindowService() : desktops_(std::make_unique<VirtualDesktops>()) 
 WindowService::~WindowService() = default;
 
 VirtualDesktopInfo WindowService::CurrentDesktop() const {
-    DWORD bytes{};
-    auto read = [&](GUID* ids) {
-        return RegGetValueW(HKEY_CURRENT_USER, desktopKey, L"VirtualDesktopIDs",
-                            RRF_RT_REG_BINARY, nullptr, ids, &bytes) == ERROR_SUCCESS;
-    };
-    if (!read(nullptr) || !bytes || bytes % sizeof(GUID) || bytes > 4096 * sizeof(GUID)) return {};
-    std::vector<GUID> ids(bytes / sizeof(GUID));
-    if (!read(ids.data()) || bytes % sizeof(GUID)) return {};
-    ids.resize(bytes / sizeof(GUID));
-    auto info = VirtualDesktopInfo::FromIds(ids, ReadCurrentId(desktopKey));
-    if (!info.index) info = VirtualDesktopInfo::FromIds(ids, ReadCurrentId(SessionKey().c_str()));
+    auto info = ReadOrder().current;
     if (!info.index) return {};
 
     wchar_t guid[39], name[256];
     if (!StringFromGUID2(info.id, guid, static_cast<int>(std::size(guid)))) return info;
     const auto key = std::wstring(desktopKey) + L"\\Desktops\\" + guid;
-    bytes = sizeof(name);
+    DWORD bytes = sizeof(name);
     if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Name", RRF_RT_REG_SZ,
                      nullptr, name, &bytes) == ERROR_SUCCESS && bytes >= sizeof(wchar_t))
         info.name = name;
@@ -285,16 +337,17 @@ bool WindowService::EnsureCurrentDesktop(HWND ownWindow, const VirtualDesktopInf
     return SUCCEEDED(manager->MoveWindowToDesktop(ownWindow, desktop.id));
 }
 
-std::vector<WindowItem> WindowService::Snapshot() {
+std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others) {
+    if (others) others->clear();
     HWND active = GetForegroundWindow();
     if (active && !(GetWindowLongPtrW(active, GWL_EXSTYLE) & WS_EX_APPWINDOW))
         active = GetAncestor(active, GA_ROOTOWNER);
-    Enumeration state{active, desktops_->manager.Get(), {}};
+    Enumeration state{active, desktops_->manager.Get(), {}, others, {}};
     state.items.reserve(cache_.size() + 4);
     EnumWindows(Collect, reinterpret_cast<LPARAM>(&state));
 
     for (auto& [handle, meta] : cache_) meta.seen = false;
-    for (auto& item : state.items) {
+    auto describe = [&](WindowItem& item) {
         auto it = cache_.find(item.handle);
         if (it != cache_.end() && it->second.processId != item.processId)
             cache_.erase(it);
@@ -319,12 +372,15 @@ std::vector<WindowItem> WindowService::Snapshot() {
             if (meta.genericIcon) meta.icon=CopyIcon(LoadIconW(nullptr, IDI_APPLICATION));
         }
         meta.seen = true;
+        meta.desktopId = item.desktopId;
         item.appName = meta.appName.empty() ? item.title : meta.appName;
         item.exePath = meta.exePath;
         item.appId = meta.appId;
         item.icon = meta.icon;
         item.genericIcon=meta.genericIcon;
-    }
+    };
+    std::ranges::for_each(state.items, describe);
+    if (others) std::ranges::for_each(*others, describe);
     std::erase_if(cache_, [](const auto& entry) { return !entry.second.seen; });
     return std::move(state.items);
 }
@@ -332,7 +388,7 @@ std::vector<WindowItem> WindowService::Snapshot() {
 bool WindowService::IsCurrent(HWND handle) const {
     // 窗口可能在两次事件之间关闭，句柄也可能被其他进程复用。
     const auto it = cache_.find(handle);
-    return it != cache_.end() && ProcessId(handle) == it->second.processId &&
+    return it != cache_.end() && it->second.desktopId == GUID{} && ProcessId(handle) == it->second.processId &&
            IsWindowVisible(handle) && OnDesktop(desktops_->manager.Get(), handle);
 }
 
@@ -367,6 +423,42 @@ bool WindowService::Activate(HWND handle, bool toggle) {
         }
     }
     return SetForegroundWindow(handle) != FALSE || restoring;
+}
+
+bool WindowService::ActivateOther(const WindowItem& item) {
+    // 外壳查询期间可能处理新的窗口事件，先复制用户这次选中的身份。
+    const HWND window = item.handle;
+    const DWORD pid = item.processId;
+    const GUID desktop = item.desktopId;
+    const int index = item.desktopIndex;
+    auto* manager = desktops_->manager.Get();
+    if (!window || !pid || pid == GetCurrentProcessId() || desktop == GUID{} || index <= 0 || !manager)
+        return false;
+    const auto cached = cache_.find(window);
+    if (cached == cache_.end() || cached->second.processId != pid || cached->second.desktopId != desktop ||
+        ReadOrder().OtherIndex(desktop) != index) return false;
+
+    const auto belongs = [&](HWND target) {
+        GUID live{};
+        return target && IsWindowVisible(target) && ProcessId(target) == pid &&
+            !(GetWindowLongPtrW(target,GWL_EXSTYLE) & WS_EX_NOACTIVATE) &&
+            !OnDesktop(manager, target, &live) && live == desktop && ProcessId(target) == pid;
+    };
+    wchar_t name[128]{};
+    if (!belongs(window) || GetAncestor(window, GA_ROOT) != window ||
+        !GetClassNameW(window,name,static_cast<int>(std::size(name))) || ShellClass(name) ||
+        !OtherAppWindow(window,name,pid)) return false;
+    const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if ((style & WS_EX_TOOLWINDOW) || (!(style & WS_EX_APPWINDOW) && GetWindow(window, GW_OWNER))) return false;
+    HWND focus = window;
+    if (!IsWindowEnabled(window)) {
+        focus = GetLastActivePopup(window);
+        if (focus == window || !belongs(focus) || !IsWindowEnabled(focus) ||
+            GetAncestor(focus,GA_ROOTOWNER) != GetAncestor(window,GA_ROOTOWNER)) return false;
+    }
+    // 让系统随前台窗口选择虚拟桌面。只还原所选窗口，不调用本桌面的找回、切换收起逻辑。
+    if (IsIconic(window) && !ShowWindowAsync(window, SW_RESTORE)) return false;
+    return SetForegroundWindow(focus) != FALSE || GetForegroundWindow() == focus;
 }
 
 void WindowService::Minimize(HWND handle) {

@@ -114,7 +114,7 @@ void TestContextMenus() {
         for (const auto& e:rows) if (e.command!=C::Separator) actual.push_back(e.command);
         expectMenu(std::ranges::equal(actual,want));
     };
-    check(View::Dock,Action::Switch,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
+    check(View::Dock,Action::Switch,0,0,{C::Window,C::Window,C::Window,C::Minimize,C::Reveal});
     check(View::Rail,Action::Switch,3,0,{C::Window,C::Minimize,C::Reveal});
     check(View::MenuBar,Action::Windows,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
     check(View::MenuBar,Action::Clock,0,0,{C::Clock,C::DateSettings});

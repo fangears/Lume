@@ -7,6 +7,12 @@
 namespace lume {
 namespace {
 constexpr int header=50, row=82, foot=14, gap=14;
+struct Preference {const wchar_t* name;bool Model::*value;};
+constexpr Preference preferences[]{
+    {L"dockScreens",&Model::dockScreens},{L"dockDesktops",&Model::dockDesktops},
+    {L"dockMagnify",&Model::dockMagnify},{L"stageAnimations",&Model::stageAnimations},
+    {L"parkOnDesktop",&Model::parkOnDesktop},{L"zoneCounts",&Model::zoneCounts}
+};
 int columns(int width) { return std::max(1,(width-20)/88); }
 
 int category(const DesktopItem& file) {
@@ -187,6 +193,9 @@ bool Model::Save(const std::wstring& path) const {
     FILE* f{};
     if (_wfopen_s(&f,temp.c_str(),L"wt, ccs=UTF-8") || !f) return false;
     fwprintf(f,L"Lume-2 %d %d %d\n",hideTaskbar,showZones,stageMode);
+    // 新选项默认开启，只写用户关闭的项目，旧版仍可读取原有分区和常驻应用。
+    for (const auto& option:preferences)
+        if (!(this->*option.value)) fwprintf(f,L"Off\t%ls\n",option.name);
     for (const auto display:useFullWidth) fwprintf(f,L"W\t%016llX\n",display);
     for (const auto& pin:pins) {
         const auto& t=pin.target;
@@ -216,6 +225,7 @@ bool Model::Load(const std::wstring& path) {
     hideTaskbar=hide!=0;
     showZones=show!=0;
     stageMode=stage==1;
+    for (const auto& option:preferences) this->*option.value=true;
     useFullWidth.clear();
     pins.clear();
     while (fgetws(text,4096,f)) {
@@ -229,7 +239,10 @@ bool Model::Load(const std::wstring& path) {
         start[wcscspn(start,L"\r\n")]=0;
         int id{},folded{};
         Box b;
-        if (!wcscmp(text,L"P")) {
+        if (!wcscmp(text,L"Off")) {
+            for (const auto& option:preferences)
+                if (!wcscmp(start,option.name)) {this->*option.value=false;break;}
+        } else if (!wcscmp(text,L"P")) {
             auto file=wcschr(start,L'\t');
             if (!file) continue;
             *file++=0;

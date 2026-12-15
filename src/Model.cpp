@@ -14,27 +14,59 @@ int Layout::Hit(int x, int y) const {
     return -1;
 }
 
-void Model::PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked) const {
-    // 外壳、菜单或对话框取得焦点不等于原应用已经收起。
-    if (std::ranges::any_of(next,[](const auto& w){return w.isActive && !w.isMinimized;})) return;
-    for (auto& w:next) {
-        if (w.isMinimized) continue;
-        w.stillOnStage=(clicked && w.monitor==clicked) ||
-            std::ranges::any_of(windows,[&](const auto& old){
-                return (old.isActive || old.stillOnStage) && old.handle==w.handle &&
-                       old.processId==w.processId && old.monitor==w.monitor && !old.isMinimized;
-            });
+void Model::PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked,bool reset) const {
+    // 键盘焦点是全局的，留在台前的窗口则每屏独立。不要给失焦的屏幕伪造活动标志。
+    for (auto& item:next) {
+        item.stillOnStage=false;
+        if (item.isActive && !item.isMinimized) clicked=nullptr;
     }
+    auto preserve=[&](HMONITOR screen) {
+        if (!screen) return;
+        WindowItem* first=nullptr;
+        bool minimizing=false;
+        for (auto& item:next) {
+            if (item.monitor!=screen || !item.handle) continue;
+            if (item.isMinimized) {
+                minimizing|=item.isActive;
+                continue;
+            }
+            if (item.isActive) return;
+            if (!first) first=&item;
+            // 桌面已获焦但收起请求尚未完成，暂时避免同一窗口既留在桌面又出现在侧栏。
+            if (!reset && screen==clicked) item.stillOnStage=true;
+        }
+        if (!first || (!reset && screen==clicked)) return;
+        const auto* old=reset?nullptr:FrontOn(screen);
+        if (!old) {
+            // 首次有窗口的屏幕或新虚拟桌面，快照已按系统堆叠顺序排列。
+            // 同屏已有后台窗口时，不能因原前台刚刚关闭就随意隐藏另一个应用。
+            if (!minimizing && (reset || std::ranges::none_of(windows,[&](const auto& item) {
+                return item.monitor==screen && !item.isMinimized;
+            }))) first->stillOnStage=true;
+            return;
+        }
+        for (auto& item:next) {
+            if (item.monitor==screen && item.handle==old->handle && item.processId==old->processId &&
+                !item.isMinimized) {
+                item.stillOnStage=true;
+                break;
+            }
+        }
+    };
+    for (auto screen:displays) preserve(screen);
 }
 
-void Model::SetWindows(std::vector<WindowItem> next) {
+void Model::SetWindows(std::vector<WindowItem> next,std::vector<WindowItem> others) {
     windows = std::move(next);
+    otherWindows=std::move(others);
     // 侧边栏用最近激活顺序，坞中已有的图标保持原位。
     std::erase_if(order, [&](auto h) {
-        return std::none_of(windows.begin(), windows.end(), [h](auto& w) { return w.handle == h; });
+        return std::ranges::none_of(windows,[h](auto& w){return w.handle==h;}) &&
+               std::ranges::none_of(otherWindows,[h](auto& w){return w.handle==h;});
     });
-    for (const auto& w : windows)
-        if (std::find(order.begin(), order.end(), w.handle) == order.end()) order.push_back(w.handle);
+    for (const auto* list:{&windows,&otherWindows})
+        for (const auto& w:*list)
+            if (std::ranges::find(order,w.handle)==order.end()) order.push_back(w.handle);
     // 被收起的窗口会沉到系统堆叠顺序底部，仍应留在“最近使用”首位。
     std::erase_if(recent,[&](HWND h){
         return std::ranges::none_of(windows,[&](auto& w){return w.handle==h && !w.isActive;});
@@ -59,17 +91,17 @@ bool Model::OnScreen(const WindowItem& item,HMONITOR screen) const {
     return (item.monitor?item.monitor:main)==(screen?screen:main);
 }
 const WindowItem* Model::FrontOn(HMONITOR screen) const {
-    // 系统只有一个键盘焦点。点击另一块屏幕时，按那块屏幕的堆叠顺序选退场窗口。
+    // 退场动画只使用实际前台或本屏明确保留的前台，不能随意选中后台窗口。
     const WindowItem* visible=nullptr;
     for (const auto& w:windows) {
         if (w.isMinimized || !w.monitor || !OnScreen(w,screen)) continue;
         if (w.isActive) return &w;
-        if (!visible || (w.stillOnStage && !visible->stillOnStage)) visible=&w;
+        if (!visible && w.stillOnStage) visible=&w;
     }
     return visible;
 }
 
-std::vector<int> Model::Applications(HMONITOR screen,bool stableOrder) const {
+std::vector<int> Model::Applications(HMONITOR screen) const {
     std::vector<int> apps;
     apps.reserve(windows.size());
     auto add=[&](int index) {
@@ -84,28 +116,7 @@ std::vector<int> Model::Applications(HMONITOR screen,bool stableOrder) const {
         if (it!=windows.end()) add(static_cast<int>(it-windows.begin()));
     }
     for (int i=0;i<static_cast<int>(windows.size());++i) add(i);
-    if (!stableOrder) return apps;
-    // 程序坞继续使用原来的图标次序，只更新每个图标指向的最近窗口。
-    auto slot=apps.begin();
-    for (auto handle:order) {
-        if (slot==apps.end()) break;
-        const auto it=std::ranges::find(windows,handle,&WindowItem::handle);
-        if (it==windows.end() || !OnScreen(*it,screen)) continue;
-        const auto found=std::find_if(slot,apps.end(),[&](int i){return SameApp(*it,windows[i]);});
-        if (found==apps.end()) continue;
-        std::rotate(slot,found,found+1);
-        ++slot;
-    }
     return apps;
-}
-
-std::wstring Model::AppTip(int index) const {
-    const auto& item=windows[index];
-    const auto count=std::ranges::count_if(windows,[&](const auto& window) {
-        return OnScreen(window,item.monitor) && SameApp(item,window);
-    });
-    if (count<2) return item.appName;
-    return item.appName+L"  ·  "+std::to_wstring(count)+L" 个窗口";
 }
 
 Layout Model::Board() const {
@@ -243,10 +254,15 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
     Layout out;
     out.collapsed=!expanded;
     if (availableHeight<=0) return out;
-    auto apps=Applications(screen,false);
+    auto apps=Applications(screen);
     // 切换目标即便已最小化，也按即将恢复处理。目标已消失时沿用真实前台。
     auto foreground=foregroundOverride
         ?std::ranges::find(windows,foregroundOverride,&WindowItem::handle):windows.end();
+    // 在别屏预测切换时，本屏原有的前台和仍在收起的窗口均保持不变。
+    if (foreground!=windows.end() && !OnScreen(*foreground,screen)) {
+        foreground=windows.end();
+        foregroundOverride=nullptr;
+    }
     if (foreground==windows.end()) {
         foreground=std::ranges::find_if(windows,[&](const auto& item) {
             return item.isActive && !item.isMinimized && OnScreen(item,screen);

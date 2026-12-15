@@ -1,6 +1,7 @@
 #include "Model.h"
 #include "DockMotion.h"
 #include <algorithm>
+#include <unordered_map>
 
 namespace lume {
 namespace {
@@ -29,40 +30,121 @@ int Model::DockWindow(int slot) const {
     if (slot<0 || slot>=DockCount()) return -1;
     return Pinned(slot)?pins[slot].window:dockApps[slot-PinnedCount()];
 }
+
+const WindowItem* Model::DockItem(int index) const {
+    if (index<0 || index>=WindowCount()) return nullptr;
+    if (size_t(index)<windows.size()) return &windows[index];
+    return &otherWindows[index-windows.size()];
+}
+
+bool Model::DockIncludes(int index) const {
+    const auto* w=DockItem(index);
+    return w && (dockDesktops || size_t(index)<windows.size()) &&
+           (dockScreens || OnScreen(*w,primaryDock_));
+}
+
+std::vector<int> Model::DockMembers(int index) const {
+    std::vector<int> members;
+    const auto* selected=DockItem(index);
+    if (!selected) return members;
+    for (int i=0;i<WindowCount();++i) {
+        if (DockIncludes(i) && SameApp(*selected,*DockItem(i))) members.push_back(i);
+    }
+    return members;
+}
+
+std::wstring Model::DockLocation(int index) const {
+    const auto* item=DockItem(index);
+    if (!item) return {};
+    std::wstring where;
+    const bool away=size_t(index)>=windows.size();
+    if (away || desktopCount>1 || !otherWindows.empty()) {
+        const int number=away?item->desktopIndex:desktopIndex;
+        where=number>0?L"桌面 "+std::to_wstring(number):away?L"其他桌面":L"当前桌面";
+    }
+    if (displays.size()>1) {
+        const auto it=std::ranges::find(displays,item->monitor?item->monitor:displays.front());
+        if (it!=displays.end()) {
+            if (!where.empty()) where+=L" · ";
+            where+=it==displays.begin()?L"主屏":L"屏幕 "+std::to_wstring(it-displays.begin()+1);
+        }
+    }
+    return where;
+}
+
+std::wstring Model::AppTip(int index) const {
+    const auto* w=DockItem(index);
+    if (!w) return {};
+    std::wstring tip=w->appName;
+    int count=0;
+    for (int i=0;i<WindowCount();++i)
+        if (DockIncludes(i) && SameApp(*w,*DockItem(i))) ++count;
+    if (count>1) tip+=L"  ·  "+std::to_wstring(count)+L" 个窗口";
+    else if (size_t(index)>=windows.size() || !OnScreen(*w,primaryDock_)) {
+        const auto where=DockLocation(index);
+        if (!where.empty()) tip+=L"  ·  "+where;
+    }
+    return tip;
+}
+
 HICON Model::DockIcon(int slot) const {
-    const int i=DockWindow(slot);
-    if (i>=0 && size_t(i)<windows.size() && windows[i].icon && !windows[i].genericIcon) return windows[i].icon;
+    const auto* w=DockItem(DockWindow(slot));
+    if (w && w->icon && !w->genericIcon) return w->icon;
     if (Pinned(slot) && pins[slot].icon) return pins[slot].icon.get();
-    return i>=0 && size_t(i)<windows.size()?windows[i].icon:nullptr;
+    return w?w->icon:nullptr;
 }
 
 void Model::UpdatePrimaryDock() {
     primaryDock_=displays.empty()?nullptr:displays.front();
-    dockApps=Applications(primaryDock_,true);
+    dockScreensApplied_=dockScreens;
+    dockDesktopsApplied_=dockDesktops;
+    dockApps.clear();
     explorer=-1;
     for (auto& pin:pins) pin.window=-1;
-    std::erase_if(dockApps,[&](int i) {
-        const auto& w=windows[i];
-        if (explorerPath(w.exePath)) {explorer=i;return true;}
-        for (auto& pin:pins) if (pin.target.Matches(w)) {
-            pin.window=i;
-            return true;
+
+    // 图标位置由用户拖动顺序决定，实际目标优先选当前桌面最近使用的窗口。
+    const int count=WindowCount();
+    dockApps.reserve(count);
+    const auto priority=[&](int i) {
+        const auto& w=*DockItem(i);
+        if (size_t(i)>=windows.size()) return 0;
+        if (w.isActive && !w.isMinimized) return 6;
+        if (w.stillOnStage && !w.isMinimized) return 5;
+        return 1+int(OnScreen(w,primaryDock_))+2*int(!w.isMinimized);
+    };
+    auto prefer=[&](int candidate,int current) {
+        if (current<0) return true;
+        const int a=priority(candidate),b=priority(current);
+        if (a!=b) return a>b;
+        const auto first=DockItem(candidate)->handle,second=DockItem(current)->handle;
+        for (const auto h:recent) if (h==first || h==second) return h==first;
+        return candidate<current;
+    };
+    std::unordered_map<HWND,int> indices;
+    indices.reserve(count);
+    for (int i=0;i<count;++i) if (DockIncludes(i)) indices.emplace(DockItem(i)->handle,i);
+    for (auto handle:order) {
+        const auto found=indices.find(handle);
+        if (found==indices.end()) continue;
+        const int i=found->second;
+        const auto& w=*DockItem(i);
+        if (explorerPath(w.exePath)) {
+            if (prefer(i,explorer)) explorer=i;
+            continue;
         }
-        return false;
-    });
-    // 主屏已有同应用时优先选它。只在副屏运行的常驻应用仍可切回原窗口。
+        auto pinned=std::ranges::find_if(pins,[&](const auto& p){return p.target.Matches(w);});
+        if (pinned!=pins.end()) {
+            if (prefer(i,pinned->window)) pinned->window=i;
+            continue;
+        }
+        auto app=std::ranges::find_if(dockApps,[&](int other){return SameApp(w,*DockItem(other));});
+        if (app==dockApps.end()) dockApps.push_back(i);
+        else if (prefer(i,*app)) *app=i;
+    }
     for (auto& pin:pins) {
-        if (pin.window<0) {
-            for (int i=0;i<static_cast<int>(windows.size());++i) {
-                if (!pin.target.Matches(windows[i])) continue;
-                if (pin.window<0 || windows[i].isActive) pin.window=i;
-                if (windows[i].isActive) break;
-            }
-        }
-        if (pin.window<0 || pin.icon) continue;
-        const auto& w=windows[pin.window];
-        if (w.icon && !w.genericIcon) {
-            if (auto copy=CopyIcon(w.icon)) pin.icon.reset(copy,DestroyIcon);
+        const auto* w=DockItem(pin.window);
+        if (w && !pin.icon && w->icon && !w->genericIcon) {
+            if (auto copy=CopyIcon(w->icon)) pin.icon.reset(copy,DestroyIcon);
         }
     }
 }
@@ -77,9 +159,8 @@ bool Model::AddPin(DockTarget target) {
 
 bool Model::CanPin(int slot) const {
     if (Pinned(slot)) return true;
-    const int index=DockWindow(slot);
-    return index>=0 && size_t(index)<windows.size() && pins.size()<maxPins &&
-        DockTarget::From(windows[index]).Valid();
+    const auto* app=DockItem(DockWindow(slot));
+    return app && pins.size()<maxPins && DockTarget::From(*app).Valid();
 }
 
 bool Model::MoveDockItem(int slot,DockDrop drop) {
@@ -90,7 +171,8 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
         const int end=PinnedCount()-(wasPinned?1:0);
         const int to=std::min(drop.position,end);
         if (!wasPinned) {
-            if (i<0 || size_t(i)>=windows.size() || !AddPin(DockTarget::From(windows[i]))) return false;
+            const auto* app=DockItem(i);
+            if (!app || !AddPin(DockTarget::From(*app))) return false;
             slot=end;
         } else if (slot==to) return false;
         if (slot<to) std::rotate(pins.begin()+slot,pins.begin()+slot+1,pins.begin()+to+1);
@@ -101,12 +183,15 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
         const int to=std::min(drop.position,count-(wasPinned?0:1));
         if (wasPinned) pins.erase(pins.begin()+slot);
         else if (slot-PinnedCount()==to) return false;
-        if (i>=0 && size_t(i)<windows.size() && OnScreen(windows[i],primaryDock_)) {
+        if (DockIncludes(i)) {
             // 同应用多个窗口作为一组移动。最近使用顺序独立，不改变台前调度的顺序。
             auto group=[&](HWND handle,int index) {
                 if (index<0) return false;
-                auto w=std::ranges::find(windows,handle,&WindowItem::handle);
-                return w!=windows.end() && OnScreen(*w,primaryDock_) && SameApp(*w,windows[index]);
+                for (int n=0;n<WindowCount();++n) {
+                    const auto* w=DockItem(n);
+                    if (w->handle==handle) return SameApp(*w,*DockItem(index));
+                }
+                return false;
             };
             int before=-1,position=0;
             for (int other:dockApps) if (other!=i && position++==to) {before=other;break;}
@@ -126,7 +211,8 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
 
 Layout Model::Dock(double magnify,double peak) {
     Layout out;
-    if (primaryDock_!=(displays.empty()?nullptr:displays.front())) UpdatePrimaryDock();
+    if (primaryDock_!=(displays.empty()?nullptr:displays.front()) ||
+        dockScreensApplied_!=dockScreens || dockDesktopsApplied_!=dockDesktops) UpdatePrimaryDock();
     const int count=DockCount();
     const bool large=width>=460;
     const auto [size,show]=fit(width,count,large?4:3);
@@ -141,7 +227,7 @@ Layout Model::Dock(double magnify,double peak) {
         out.buttons.push_back({{x,2,span,56},a,index,std::move(tip)});
         x+=span;
     };
-    if (explorer>=0) add(Action::Switch,L"资源管理器",explorer);
+    if (explorer>=0) add(Action::Switch,AppTip(explorer),explorer);
     else add(Action::Directory,L"资源管理器");
     add(Action::Start,L"开始菜单");
     if (arrows) add(Action::Previous,L"上一项",0,24);

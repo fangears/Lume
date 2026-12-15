@@ -327,8 +327,16 @@ void App::Menu(POINT at,Surface* source,int index) {
             UINT flags=MF_STRING|(e.checked?MF_CHECKED:0)|(e.enabled?0:MF_GRAYED);
             wchar_t title[1024]{};
             auto text=e.label;
-            if (e.command==C::Window && GetWindowTextW(apps[e.index].handle,title,1024)) text=title;
-            if (e.command==C::Window && apps[e.index].isMinimized) text=L"－ "+text;
+            if (e.command==C::Window) {
+                const auto* item=model_.DockItem(e.index);
+                if (!item) continue;
+                if (GetWindowTextW(item->handle,title,1024)) text=title;
+                if (item->isMinimized) text=L"－ "+text;
+                if (source==&dock_) {
+                    const auto location=model_.DockLocation(e.index);
+                    if (!location.empty()) text=location+L"　"+text;
+                }
+            }
             if (!AppendMenuW(parent,flags,commands.size(),menuText(text).c_str())) continue;
             commands.push_back(&e);
         }
@@ -352,7 +360,8 @@ void App::Menu(POINT at,Surface* source,int index) {
     if (source && source->view==View::Dock) AimDock(*source);
     if (trayPending_) PostMessageW(board_.hwnd,trayChanged,0,0);
     const bool canceled=!choice || choice>=commands.size();
-    if (canceled || (barSettings && commands[choice]->command==C::ReserveScreen)) {
+    if (canceled || (barSettings && commands[choice]->command==C::ReserveScreen) ||
+        commands[choice]->command==C::Pin || commands[choice]->command==C::Unpin) {
         if (host==GetForegroundWindow() && before!=host &&
             std::ranges::any_of(apps,[&](const auto& w){
                 DWORD pid{};
@@ -365,7 +374,7 @@ void App::Menu(POINT at,Surface* source,int index) {
     const int arg=entry.index;
     switch (entry.command) {
     case C::Window:
-        if (source && arg>=0 && size_t(arg)<apps.size()) SwitchTo(*source,arg,b.box,false,true);
+        if (source && model_.DockItem(arg)) SwitchTo(*source,arg,b.box,false,true);
         break;
     case C::Locate:
         if (model_.zones.contains(arg)) {
@@ -405,7 +414,8 @@ void App::Menu(POINT at,Surface* source,int index) {
         Changed();break;
     case C::Arrange: model_.Arrange();Changed();break;
     case C::Reveal: {
-        const auto selected=task?apps[b.index].exePath:
+        if (task && !model_.DockItem(b.index)) break;
+        const auto selected=task?model_.DockItem(b.index)->exePath:
             b.action==Action::RecentFile?model_.downloads[b.index].path:model_.files[b.index].path;
         StackDownloads(false);
         Board(false);
@@ -417,7 +427,7 @@ void App::Menu(POINT at,Surface* source,int index) {
     case C::Separate: stage_.Separate(apps[b.index],space_.id);RefreshWindows();break;
     case C::Minimize: {
         const auto& item=apps[b.index];
-        auto dest=source->view==View::Dock?DockOrigin(*source,item,b.box):CardFor(item);
+        auto dest=source->view==View::Dock && model_.OnScreen(item,nullptr)?DockOrigin(*source,item,b.box):CardFor(item);
         if (!IsIconic(item.handle)) TransitionTo(&item,dest,nullptr,{});
         windows_.Minimize(item.handle);
         break;
@@ -445,7 +455,23 @@ void App::Menu(POINT at,Surface* source,int index) {
 }
 
 void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
-    if (index<0 || index>=static_cast<int>(model_.windows.size())) return;
+    const auto* selected=model_.DockItem(index);
+    if (!selected) return;
+    if (size_t(index)>=model_.windows.size()) {
+        if (s.view!=View::Dock || switchingSpace_) return;
+        const auto other=*selected;
+        if (active_) Board(false);
+        if (windows_.ActivateOther(other)) {
+            // 外壳异步切换桌面，目标窗口始终留在所属桌面。等待新桌面快照后再调度。
+            switchingSpace_=true;
+            desktopTap_={};
+            StopTransition();
+            SetTimer(board_.hwnd,DesktopChanged,65,nullptr);
+            SetTimer(board_.hwnd,ForegroundSettled,420,nullptr);
+        }
+        QueueRefresh(true);
+        return;
+    }
     const auto& apps=model_.windows;
     auto item=apps[index];
     const auto active=std::find_if(apps.begin(),apps.end(),[](auto& a){return a.isActive;});
@@ -456,24 +482,31 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
         stage_.Join(*active,item,space_.id);
     }
     auto* local=RailFor(item.monitor);
-    auto* effect=local?&local->strip.transition:nullptr;
-    const bool transitioning=effect && effect->Active();
-    const auto intended=transitioning?effect->Arriving():nullptr;
+    bool transitioning=local && local->strip.transition.Active();
+    auto intended=transitioning?local->strip.transition.Arriving():nullptr;
     // 连点时，系统的前台事件可能仍在队列里。最近一次明确点击优先于过期的快照。
     if (transitioning) item.isActive=item.handle==intended;
     bool minimize=!exact && item.isActive && (GetKeyState(VK_MENU)&0x8000);
     if (!exact && !minimize && item.isActive) {
         auto next=std::find_if(apps.begin(),apps.end(),[&](auto& a){
             return a.handle!=item.handle && SameApp(a,item) &&
-                a.monitor==item.monitor;
+                (a.monitor==item.monitor || (s.view==View::Dock && model_.dockScreens));
         });
-        if (next!=apps.end()) { item=*next;item.isActive=false; }
+        if (next!=apps.end()) {
+            if (item.monitor!=next->monitor) {
+                local=RailFor(next->monitor);
+                transitioning=local && local->strip.transition.Active();
+                intended=transitioning?local->strip.transition.Arriving():nullptr;
+            }
+            item=*next;
+            item.isActive=false;
+        }
         else if (transitioning) return;
     }
     const bool minimized=IsIconic(item.handle)!=FALSE;
-    if ((!item.isActive || minimize) && stage_.Enabled() && animations_ && !switchingSpace_) {
+    if ((!item.isActive || minimize) && stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_) {
         const bool rail=s.view==View::Rail;
-        const bool fromDock=s.view==View::Dock;
+        const bool fromDock=s.view==View::Dock && model_.OnScreen(item,nullptr);
         auto to=rail?CardFor(item):fromDock?DockOrigin(s,item,source):CardFor(item);
         // 预览可见时，程序坞与预览入口沿用同一条路径。主动最小化仍然落到坞中。
         if (!minimize && fromDock && local && local->strip.open)
