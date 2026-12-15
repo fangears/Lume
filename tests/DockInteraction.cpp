@@ -30,6 +30,69 @@ struct PrivateSettings {
     PrivateSettings() {verify(!std::filesystem::exists(path));}
     ~PrivateSettings() {std::error_code ec;std::filesystem::remove(path,ec);}
 };
+// 使用隔离桌面中本线程的真实窗口，不改变用户桌面的前台。窗口身份分别模拟两个应用，
+// 监视器、焦点和最小化状态均来自系统。单屏设备仍会运行常规的多屏模型测试。
+void checkMonitorFocus() {
+    Model m;
+    EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR screen,HDC,LPRECT,LPARAM data)->BOOL {
+        auto& screens=*reinterpret_cast<std::vector<HMONITOR>*>(data);
+        MONITORINFO info{sizeof(info)};
+        if (GetMonitorInfoW(screen,&info)) {
+            if (info.dwFlags&MONITORINFOF_PRIMARY) screens.insert(screens.begin(),screen);
+            else screens.push_back(screen);
+        }
+        return TRUE;
+    },reinterpret_cast<LPARAM>(&m.displays));
+    if (m.displays.size()<2) {std::puts("physical dual-monitor check unavailable");return;}
+    std::vector<WindowItem> items(2);
+    for (int i=0;i<2;++i) {
+        MONITORINFO info{sizeof(info)};
+        verify(GetMonitorInfoW(m.displays[i],&info)!=FALSE);
+        const auto& r=info.rcMonitor;
+        auto& w=items[i];
+        w.appName=L"临时窗口 "+std::to_wstring(i);
+        w.exePath=L"C:\\Demo\\Test"+std::to_wstring(i)+L".exe";
+        w.handle=CreateWindowExW(WS_EX_APPWINDOW,L"STATIC",w.appName.c_str(),WS_OVERLAPPEDWINDOW,
+            (r.left+r.right)/2-126,(r.top+r.bottom)/2-100,252,200,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        verify(w.handle!=nullptr);
+        GetWindowThreadProcessId(w.handle,&w.processId);
+        ShowWindow(w.handle,SW_SHOWNOACTIVATE);
+    }
+    auto refresh=[&](int focus) {
+        SetActiveWindow(items[focus].handle);
+        const auto current=GetActiveWindow();
+        verify(current==items[focus].handle);
+        auto next=items;
+        for (int i=0;i<2;++i) {
+            auto& w=next[i];
+            w.monitor=MonitorFromWindow(w.handle,MONITOR_DEFAULTTONULL);
+            verify(w.monitor==m.displays[i] && IsWindowVisible(w.handle));
+            w.isActive=w.handle==current;
+            w.isMinimized=IsIconic(w.handle)!=FALSE;
+        }
+        m.PreserveFront(next,nullptr,false);
+        m.SetWindows(std::move(next));
+        verify(m.Dock().count==2);
+        for (int i=0;i<2;++i) {
+            const auto screen=m.displays[i];
+            const auto rail=m.Rail(true,screen,640);
+            if (IsIconic(items[i].handle)) verify(!m.FrontOn(screen) && rail.count==1 && rail.buttons[0].index==i);
+            else verify(m.FrontOn(screen)==&m.windows[i] && !rail.count);
+        }
+    };
+    for (int i=0;i<100;++i) refresh(i%2);
+    for (int i=0;i<2;++i) {
+        ShowWindow(items[i].handle,SW_SHOWMINNOACTIVE);
+        verify(IsIconic(items[i].handle)!=FALSE);
+        refresh(1-i);
+        ShowWindow(items[i].handle,SW_RESTORE);
+        verify(!IsIconic(items[i].handle));
+        refresh(i);
+        refresh(1-i);
+    }
+    for (const auto& w:items) DestroyWindow(w.handle);
+    std::puts("physical monitors=2, native focus changes=100, minimize/restore=2, duplicate cards=0");
+}
 }
 struct PanelTest {
     PrivateSettings settings;
@@ -164,6 +227,7 @@ int wmain() {
     if (!event || !SetEnvironmentVariableW(signalName,signal.c_str())) return 4;
     int code=0;
     try {
+        checkMonitorFocus();
         for (int dpi:{96,120,144,192}) PanelTest{}.run(dpi,event);
     } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetEnvironmentVariableW(signalName,nullptr);
