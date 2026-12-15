@@ -9,26 +9,39 @@
 #include <cstdio>
 #include <source_location>
 #include <stdexcept>
+#include <string_view>
 
 namespace lume {
 namespace {
 std::vector<std::wstring> popupLabels;
 int popupImages{};
+int popupCalls{},popupRows{};
+POINT popupPoint{};
+bool selectSettings{};
+UINT settingsCommand{};
 BOOL IgnoreFocus(HWND){return TRUE;}
-UINT InspectMenu(HMENU root,UINT,int,int,int,HWND,const RECT*) {
+UINT InspectMenu(HMENU root,UINT,int x,int y,int,HWND,const RECT*) {
+    ++popupCalls;
+    popupPoint={x,y};
+    popupRows=GetMenuItemCount(root);
+    settingsCommand=0;
     popupLabels.clear();
     popupImages=0;
-    for (int i=0;i<GetMenuItemCount(root);++i) {
+    for (int i=0;i<popupRows;++i) {
         wchar_t label[256]{};
         if (GetMenuStringW(root,i,label,256,MF_BYPOSITION)) popupLabels.emplace_back(label);
         MENUITEMINFOW row{sizeof(row)};
-        row.fMask=MIIM_BITMAP;
+        row.fMask=MIIM_BITMAP|MIIM_ID|MIIM_SUBMENU|MIIM_STATE;
+        if (!GetMenuItemInfoW(root,i,TRUE,&row)) continue;
+        // 使用本次菜单分配的真实命令编号。菜单顺序意外变化时绝不触发其他命令。
+        if (i==0 && std::wstring_view(label)==L"设置…" && !row.hSubMenu && !(row.fState&MFS_DISABLED))
+            settingsCommand=row.wID;
         BITMAP bits{};
-        if (GetMenuItemInfoW(root,i,TRUE,&row) && row.hbmpItem &&
+        if (row.hbmpItem &&
             GetObjectW(row.hbmpItem,sizeof(bits),&bits) && bits.bmWidth>=16 && bits.bmWidth==bits.bmHeight)
             ++popupImages;
     }
-    return 0;
+    return selectSettings?settingsCommand:0;
 }
 void expect(bool yes,std::source_location line=std::source_location::current()) {
     if (!yes) throw std::runtime_error("面板交互测试失败，第 "+std::to_string(line.line())+" 行");
@@ -90,6 +103,74 @@ struct PanelTest {
         expect(!surface.appear.duration && r.left==surface.resting.x && r.top==surface.resting.y);
         expect(r.right<GetSystemMetrics(SM_XVIRTUALSCREEN));
     }
+    LPARAM blankPoint() {
+        const auto& bar=app.bar_;
+        const auto scale=bar.Scale(app.dpi_);
+        const auto y=MulDiv(bar.layout.bounds.h/2,scale,96);
+        // 折叠托盘出现后，顶栏中央可能已有按钮。始终使用实际布局中的空白像素。
+        for (int x=bar.layout.bounds.w/2;x>4;--x) {
+            POINT p{MulDiv(x,scale,96),y};
+            if (app.IndexAt(bar,p)<0) return MAKELPARAM(p.x,p.y);
+        }
+        throw std::runtime_error("测试顶栏中没有可用的空白位置");
+    }
+    void settingsMenu(bool choose) {
+        auto& bar=app.bar_;
+        auto& panel=app.control_;
+        const auto at=blankPoint();
+        POINT screen{LOWORD(at),HIWORD(at)};
+        expect(ClientToScreen(bar.hwnd,&screen)!=FALSE);
+        const int before=popupCalls;
+        const bool wasOpen=IsWindowVisible(panel.hwnd)!=FALSE;
+        app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,at);
+        expect(popupCalls==before && !app.menuOpen_);
+        selectSettings=choose;
+        app.Dispatch(bar,WM_RBUTTONUP,0,at);
+        selectSettings=false;
+        expect(popupCalls==before+1 && !app.menuOpen_ && settingsCommand!=0);
+        expect(popupPoint.x==screen.x && popupPoint.y==screen.y);
+        expect(!popupLabels.empty() && popupLabels.front()==L"设置…");
+        if (!app.model_.stageMode || app.model_.stageDisplays.empty())
+            expect(popupRows==1 && popupLabels.size()==1);
+        if (choose) {
+            expect(IsWindowVisible(panel.hwnd) && !IsWindowVisible(app.calendar_.hwnd) &&
+                   !IsWindowVisible(app.downloads_.hwnd) && !IsWindowVisible(app.trayPanel_.hwnd));
+            if (!wasOpen) settled(panel);
+        } else expect((IsWindowVisible(panel.hwnd)!=FALSE)==wasOpen);
+        popupLabels.clear();
+    }
+    void rejectedSettingsGestures() {
+        auto& bar=app.bar_;
+        const auto at=blankPoint();
+        const auto before=popupCalls;
+        const auto contexts=app.trayContexts_;
+        const auto untouched=[&] {
+            expect(popupCalls==before && app.trayContexts_==contexts &&
+                   !IsWindowVisible(app.control_.hwnd) && !app.menuOpen_);
+        };
+        app.Dispatch(bar,WM_LBUTTONDOWN,MK_LBUTTON,at);
+        app.Dispatch(bar,WM_LBUTTONUP,0,at);
+        untouched();
+        app.Dispatch(bar,WM_RBUTTONUP,0,at);
+        untouched();
+        for (UINT cancel:{WM_CANCELMODE,WM_CAPTURECHANGED,WM_MOUSELEAVE}) {
+            app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,at);
+            app.Dispatch(bar,cancel,0,0);
+            app.Dispatch(bar,WM_RBUTTONUP,0,at);
+            untouched();
+        }
+        // 按下与抬起之间没有移动消息也应安全，系统可能合并快速拖动的中间消息。
+        for (auto action:{Action::Tray,Action::Windows,Action::Control,Action::Clock}) {
+            const auto& buttons=bar.layout.buttons;
+            const auto it=std::ranges::find(buttons,action,&Button::action);
+            expect(it!=buttons.end());
+            const auto box=it->box.pixels(bar.Scale(app.dpi_));
+            const auto down=MAKELPARAM((box.left+box.right)/2,(box.top+box.bottom)/2);
+            app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,down);
+            app.Dispatch(bar,WM_RBUTTONUP,0,at);
+            untouched();
+        }
+    }
     void run() {
         auto& bar=app.bar_;auto& calendar=app.calendar_;auto& panel=app.control_;
         using Tap=App::DesktopTap;
@@ -143,15 +224,25 @@ struct PanelTest {
             click(bar,Action::Control);
             app.Dispatch(panel,WM_ACTIVATE,WA_INACTIVE,0);
             expect(!IsWindowVisible(panel.hwnd));
+            settingsMenu(false);
+            click(bar,Action::Clock);
+            settled(calendar);
+            settingsMenu(true);
+            settingsMenu(true); // 再次选择设置，已打开的控制中心保持显示。
+            click(panel,Action::Close);
             expect(!app.Animating());
         }
         app.Menu({0,0},&bar,static_cast<int>(bar.layout.buttons.size()-1));
         expect(popupLabels==std::vector<std::wstring>{L"打开日历",L"日期和时间设置"});
         popupLabels.clear();
-        app.Menu({0,0},&bar,-1);
-        expect(popupLabels.empty());
         app.Menu({0,0},&app.control_,0);
         expect(popupLabels.empty());
+        // 直接安放空的离屏下载面板，避免触发真实下载目录扫描。
+        expect(app.Create(app.downloads_,L"Lume.PanelTest.Downloads",L""));
+        app.Position(app.downloads_,app.model_.Downloads(app.model_.width/2),true);
+        expect(IsWindowVisible(app.downloads_.hwnd));
+        settingsMenu(true);
+        click(panel,Action::Close);
         click(bar,Action::Windows);
         expect(popupLabels==std::vector<std::wstring>{L"控制中心",L"退出微光并恢复系统桌面"});
         TrayItem item;
@@ -163,6 +254,8 @@ struct PanelTest {
         app.model_.trayItems={item};
         app.model_.systemHidden=true;
         app.Position(bar,app.model_.MenuBar(),true);
+        rejectedSettingsGestures();
+        settingsMenu(false);
         auto menu=[&](Action action) {
             const auto& list=bar.layout.buttons;
             const auto it=std::ranges::find(list,action,&Button::action);
@@ -196,6 +289,11 @@ struct PanelTest {
             app.Dispatch(surface,WM_RBUTTONUP,0,at);
             expect(app.trayContexts_==right && !app.shell_.Peeking());
             app.Dispatch(surface,WM_RBUTTONDOWN,MK_RBUTTON,at);
+            ++id;
+            app.Dispatch(surface,WM_RBUTTONUP,0,at);
+            id=saved;
+            expect(app.trayContexts_==right && popupLabels.empty() && !app.shell_.Peeking());
+            app.Dispatch(surface,WM_RBUTTONDOWN,MK_RBUTTON,at);
             app.Dispatch(surface,WM_RBUTTONUP,0,at);
             expect(app.trayContexts_==right+1 && popupLabels.empty() && !app.shell_.Peeking());
             app.Dispatch(app.board_,trayChanged,1,static_cast<LPARAM>(TrayGesture::Context));
@@ -209,6 +307,10 @@ struct PanelTest {
         click(bar,Action::TrayMore);
         auto& extra=app.trayPanel_;
         expect(IsWindowVisible(extra.hwnd) && extra.layout.buttons.size()==4);
+        settingsMenu(true);
+        click(panel,Action::Close);
+        click(bar,Action::TrayMore);
+        expect(IsWindowVisible(extra.hwnd));
         gestures(extra);
         expect(!IsWindowVisible(extra.hwnd));
         click(bar,Action::TrayMore);
@@ -236,10 +338,12 @@ struct PanelTest {
             L"刷新后台图标",L"临时显示系统托盘",L"系统托盘设置"});
         app.model_.stageDisplays={{nullptr,31,L"主屏"},{nullptr,42,L"屏幕 2"}};
         app.model_.stageMode=true;
+        settingsMenu(true);
+        click(panel,Action::Close);
         app.control_.layout=app.model_.Control();
         click(app.control_,Action::StageDisplays);
         expect(popupLabels==std::vector<std::wstring>{L"全屏时保留台前调度",L"主屏",L"屏幕 2"});
-        expect(app.model_.stageMode);
+        expect(app.model_.stageMode && !app.dirty_);
     }
 };
 }
@@ -253,7 +357,7 @@ int main() {
     int code=0;
     try {
         for (int dpi:{96,120,144,192}) lume::PanelTest(dpi).run();
-        std::puts("已核验 4 档缩放下的顶栏、控制中心、日期导航、菜单内容、过渡及面板互斥。");
+        std::puts("已核验 4 档缩放下的顶栏右键设置、托盘手势、日期导航、过渡及面板互斥。");
     } catch (const std::exception& err) {std::fprintf(stderr,"%s\n",err.what());code=1;}
     Gdiplus::GdiplusShutdown(token);
     OleUninitialize();

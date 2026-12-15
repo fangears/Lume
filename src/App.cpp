@@ -815,7 +815,7 @@ void App::Benchmark(bool status) {
             ++visible;
             if (s->layout.collapsed) ++folded;
         }
-        fprintf(output,R"({"version":"0.5.0","reserveMs":%.3f,"hideMs":%.3f,"name":%u,"show":%u,"move":%u,"focus":%u,"cloak":%u,)",reservedMs_,hideMs_,names_,shows_,moves_,focuses_,cloaks_);
+        fprintf(output,R"({"version":"0.5.1","reserveMs":%.3f,"hideMs":%.3f,"name":%u,"show":%u,"move":%u,"focus":%u,"cloak":%u,)",reservedMs_,hideMs_,names_,shows_,moves_,focuses_,cloaks_);
         fprintf(output,R"("initMs":%.3f,"shellMs":%.3f,"renderMs":%.3f,"events":%u,"samples":%u,"paints":%u,"renders":%u,"areas":%u,"scans":%u,"spaceReads":%u,"barSignals":%u,)",
                 initMs_,shellMs_,renderMs_,events_,snapshots_,paints_,renders_,areas_,scans_,spaceReads_,barSignals_);
         fprintf(output,R"("firstPaintMs":%.3f,"itemsPaintedMs":%.3f,"items":%zu,"windows":%zu,"apps":%zu,"thumbnails":%zu,"dpi":%d,"boardKey":%d,"railKey":%d,)",
@@ -915,7 +915,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         SetHot(s,-1);
         s.pointer.pressed=-1;
         if (TraySurface(s.view)) {
-            rightTrayId_=0;
+            if (rightPress_.surface==&s) rightPress_={};
             trayDouble_=false;
             if (trayPending_) UpdateTray();
         }
@@ -963,7 +963,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_CAPTURECHANGED:
         if (drag_.source==&s) EndDrag(true);
         if (TraySurface(s.view)) {
-            rightTrayId_=lastTrayId_=0;
+            if (rightPress_.surface==&s) rightPress_={};
+            lastTrayId_=0;
             trayDouble_=false;
             s.pointer.pressed=-1;
             if (trayPending_) UpdateTray();
@@ -971,32 +972,39 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         break;
     case WM_RBUTTONDOWN:case WM_RBUTTONDBLCLK: {
         if (!TraySurface(s.view)) break;
-        rightTrayId_=lastTrayId_=0;
+        lastTrayId_=0;
+        rightPress_={&s};
         const int i=IndexAt(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
         if (i>=0) {
             const auto& b=s.layout.buttons[i];
+            rightPress_.action=b.action;
             if (b.action==Action::Tray && b.index>=0 && size_t(b.index)<model_.trayItems.size())
-                rightTrayId_=model_.trayItems[b.index].id;
+                rightPress_.trayId=model_.trayItems[b.index].id;
         }
         return 0;
     }
     case WM_RBUTTONUP: {
-        int index=IndexAt(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
+        POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        const int index=IndexAt(s,p);
         if (TraySurface(s.view)) {
-            const auto pressed=rightTrayId_;
-            rightTrayId_=0;
-            const auto b=index>=0?s.layout.buttons[index]:Button{};
-            if (pressed || b.action==Action::Tray) {
-                if (b.action==Action::Tray && b.index>=0 && size_t(b.index)<model_.trayItems.size() &&
-                    pressed && pressed==model_.trayItems[b.index].id) UseTray(b.index,TrayGesture::Context);
+            const auto pressed=rightPress_;
+            rightPress_={};
+            // 仅在同一区域按下和松开才弹出菜单，避免图标移位或拖出时误开设置。
+            const auto action=index<0?Action::None:s.layout.buttons[index].action;
+            if (pressed.surface!=&s || pressed.action!=action) {
                 if (trayPending_) UpdateTray();
                 return 0;
             }
-            if (b.action==Action::TrayMore) {Fire(s,b);return 0;}
+            if (action==Action::Tray) {
+                const auto item=s.layout.buttons[index].index;
+                if (item>=0 && size_t(item)<model_.trayItems.size() && pressed.trayId &&
+                    pressed.trayId==model_.trayItems[item].id) UseTray(item,TrayGesture::Context);
+                if (trayPending_) UpdateTray();
+                return 0;
+            }
+            if (action==Action::TrayMore) {Fire(s,s.layout.buttons[index]);return 0;}
         }
-        POINT p{};
-        GetCursorPos(&p);
-        Menu(p,&s,index);
+        if (ClientToScreen(s.hwnd,&p)) Menu(p,&s,index);
         return 0;
     }
     case WM_MOUSEWHEEL:
@@ -1030,7 +1038,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         return 0;
     case WM_ACTIVATE:
         if (s.view==View::TrayPanel && LOWORD(w)==WA_INACTIVE && !menuOpen_) {
-            rightTrayId_=lastTrayId_=0;
+            if (rightPress_.surface==&s) rightPress_={};
+            lastTrayId_=0;
             trayDouble_=false;
             TrayPanel(false);
             if (trayPending_) UpdateTray();

@@ -90,7 +90,12 @@ private:
     bool trayPending_{};
     ULONGLONG trayRead_{};
     unsigned trayReloads_{};
-    std::uint64_t lastTrayId_{},rightTrayId_{};
+    std::uint64_t lastTrayId_{};
+    struct BarPress {
+        const Surface* surface{};
+        Action action{};
+        std::uint64_t trayId{};
+    } rightPress_;
     bool trayDouble_{};
     unsigned trayClicks_{},trayDoubles_{},trayContexts_{},trayMisses_{};
     BarSpace bars_;

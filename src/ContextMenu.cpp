@@ -55,6 +55,9 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
     if (s.appMenu || (s.view==View::MenuBar && action==Action::Windows && index<0)) {
         add(Control,L"控制中心");
         add(Exit,L"退出微光并恢复系统桌面");
+    } else if (s.view==View::MenuBar && action==Action::None) {
+        add(Control,L"设置…");
+        if (m.stageMode) reserve();
     } else if (action==Action::Switch || action==Action::Windows) {
         if (index<0 || size_t(index)>=m.windows.size()) return {};
         const auto& app=m.windows[index];

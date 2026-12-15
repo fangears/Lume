@@ -93,6 +93,7 @@ std::wstring menuText(std::wstring_view title) {
 
 void App::Control(bool show) {
     if (show) {
+        TrayPanel(false);
         Calendar(false);
         StackDownloads(false);
         if (active_) Board(false);
@@ -207,7 +208,7 @@ void App::AcceptZoneName() {
 
 void App::UpdateTray() {
     if (closing_) return;
-    if (menuOpen_ || bar_.pointer.pressed>=0 || trayPanel_.pointer.pressed>=0 || rightTrayId_) {trayPending_=true;return;}
+    if (menuOpen_ || bar_.pointer.pressed>=0 || trayPanel_.pointer.pressed>=0 || rightPress_.trayId) {trayPending_=true;return;}
     trayPending_=false;
     auto next=trayService_.Snapshot();
     if (model_.trayItems==next) return;
@@ -337,6 +338,10 @@ void App::Menu(POINT at,Surface* source,int index) {
     if (source) SetHot(*source,-1);
     HWND host=active_?board_.hwnd:source?source->hwnd:dock_.hwnd;
     const auto before=GetForegroundWindow();
+    const bool barSettings=source==&bar_ && b.action==Action::None;
+    // 已打开的面板可直接承载菜单，取消时仍能使用键盘或点外部关闭。
+    if (barSettings && before && (before==control_.hwnd || before==calendar_.hwnd ||
+        before==trayPanel_.hwnd || before==downloads_.hwnd)) host=before;
     SetForegroundWindow(host);
     const UINT choice=TrackPopupMenu(root,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_LEFTALIGN,at.x,at.y,0,host,nullptr);
     DestroyMenu(root);
@@ -346,16 +351,16 @@ void App::Menu(POINT at,Surface* source,int index) {
     EachRail([&](Surface& s){if (s.strip.open) SetTimer(s.hwnd,RailLeave,850,nullptr);});
     if (source && source->view==View::Dock) AimDock(*source);
     if (trayPending_) PostMessageW(board_.hwnd,trayChanged,0,0);
-    if (!choice || choice>=commands.size()) {
+    const bool canceled=!choice || choice>=commands.size();
+    if (canceled || (barSettings && commands[choice]->command==C::ReserveScreen)) {
         if (host==GetForegroundWindow() && before!=host &&
             std::ranges::any_of(apps,[&](const auto& w){
                 DWORD pid{};
                 return w.isActive && w.handle==before && GetWindowThreadProcessId(before,&pid) &&
                        w.processId==pid && !IsIconic(before) && IsWindowVisible(before);
             })) SetForegroundWindow(before);
-        QueueRefresh();
-        return;
     }
+    if (canceled) {QueueRefresh();return;}
     const auto& entry=*commands[choice];
     const int arg=entry.index;
     switch (entry.command) {

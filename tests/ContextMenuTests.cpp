@@ -119,7 +119,9 @@ void TestContextMenus() {
     check(View::MenuBar,Action::Windows,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
     check(View::MenuBar,Action::Clock,0,0,{C::Clock,C::DateSettings});
     check(View::Calendar,Action::CalendarDay,20261213,0,{C::Today,C::DateSettings});
-    check(View::MenuBar,Action::None,0,0,{});
+    check(View::MenuBar,Action::None,0,0,{C::Control});
+    check(View::MenuBar,Action::Control,0,0,{C::Control});
+    check(View::TrayPanel,Action::None,0,0,{});
     check(View::MenuBar,Action::Tray,1,0,{});
     check(View::MenuBar,Action::Tray,2,0,{});
     check(View::MenuBar,Action::Tray,-1,0,{});
@@ -136,18 +138,26 @@ void TestContextMenus() {
     check(View::Control,Action::SystemBar,0,0,{C::RefreshTray,C::NativeTray,C::TaskbarSettings});
     check(View::Rail,Action::None,0,0,{C::ToggleRail,C::ToggleStage});
     model.stageDisplays={{primary,23,L"主屏"},{side,25,L"屏幕 2"}};
+    check(View::MenuBar,Action::None,0,0,{C::Control});
     model.stageMode=true;
     expectMenu(model.ToggleReserve(1));
+    check(View::MenuBar,Action::None,0,0,{C::Control,C::ReserveMenu});
+    check(View::MenuBar,Action::Windows,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
+    check(View::MenuBar,Action::Clock,0,0,{C::Clock,C::DateSettings});
+    check(View::MenuBar,Action::Control,0,0,{C::Control});
+    check(View::MenuBar,Action::Tray,1,0,{});
     const auto direct=menu::Build(model,{View::Control,{{},Action::StageDisplays}});
     valid(direct);
     expectMenu(direct.size()==4 && direct[0].command==C::ReserveMenu && !direct[0].enabled &&
         direct[2].checked && !direct[3].checked && direct[3].index==1 && direct[3].command==C::ReserveScreen);
-    for (const auto source:{View::Control,View::Dock}) {
-        const auto action=source==View::Dock?Action::Rail:Action::Stage;
+    for (const auto source:{View::Control,View::Dock,View::MenuBar}) {
+        const auto action=source==View::Dock?Action::Rail:source==View::Control?Action::Stage:Action::None;
         auto rows=menu::Build(model,{source,{{},action}});
         valid(rows);
+        if (source==View::MenuBar) expectMenu(rows.front().label==L"设置…" && rows.front().enabled);
         const auto& row=rows.back();
         expectMenu(row.command==C::ReserveMenu && row.children.size()==2);
+        expectMenu(row.label==L"全屏时保留台前调度" && row.children[0].label==L"主屏" && row.children[1].label==L"屏幕 2");
         expectMenu(row.children[0].checked && !row.children[1].checked);
         expectMenu(row.children[1].command==C::ReserveScreen && row.children[1].index==1);
     }
@@ -157,6 +167,7 @@ void TestContextMenus() {
     valid(options);
     expectMenu(options.back().command==C::ReserveScreen && options.back().index==1 && !options.back().checked);
     model.stageDisplays.clear();
+    check(View::MenuBar,Action::None,0,0,{C::Control});
     check(View::Downloads,Action::RecentFile,0,0,{C::Open,C::Reveal});
     check(View::Dock,Action::Downloads,0,0,{C::Recent,C::Downloads});
     check(View::Dock,Action::Trash,0,0,{C::Trash});
