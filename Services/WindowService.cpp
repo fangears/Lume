@@ -24,7 +24,8 @@ VirtualDesktopInfo VirtualDesktopInfo::FromIds(std::span<const GUID> ids, const 
     if (ids.empty() || ids.size() > 4096 || std::ranges::find(ids, GUID{}) != ids.end()) return {};
     const GUID id = current == GUID{} && ids.size() == 1 ? ids.front() : current;
     const auto it = std::ranges::find(ids, id);
-    if (it == ids.end()) return {}; // 切换或删除桌面时，两次系统写入可能尚未同步。
+    // 切换或删除桌面时，两次系统写入可能尚未同步。只接受唯一可确认的序号。
+    if (it == ids.end() || std::find(it+1,ids.end(),id) != ids.end()) return {};
     return {id, static_cast<int>(it - ids.begin()) + 1, static_cast<int>(ids.size()), {}};
 }
 
@@ -128,7 +129,9 @@ bool OnDesktop(IVirtualDesktopManager* manager, HWND window, GUID* other = nullp
     if (other) *other = {};
     DWORD cloaked{};
     DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
-    if (cloaked && (cloaked != DWM_CLOAKED_SHELL || (!other && !IsIconic(window)))) return false;
+    if (cloaked && cloaked != DWM_CLOAKED_SHELL) return false;
+    const bool hidden = cloaked && !IsIconic(window);
+    if (hidden && !other) return false;
     // 最小化的异桌面窗口不一定被系统隐藏。以系统的成员判断为准，
     // 不比较两个桌面编号，避免漏掉固定在所有桌面上的窗口。
     BOOL current{};
@@ -140,7 +143,7 @@ bool OnDesktop(IVirtualDesktopManager* manager, HWND window, GUID* other = nullp
         return false;
     }
     if (!cloaked) return true;
-    if (!IsIconic(window)) return false;
+    if (hidden) return false;
     GUID id{};
     return SUCCEEDED(manager->GetWindowDesktopId(window, &id)) && id != GUID{};
 }
@@ -434,15 +437,17 @@ bool WindowService::ActivateOther(const WindowItem& item) {
     auto* manager = desktops_->manager.Get();
     if (!window || !pid || pid == GetCurrentProcessId() || desktop == GUID{} || index <= 0 || !manager)
         return false;
-    const auto cached = cache_.find(window);
-    if (cached == cache_.end() || cached->second.processId != pid || cached->second.desktopId != desktop ||
-        ReadOrder().OtherIndex(desktop) != index) return false;
+    const auto selected = [&] {
+        const auto cached = cache_.find(window);
+        return cached != cache_.end() && cached->second.processId == pid && cached->second.desktopId == desktop;
+    };
+    if (!selected()) return false;
 
     const auto belongs = [&](HWND target) {
         GUID live{};
         return target && IsWindowVisible(target) && ProcessId(target) == pid &&
             !(GetWindowLongPtrW(target,GWL_EXSTYLE) & WS_EX_NOACTIVATE) &&
-            !OnDesktop(manager, target, &live) && live == desktop && ProcessId(target) == pid;
+            !OnDesktop(manager, target, &live) && live == desktop;
     };
     wchar_t name[128]{};
     if (!belongs(window) || GetAncestor(window, GA_ROOT) != window ||
@@ -456,6 +461,8 @@ bool WindowService::ActivateOther(const WindowItem& item) {
         if (focus == window || !belongs(focus) || !IsWindowEnabled(focus) ||
             GetAncestor(focus,GA_ROOTOWNER) != GetAncestor(window,GA_ROOTOWNER)) return false;
     }
+    if (!selected() || ReadOrder().OtherIndex(desktop) != index || ProcessId(window) != pid ||
+        (focus != window && ProcessId(focus) != pid)) return false;
     // 让系统随前台窗口选择虚拟桌面。只还原所选窗口，不调用本桌面的找回、切换收起逻辑。
     if (IsIconic(window) && !ShowWindowAsync(window, SW_RESTORE)) return false;
     return SetForegroundWindow(focus) != FALSE || GetForegroundWindow() == focus;

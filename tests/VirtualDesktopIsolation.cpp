@@ -1,0 +1,228 @@
+// 独立测试目标。只在这个编译单元里用三桌面数据替代系统查询，所有激活、移动和还原
+// 请求均由本地函数记录。测试既不创建真实窗口，也不依赖使用者有几个虚拟桌面。
+#include "Services/WindowService.h"
+#include "Services/SettingsWatch.h"
+#include <appmodel.h>
+#include <dwmapi.h>
+#include <shobjidl.h>
+#include <oleacc.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
+#include <iterator>
+#include <source_location>
+#include <string_view>
+
+namespace lume {
+namespace {
+
+constexpr GUID sampleIds[]{{111},{222},{333},{444}};
+GUID desktopOrder[]{sampleIds[0],sampleIds[1],sampleIds[2]};
+int activeDesktop{};
+int reads{}, focused{}, restored{}, forbidden{}, requests{};
+bool allowed = true, available = true;
+
+struct Sample {
+    int desk{};
+    DWORD cloak{};
+    bool minimized{}, pinned{}, visible{true}, enabled{true}, failed{};
+    DWORD pid{0xff001234};
+    LONG_PTR style{WS_OVERLAPPEDWINDOW}, extra{};
+    const wchar_t* name{L"Sample"};
+    int owner{}, popup{}, child{};
+};
+
+std::array<Sample,19> samples{{
+    {.visible=false}, // 0 对应空句柄。
+    {}, // 1 当前桌面前台窗口。
+    {.desk=1, .cloak=DWM_CLOAKED_SHELL},
+    {.desk=2, .minimized=true}, // 3 最小化后系统不一定继续遮蔽。
+    {.desk=1, .cloak=DWM_CLOAKED_SHELL, .minimized=true},
+    {.desk=2, .pinned=true}, // 5 固定到所有桌面。
+    {.desk=1, .cloak=DWM_CLOAKED_APP},
+    {.desk=3, .cloak=DWM_CLOAKED_SHELL}, // 7 归属已删除的桌面。
+    {.cloak=DWM_CLOAKED_SHELL},
+    {.cloak=DWM_CLOAKED_SHELL, .minimized=true},
+    {.desk=1, .cloak=DWM_CLOAKED_SHELL, .failed=true},
+    {.desk=2, .cloak=DWM_CLOAKED_SHELL, .style=WS_POPUP, .extra=WS_EX_NOREDIRECTIONBITMAP,
+     .name=L"Windows.UI.Core.CoreWindow"},
+    {.desk=1, .cloak=DWM_CLOAKED_SHELL, .name=L"ApplicationFrameWindow"}, // 12 空宿主。
+    {.desk=1, .cloak=DWM_CLOAKED_SHELL, .name=L"ApplicationFrameWindow", .child=14},
+    {.visible=false, .pid=91, .name=L"Windows.UI.Core.CoreWindow"},
+    {.desk=1, .cloak=DWM_CLOAKED_SHELL, .extra=WS_EX_TOOLWINDOW},
+    {.desk=2, .cloak=DWM_CLOAKED_SHELL, .extra=WS_EX_NOACTIVATE},
+    {.desk=1, .cloak=DWM_CLOAKED_SHELL, .enabled=false, .popup=18},
+    {.desk=1, .cloak=DWM_CLOAKED_SHELL, .owner=17}
+}};
+
+HWND Handle(int n) { return reinterpret_cast<HWND>(static_cast<UINT_PTR>(n)); }
+int Number(HWND h) { return static_cast<int>(reinterpret_cast<UINT_PTR>(h)); }
+Sample& Data(HWND h) { return samples.at(static_cast<size_t>(Number(h))); }
+
+class Manager final : public IVirtualDesktopManager {
+public:
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void** object) override { *object=this; return S_OK; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return 2; }
+    ULONG STDMETHODCALLTYPE Release() override { return 1; }
+    HRESULT STDMETHODCALLTYPE IsWindowOnCurrentVirtualDesktop(HWND h,BOOL* here) override {
+        const auto& sample=Data(h);
+        *here=sample.desk==activeDesktop || sample.pinned;
+        return sample.failed ? E_FAIL : S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetWindowDesktopId(HWND h,GUID* id) override {
+        *id=sampleIds[Data(h).desk];
+        return Data(h).failed ? E_FAIL : S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE MoveWindowToDesktop(HWND,REFGUID) override { ++forbidden; return E_FAIL; }
+} sampleManager;
+
+// 通过局部名称解析替代系统入口，无需在正式代码中增加测试分支。
+constexpr auto CoCreateInstance=[](REFCLSID cls,LPUNKNOWN,DWORD,REFIID,LPVOID* result) {
+    if (!available || cls!=CLSID_VirtualDesktopManager) return E_FAIL;
+    *result=static_cast<IVirtualDesktopManager*>(&sampleManager);
+    return S_OK;
+};
+constexpr auto RegGetValueW=[](HKEY,LPCWSTR,LPCWSTR value,DWORD,LPDWORD,void* dest,LPDWORD size) -> LSTATUS {
+    ++reads;
+    const bool all=!wcscmp(value,L"VirtualDesktopIDs");
+    if (!all && wcscmp(value,L"CurrentVirtualDesktop")) return ERROR_FILE_NOT_FOUND;
+    const auto bytes=static_cast<DWORD>(all ? sizeof(desktopOrder) : sizeof(GUID));
+    if (dest && *size<bytes) return ERROR_MORE_DATA;
+    if (dest) std::memcpy(dest,all ? desktopOrder : &sampleIds[activeDesktop],bytes);
+    *size=bytes;
+    return ERROR_SUCCESS;
+};
+constexpr auto EnumWindows=[](WNDENUMPROC visit,LPARAM context) {
+    for (int i=1; i<static_cast<int>(samples.size()); ++i) visit(Handle(i),context);
+    return TRUE;
+};
+constexpr auto EnumChildWindows=[](HWND h,WNDENUMPROC visit,LPARAM context) {
+    if (auto child=Data(h).child) visit(Handle(child),context);
+    return TRUE;
+};
+constexpr auto GetWindowThreadProcessId=[](HWND h,LPDWORD pid) { *pid=Data(h).pid; return DWORD{1}; };
+constexpr auto GetClassNameW=[](HWND h,LPWSTR text,int n) { return !wcscpy_s(text,n,Data(h).name); };
+constexpr auto GetWindowTextW=[](HWND,LPWSTR text,int n) { return !wcscpy_s(text,n,L"测试"); };
+constexpr auto DwmGetWindowAttribute=[](HWND h,DWORD field,void* out,DWORD) {
+    if (field!=DWMWA_CLOAKED) return E_FAIL;
+    *static_cast<DWORD*>(out)=Data(h).cloak;
+    return S_OK;
+};
+constexpr auto GetForegroundWindow=[] { return Handle(1); };
+constexpr auto GetAncestor=[](HWND h,UINT level) {
+    return level==GA_ROOTOWNER && Data(h).owner ? Handle(Data(h).owner) : h;
+};
+constexpr auto GetWindow=[](HWND h,UINT) { return Handle(Data(h).owner); };
+constexpr auto GetWindowLongPtrW=[](HWND h,int slot) {
+    return slot==GWL_EXSTYLE ? Data(h).extra : Data(h).style;
+};
+constexpr auto IsWindowVisible=[](HWND h) { return Data(h).visible; };
+constexpr auto IsWindowEnabled=[](HWND h) { return Data(h).enabled; };
+constexpr auto IsIconic=[](HWND h) { return Data(h).minimized; };
+constexpr auto GetLastActivePopup=[](HWND h) { return Handle(Data(h).popup); };
+constexpr auto MonitorFromWindow=[](HWND,DWORD) { return reinterpret_cast<HMONITOR>(UINT_PTR{123}); };
+constexpr auto OpenProcess=[](DWORD,BOOL,DWORD) -> HANDLE { return nullptr; };
+constexpr auto GetClassLongPtrW=[](HWND,int) { return ULONG_PTR{}; };
+constexpr auto SetForegroundWindow=[](HWND h) { ++requests; focused=Number(h); return allowed; };
+constexpr auto ShowWindowAsync=[](HWND h,int command) {
+    if (command==SW_RESTORE) restored=Number(h);
+    else ++forbidden;
+    return TRUE;
+};
+constexpr auto SetWindowPos=[](HWND,HWND,int,int,int,int,UINT) { ++forbidden; return FALSE; };
+
+void Check(bool ok,std::source_location at=std::source_location::current()) {
+    if (ok) return;
+    std::fprintf(stderr,"虚拟桌面隔离测试失败，第 %u 行。\n",at.line());
+    std::abort();
+}
+} // namespace
+} // namespace lume
+
+#include "Services/WindowService.cpp"
+
+int main() {
+    using namespace lume;
+    WindowService service;
+    std::vector<WindowItem> others;
+    const auto first=service.Snapshot();
+    Check(first.size()==3 && !reads);
+    const auto here=service.Snapshot(&others);
+    Check(here==first && here[1].handle==Handle(5) && others.size()==5 && reads==3);
+    Check(others[0].handle==Handle(2) && others[0].desktopIndex==2 &&
+          others[0].desktopId==sampleIds[1] && !others[0].isActive);
+    Check(others[1].handle==Handle(3) && others[1].desktopIndex==3 && others[1].isMinimized);
+    Check(others[2].handle==Handle(4) && others[2].isMinimized && others[3].handle==Handle(13));
+    const auto saved=others;
+    service.Snapshot(&others);
+    Check(saved==others && !requests && !restored);
+
+    // 本桌面的普通操作不能触及额外列表。跨桌面激活只能聚焦选中项或它自己的模态框。
+    Check(!service.Activate(Handle(2)));
+    service.Minimize(Handle(2));
+    Check(!forbidden && !requests);
+    Check(service.ActivateOther(others[0]) && focused==2 && !restored);
+    Check(service.ActivateOther(others[1]) && focused==3 && restored==3);
+    Check(service.ActivateOther(others[4]) && focused==18 && requests==3);
+    focused=restored=0;
+    samples[18].pid=123;
+    Check(!service.ActivateOther(others[4]));
+
+    // 分别模拟失效快照、句柄复用、窗口关闭、被移走、被固定、桌面切换及重排。
+    auto item=others[0];
+    ++item.processId;
+    Check(!service.ActivateOther(item));
+    item=others[0];
+    item.desktopId=sampleIds[2];
+    Check(!service.ActivateOther(item));
+    item=others[0];
+    item.desktopIndex=3;
+    Check(!service.ActivateOther(item));
+    item=others[0];
+    ++samples[2].pid;
+    Check(!service.ActivateOther(item));
+    --samples[2].pid;
+    samples[2].visible=false;
+    Check(!service.ActivateOther(item));
+    samples[2].visible=true;
+    samples[2].desk=2;
+    Check(!service.ActivateOther(item));
+    samples[2].desk=1;
+    samples[2].pinned=true;
+    Check(!service.ActivateOther(item));
+    samples[2].pinned=false;
+    activeDesktop=1;
+    Check(!service.ActivateOther(item));
+    activeDesktop=0;
+    std::swap(desktopOrder[1],desktopOrder[2]);
+    Check(!service.ActivateOther(item));
+    std::swap(desktopOrder[1],desktopOrder[2]);
+    Check(!focused && !restored && !forbidden && requests==3);
+
+    // 系统拒绝前台请求时不循环重试。默认快照丢弃异桌面授权。
+    allowed=false;
+    Check(!service.ActivateOther(item) && focused==2 && requests==4);
+    focused=0;
+    // 桌面切换后同一窗口改到当前列表，图标继续借用，旧的跨桌面点击失效。
+    activeDesktop=1;
+    samples[2].cloak=0;
+    const auto next=service.Snapshot(&others);
+    const auto activated=std::ranges::find(next,item.handle,&WindowItem::handle);
+    Check(activated!=next.end() && activated->icon==item.icon && !activated->desktopIndex);
+    Check(!service.ActivateOther(item) && !focused);
+    activeDesktop=0;
+    samples[2].cloak=DWM_CLOAKED_SHELL;
+    service.Snapshot(&others);
+    Check(std::ranges::find(others,item.handle,&WindowItem::handle)!=others.end());
+    service.Snapshot();
+    Check(!service.ActivateOther(item) && !focused);
+    available=false;
+    WindowService noManager;
+    noManager.Snapshot(&others);
+    Check(others.empty() && !noManager.ActivateOther(item) && !forbidden && requests==4);
+    std::puts("虚拟桌面隔离测试通过。");
+}

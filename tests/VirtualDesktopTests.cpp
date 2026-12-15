@@ -29,6 +29,8 @@ void TestVirtualDesktops() {
     Expect(!VirtualDesktopInfo::FromIds(ids, GUID{4}).index);
     const GUID broken[] = {{1}, {}};
     Expect(!VirtualDesktopInfo::FromIds(broken, ids[0]).index);
+    const GUID ambiguous[] = {ids[0],ids[1],ids[0]};
+    Expect(!VirtualDesktopInfo::FromIds(ambiguous,ids[0]).index);
     Expect(VirtualDesktopInfo::FromIds({ids, 1}, {}).index == 1);
     const GUID reordered[] = {ids[2], ids[0], ids[1]};
     Expect(VirtualDesktopInfo::FromIds(reordered, ids[1]).index == 3);
