@@ -180,7 +180,7 @@ std::vector<Layout> Model::Zones() {
     return result;
 }
 
-// 保存的是逻辑分区和主动分配过的路径。启动时不会修改桌面文件或系统桌面坐标。
+// 保留原有格式，旧版本可忽略新增的常驻记录。不保存窗口标题或启动参数。
 bool Model::Save(const std::wstring& path) const {
     if (path.empty()) return false;
     std::wstring temp=path+L".tmp";
@@ -188,6 +188,10 @@ bool Model::Save(const std::wstring& path) const {
     if (_wfopen_s(&f,temp.c_str(),L"wt, ccs=UTF-8") || !f) return false;
     fwprintf(f,L"Lume-2 %d %d %d\n",hideTaskbar,showZones,stageMode);
     for (const auto display:useFullWidth) fwprintf(f,L"W\t%016llX\n",display);
+    for (const auto& pin:pins) {
+        const auto& t=pin.target;
+        fwprintf(f,L"P\t%ls\t%ls\t%ls\n",t.appId.c_str(),t.path.c_str(),t.name.c_str());
+    }
     for (const auto& [id,z]:zones) {
         auto b=z.placement;
         fwprintf(f,L"Z %d %d %d %d %d %d\t%ls\n",id,z.folded,b.x,b.y,b.w,b.h,z.title.c_str());
@@ -213,14 +217,27 @@ bool Model::Load(const std::wstring& path) {
     showZones=show!=0;
     stageMode=stage==1;
     useFullWidth.clear();
+    pins.clear();
     while (fgetws(text,4096,f)) {
+        if (!wcschr(text,L'\n') && !feof(f)) {
+            while (fgetws(text,4096,f) && !wcschr(text,L'\n')) {}
+            continue;
+        }
         auto start=wcschr(text,L'\t');
         if (!start) continue;
         *start++=0;
         start[wcscspn(start,L"\r\n")]=0;
         int id{},folded{};
         Box b;
-        if (!wcscmp(text,L"W") && wcslen(start)==16 && wcsspn(start,L"0123456789abcdefABCDEF")==16) {
+        if (!wcscmp(text,L"P")) {
+            auto file=wcschr(start,L'\t');
+            if (!file) continue;
+            *file++=0;
+            auto name=wcschr(file,L'\t');
+            if (!name) continue;
+            *name++=0;
+            AddPin({file,start,name});
+        } else if (!wcscmp(text,L"W") && wcslen(start)==16 && wcsspn(start,L"0123456789abcdefABCDEF")==16) {
             const auto key=wcstoull(start,nullptr,16);
             if (key && useFullWidth.size()<128) useFullWidth.insert(key);
         } else if (swscanf_s(text,L"Z %d %d %d %d %d %d",&id,&folded,&b.x,&b.y,&b.w,&b.h)==6 &&
@@ -230,6 +247,7 @@ bool Model::Load(const std::wstring& path) {
                    *start && assigned.size()<65536) assigned[start]=id;
     }
     fclose(f);
+    UpdatePrimaryDock();
     Classify();
     return true;
 }

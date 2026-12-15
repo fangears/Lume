@@ -1,15 +1,15 @@
 cmake_minimum_required(VERSION 3.22)
-project(Lume VERSION 0.5.1 LANGUAGES CXX RC)
+project(Lume VERSION 0.6.0 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX STRICT WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc:__cplusplus;/MP>")
 
-add_library(core STATIC Services/DesktopService.cpp Services/WindowService.cpp
+add_library(core STATIC Services/DesktopService.cpp Services/WindowService.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/TrayRegistration.cpp
-  src/Model.cpp src/Zones.cpp src/Motion.cpp src/DockMotion.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
+  src/Model.cpp src/Zones.cpp src/Motion.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/TopPanels.cpp src/ContextMenu.cpp)
 target_include_directories(core PUBLIC .)
 target_link_libraries(core PUBLIC shell32 user32 ole32 comctl32 dwmapi gdiplus gdi32 msimg32 windowscodecs shcore uuid advapi32 uiautomationcore oleacc oleaut32)
@@ -24,7 +24,7 @@ if(BUILD_TESTING)
   add_executable(LumeTests tests/CoreTests.cpp tests/VirtualDesktopTests.cpp tests/StageManagerTests.cpp
     tests/DockMotionTests.cpp tests/TransitionTests.cpp tests/GlassSourceTests.cpp
     tests/DockGlassTests.cpp tests/FrameClockTests.cpp tests/ScreenLayoutTests.cpp tests/StageViewTests.cpp
-    tests/TopPanelTests.cpp tests/ContextMenuTests.cpp tests/TrayServiceTests.cpp)
+    tests/TopPanelTests.cpp tests/ContextMenuTests.cpp tests/TrayServiceTests.cpp tests/DockTargetTests.cpp tests/DockReorderTests.cpp)
   set_property(TARGET LumeTests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   target_link_libraries(LumeTests PRIVATE core)
   add_test(NAME core COMMAND LumeTests)
@@ -33,6 +33,13 @@ if(BUILD_TESTING)
   set_property(TARGET LumePanels PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   target_link_libraries(LumePanels PRIVATE core)
   add_test(NAME panels COMMAND LumePanels)
+  add_executable(LumeDockCheck tests/DockInteraction.cpp ${LUME_UI} src/Actions.cpp src/Lume.rc)
+  target_link_options(LumeDockCheck PRIVATE /MANIFEST:NO)
+  target_compile_definitions(LumeDockCheck PRIVATE LUME_PANEL_TEST)
+  set_property(TARGET LumeDockCheck PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+  target_link_libraries(LumeDockCheck PRIVATE core imm32)
+  add_test(NAME dock-interaction COMMAND LumeDockCheck)
+  set_tests_properties(dock-interaction PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
   add_executable(LumeCheck tests/DesktopCheck.cpp)
   set_property(TARGET LumeCheck PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   target_link_libraries(LumeCheck PRIVATE core)

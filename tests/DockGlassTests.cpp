@@ -1,5 +1,6 @@
 #include "src/DockGlass.h"
 #include "src/DockMotion.h"
+#include "src/DockReorder.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
@@ -55,22 +56,14 @@ void compare(int dpi,bool crowded) {
     const auto bounds=layout.bounds;
     motion.SetBase(layout,m.width);
     auto time=DockMotion::Time{};
-    for (int i=0;i<=42;++i) {
-        if (i==29) motion.Leave(true,time);
-        else if (i<29) motion.Aim(bounds.x+14+(bounds.w-28)*(i<22?i:43-i)/21.,true,time);
-        if (i==15 || i==30) {palette.dark=!palette.dark;++palette.revision;}
-        if (i==24) {m.firstDock=1;layout=m.Dock();motion.SetBase(layout,m.width);}
-        if (i==38) {palette.transparent=false;++palette.revision;}
-        time+=std::chrono::milliseconds(16);
-        motion.Tick(layout,time);
-        auto rect=layout.bounds.pixels(dpi);
+    auto check=[&](const Layout& visible,int i,PointerState pointer={}) {
+        auto rect=visible.bounds.pixels(dpi);
         auto at=POINT{rect.left,rect.top};
-        PointerState pointer{i%4,i==19?3:-1,false,i>=9 && i<26};
         cache.Clear();
         full.Clear();
         DockGlass fresh;
-        if (!glass.DrawTo(cache.dc,at,dpi,m,layout,pointer,palette) ||
-            !fresh.DrawTo(full.dc,at,dpi,m,layout,pointer,palette))
+        if (!glass.DrawTo(cache.dc,at,dpi,m,visible,pointer,palette) ||
+            !fresh.DrawTo(full.dc,at,dpi,m,visible,pointer,palette))
             throw std::runtime_error("程序坞渲染失败");
         GdiFlush();
         auto mismatch=std::mismatch(cache.pixels,cache.pixels+cache.count,full.pixels);
@@ -81,8 +74,32 @@ void compare(int dpi,bool crowded) {
         }
         if (cache.pixels[at.y*w+at.x]!=0xff1e4057u)
             throw std::runtime_error("程序坞圆角外应透明");
+    };
+    for (int i=0;i<=42;++i) {
+        if (i==29) motion.Leave(true,time);
+        else if (i<29) motion.Aim(bounds.x+14+(bounds.w-28)*(i<22?i:43-i)/21.,true,time);
+        if (i==15 || i==30) {palette.dark=!palette.dark;++palette.revision;}
+        if (i==24) {m.firstDock=1;layout=m.Dock();motion.SetBase(layout,m.width);}
+        if (i==38) {palette.transparent=false;++palette.revision;}
+        time+=std::chrono::milliseconds(16);
+        motion.Tick(layout,time);
+        check(layout,i,{i%4,i==19?3:-1});
     }
     if (motion.Active() || layout.bounds!=bounds) throw std::runtime_error("退出后未恢复初始布局");
+    // 快速跨越分隔线并多次反向。局部刷新应完全抹去旧阴影、运行指示点和插入标记。
+    DockReorder drag;
+    auto magnified=m.Dock(1.,4.);
+    const int slot=layout.offset+2;
+    if (!drag.Begin(layout,magnified,slot,0,true,time)) throw std::runtime_error("无法测试程序坞拖动");
+    for (int i=0;i<38;++i) {
+        const auto pos=i<4 || (i>=12 && i<17) ? 1u : i<22 ? layout.buttons.size()-1 : 2u;
+        const auto& cell=layout.buttons[pos].box;
+        drag.Aim({bounds.x+cell.x+cell.w/2,bounds.y+30},true,time);
+        time+=std::chrono::milliseconds(12);
+        drag.Tick(time);
+        check(drag.Preview(),43+i);
+    }
+    check(layout,81);
 }
 }
 void TestDockGlass() {

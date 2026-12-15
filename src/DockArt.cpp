@@ -83,21 +83,6 @@ struct Art {
             }
             break;
         }
-        case Action::Board:
-            tile(0xff54e5d9,0xff07998e);
-            panel(16,20,30,60,6,0xffffffff,0xffddfffc,0xbfffffff);
-            panel(52,20,32,25,5,0xffeafff9,0xffaafce3,0xbfffffff);
-            panel(52,51,32,29,5,0xffc3fff1,0xff87efec,0xbfffffff);
-            break;
-        case Action::Rail:
-            tile(0xffaa8bff,0xff5240d3);
-            panel(15,22,16,15,4,0xfff3efff,0xffafa7fa);
-            panel(15,43,16,15,4,0xffffffff,0xffdddfff);
-            panel(15,64,16,15,4,0xfff3efff,0xffafa7fa);
-            panel(43,24,43,47,6,0xfff5f4ff,0xffbdadfa);
-            panel(36,32,44,45,6,0xfffdfaff,0xffdfddff,0xccffffff);
-            panel(39,42,38,32,3,0xffb1b4ff,0xff777df5);
-            break;
         case Action::Trash: {
             GraphicsPath path;
             path.AddLine(14,20,22,87);
@@ -223,7 +208,9 @@ const DockTile& DockArt::Get(Action action,HICON image,int dpi) {
 }
 void DockArt::Retain(const Model& m) {
     std::erase_if(tiles_,[&](const auto& entry){
-        return entry.first.second && std::ranges::none_of(m.windows,[&](const auto& w){return w.icon==entry.first.second;});
+        const auto image=entry.first.second;
+        return image && std::ranges::none_of(m.windows,[&](const auto& w){return w.icon==image;}) &&
+            std::ranges::none_of(m.pins,[&](const auto& p){return p.icon.get()==image;});
     });
 }
 } // namespace lume

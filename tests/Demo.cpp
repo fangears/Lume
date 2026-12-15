@@ -1,5 +1,6 @@
 // 离屏演示单独编译。只绘制项目自带的模拟应用，不录制桌面、光标或声音。
 #include "src/DockMotion.h"
+#include "src/DockReorder.h"
 #include "src/StageView.h"
 #include "src/TopPanels.h"
 #include "SampleScene.h"
@@ -103,7 +104,8 @@ struct Movie {
 
 // 仅将刚生成的演示帧解码，用于逐帧检查缩放和色彩。
 void inspectFrame(IMFSample* sample,const wchar_t* file,int count) {
-    if (count!=77 && count!=212 && count!=265 && count!=298 && count!=307 && count!=317 && count!=371 && count!=425 &&
+    if (count!=77 && count!=131 && count!=151 && count!=163 && count!=174 &&
+        count!=212 && count!=265 && count!=298 && count!=307 && count!=317 && count!=371 && count!=425 &&
         count!=517 && count!=536 && count!=565 && count!=586) return;
     auto output=std::filesystem::path(file);
     output.replace_extension(std::to_wstring(count)+L".png");
@@ -179,6 +181,8 @@ class Example {
     StageView strip;
     DockGlass glass;
     DockMotion dockMotion;
+    DockReorder reorder;
+    DockGhost ghost;
     Layout dock,rail,bar;
     FontCache fonts;
     int lead=0,old=-1;
@@ -269,8 +273,9 @@ class Example {
     POINT position(int tick) const {
         const POINT rail1=center(card(0)),rail2=center(card(1));
         struct Mark {int tick;POINT point;};
-        const std::array<Mark,28> spots{{
-            {0,{311,453}},{24,{286,535}},{100,{738,535}},{153,{493,535}},{167,{493,535}},
+        const std::array<Mark,32> spots{{
+            {0,{311,453}},{24,{338,535}},{87,{686,535}},{111,{566,535}},{117,{566,535}},
+            {127,{546,511}},{146,{414,513}},{160,{444,532}},{167,{444,532}},
             {198,rail1},{210,rail1},{244,rail2},{267,rail2},
             {284,center(icon(0))},{288,center(icon(0))},{295,center(icon(1))},{302,center(icon(2))},
             {309,center(icon(0))},{316,center(icon(2))},{324,center(icon(1))},{330,center(icon(1))},
@@ -353,7 +358,7 @@ public:
                 nullptr,nullptr,nullptr,nullptr);
             if (!handle || !SetLayeredWindowAttributes(handle,0,0,LWA_ALPHA)) check(E_FAIL);
             ShowWindow(handle,SW_SHOWNOACTIVATE);
-            model.windows.push_back({handle,GetCurrentProcessId(),key,key,key,
+            model.windows.push_back({handle,GetCurrentProcessId(),key,key,L"C:\\Demo\\"+key+L".exe",
                                       icons[i],false,false,model.displays.front()});
             TrayItem item;
             item.icon=icons[i];item.canInvoke=true;
@@ -375,9 +380,24 @@ public:
     void draw(int i) {
         const auto at=position(i);
         const auto now=Clock::time_point{}+std::chrono::nanoseconds(1000000000LL*i/fps);
-        if (at.y>=511) dockMotion.Aim(at.x,true,now);
-        else dockMotion.Leave(true,now);
-        dockMotion.Tick(dock,now);
+        const bool dragging=i>=120 && i<164;
+        if (dragging) {
+            if (i==120) {
+                if (!reorder.Begin(model.Dock(),dock,2,model.PinnedCount(),model.CanPin(2),now)) check(E_FAIL);
+                dockMotion.Clear();
+            }
+            reorder.Aim({at.x,at.y-top},true,now);
+            reorder.Tick(now);
+        } else {
+            if (i==164) {
+                if (!reorder.Drop().pin || !model.MoveDockItem(reorder.Slot(),reorder.Drop())) check(E_FAIL);
+                dock=model.Dock();
+                dockMotion.SetBase(dock,w);
+            }
+            if (at.y>=511) dockMotion.Aim(at.x,true,now);
+            else dockMotion.Leave(true,now);
+            dockMotion.Tick(dock,now);
+        }
         if (i==206) switchAt(i,rail.buttons.at(0).index);
         if (i==258) switchAt(i,rail.buttons.at(1).index);
         for (auto [frameNumber,app]:std::array<std::pair<int,int>,6>{{
@@ -387,7 +407,10 @@ public:
         if (i==558) switchAt(i,rail.buttons.at(0).index);
         BitBlt(frame.dc,0,0,w,h,wallpaper.dc,0,0,SRCCOPY);
         drawMotion(i,at);
-        if (!glass.DrawTo(frame.dc,{dock.bounds.x,dock.bounds.y+top},96,model,dock,{-1,-1,false,true},palette))
+        const auto& shown=dragging?reorder.Preview():dock;
+        if (!glass.DrawTo(frame.dc,{shown.bounds.x,shown.bounds.y+top},96,model,shown,{},palette))
+            check(E_FAIL);
+        if (dragging && !ghost.DrawTo(frame.dc,at,96,model.DockIcon(reorder.Slot()),int(reorder.Drop().pin),palette))
             check(E_FAIL);
         panel(View::MenuBar,bar,bar.Hit(at.x,at.y));
         if (i>=369 && i<411) flyout(View::Control,model.Control(),i-369,at);

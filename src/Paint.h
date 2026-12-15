@@ -18,7 +18,7 @@ struct FontCache {
 
 struct PointerState {
     int hot{-1}, pressed{-1};
-    bool drop{},rail{};
+    bool drop{};
 };
 int Radius(View view, const Layout& layout);
 void PaintContent(HDC dc, int dpi, View view, const Model& model, const Layout& layout,

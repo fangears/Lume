@@ -84,7 +84,8 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     std::vector<WindowItem> apps;
     auto app=[&](const wchar_t* name,Icon icon,HMONITOR screen) {
         auto n=apps.size()+1;
-        apps.push_back({reinterpret_cast<HWND>(n),static_cast<DWORD>(n),name,name,name,icon.get(),false,false,screen});
+        apps.push_back({reinterpret_cast<HWND>(n),static_cast<DWORD>(n),name,name,
+                        std::wstring(L"C:\\Demo\\")+name+L".exe",icon.get(),false,false,screen});
     };
     app(L"概览",chart,main);
     app(L"备忘录",notes,main);
@@ -101,6 +102,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         }
     }
     m.SetWindows(std::move(apps));
+    m.MoveDockItem(0,{0,true});
     m.stageMode=true;
     m.stageDisplays={{nullptr,1,L"主屏"},{nullptr,2,L"屏幕 2"}};
     if (panel==6) {
@@ -132,7 +134,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     auto draw=[&](View view,Layout layout,int hot=-1) {
         auto r=layout.bounds.pixels(dpi);
         if (view==View::Dock) {
-            glass.DrawTo(dc,{r.left,r.top+MulDiv(28,dpi,96)},dpi,m,layout,{hot,-1,false,true},palette);
+            glass.DrawTo(dc,{r.left,r.top+MulDiv(28,dpi,96)},dpi,m,layout,{hot},palette);
             return;
         }
         if (view==View::Rail) {
@@ -157,14 +159,16 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         for (auto& zone:m.Zones()) draw(View::Zone,zone);
         draw(View::Rail,m.Rail(true,main,m.height));
     }
-    const int target=panel==2?static_cast<int>(m.dockApps.size())+4:3;
+    const auto dock=m.Dock();
+    const auto downloads=std::ranges::find(dock.buttons,Action::Downloads,&Button::action);
+    const int target=panel==2?static_cast<int>(downloads-dock.buttons.begin()):3;
     const bool hover=!panel || panel==2;
     if (panel!=6) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
     if (control) draw(View::Control,m.Control());
     if (panel==4) draw(View::Calendar,CalendarPanel(m));
     if (panel==2) {
         m.downloads.assign(m.files.end()-5,m.files.end());
-        draw(View::Downloads,m.Downloads(m.width/2+215));
+        draw(View::Downloads,m.Downloads(dock.bounds.x+downloads->box.x+downloads->box.w/2));
     }
     GdiFlush();
     int result=0;

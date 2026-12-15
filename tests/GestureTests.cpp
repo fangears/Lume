@@ -36,6 +36,10 @@ void App::SwitchTo(Surface&,int,Box,bool join,bool){if (join) ++joins;}
 void App::QueueRefresh(bool){}
 void App::Fire(Surface&,Button b){if (b.action==Action::Switch) selected=b.index;}
 void App::ToggleRail(Surface&){}
+void App::Move(Surface&,POINT){}
+void App::PresentDock(Surface&){}
+void App::PlaceDock(Surface& s,Layout layout,bool){s.layout=std::move(layout);}
+void App::MoveDockItem(int slot,DockDrop drop){model_.MoveDockItem(slot,drop);}
 int App::IndexAt(const Surface& s,POINT p)const{
     int dpi=s.Scale(dpi_);
     return s.layout.Hit(MulDiv(p.x,96,dpi),MulDiv(p.y,96,dpi));

@@ -8,7 +8,7 @@ enum class Command {
     Add, Arrange, FoldAll, UnfoldAll, Locate, Rename, Remove, Fold, ZoneTo, Automatic, Stacks,
     Personal, Downloads, Pictures, Documents, OpenDesktop, Trash, Recent, Start,
     ToggleRail, ToggleStage, ReserveMenu, ReserveScreen, Control, Exit, Clock, DateSettings, Today, TaskbarSettings,
-    SystemBar, Background, Overflow, RefreshTray, NativeTray
+    SystemBar, Background, Overflow, RefreshTray, NativeTray, Pin, Unpin
 };
 struct Entry {
     Command command{};

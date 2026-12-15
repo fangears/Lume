@@ -73,6 +73,11 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
             else add(Group,L"加入当前组合");
         }
         if (!app.exePath.empty()) add(Reveal,L"在文件夹中显示");
+        const int slot=s.button.dockSlot;
+        if (s.view==View::Dock && m.DockWindow(slot)==index) {
+            if (m.Pinned(slot)) {line();add(Unpin,L"取消常驻",slot);}
+            else if (m.CanPin(slot)) {line();add(Pin,L"在程序坞中常驻",slot);}
+        }
         if (s.view==View::Rail && !m.stageDisplays.empty() && s.screen>=0) {line();reserve();}
     } else if (s.view==View::Zone) {
         const auto zone=m.zones.find(s.zone);
@@ -105,8 +110,12 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         reserve();
     } else if (s.view==View::Dock) {
         switch (action) {
-        case Action::Board: board();break;
-        case Action::Rail: stage();break;
+        case Action::LaunchPin:
+            if (m.Pinned(index)) {
+                add(Open,L"打开");
+                add(Unpin,L"取消常驻",index);
+            }
+            break;
         case Action::Directory:
             add(Personal,L"个人目录");
             add(OpenDesktop,L"桌面目录");

@@ -1,6 +1,7 @@
 #include "WindowService.h"
 #include "SettingsWatch.h"
 
+#include <appmodel.h>
 #include <dwmapi.h>
 #include <shobjidl.h>
 #include <oleacc.h>
@@ -119,13 +120,20 @@ bool ShellClass(std::wstring_view name) {
            name == L"Shell_SecondaryTrayWnd" || name == L"DV2ControlHost";
 }
 
-std::wstring ImagePath(DWORD pid) {
+std::wstring ImagePath(DWORD pid, std::wstring& appId) {
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return {};
-    wchar_t path[1024];
+    wchar_t path[2049];
     DWORD length = static_cast<DWORD>(std::size(path));
     const BOOL ok = QueryFullProcessImageNameW(process, 0, path, &length);
+    // 桌面程序也可自行指定分组名，只有系统确认归属这个包的标识才可用于重新激活。
+    wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1], id[APPLICATION_USER_MODEL_ID_MAX_LENGTH + 1];
+    UINT32 familySize = static_cast<UINT32>(std::size(family)), idSize = static_cast<UINT32>(std::size(id));
+    const bool packaged = GetPackageFamilyName(process, &familySize, family) == ERROR_SUCCESS &&
+        GetApplicationUserModelId(process, &idSize, id) == ERROR_SUCCESS;
     CloseHandle(process);
+    if (packaged && familySize > 1 && idSize > familySize + 1 && id[familySize-1] == L'!' &&
+        !_wcsnicmp(family, id, familySize-1)) appId.assign(id, idSize-1);
     return ok ? std::wstring(path, length) : std::wstring{};
 }
 
@@ -298,7 +306,7 @@ std::vector<WindowItem> WindowService::Snapshot() {
             GetClassNameW(item.handle, name, static_cast<int>(std::size(name)));
             if (std::wstring_view(name) == L"ApplicationFrameWindow")
                 EnumChildWindows(item.handle, FindHostedApp, reinterpret_cast<LPARAM>(&appPid));
-            meta.exePath = ImagePath(appPid);
+            meta.exePath = ImagePath(appPid, meta.appId);
             const bool local = LocalImage(meta.exePath);
             if (local) meta.appName = Description(meta.exePath.c_str());
             if (meta.appName.empty() && !meta.exePath.empty()) {
@@ -313,6 +321,7 @@ std::vector<WindowItem> WindowService::Snapshot() {
         meta.seen = true;
         item.appName = meta.appName.empty() ? item.title : meta.appName;
         item.exePath = meta.exePath;
+        item.appId = meta.appId;
         item.icon = meta.icon;
         item.genericIcon=meta.genericIcon;
     }

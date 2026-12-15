@@ -388,6 +388,10 @@ void App::Menu(POINT at,Surface* source,int index) {
         break;
     case C::ToggleStage: Fire(bar_,{{},Action::Stage});break;
     case C::ReserveScreen: if (arg>=0) ToggleReserve(arg);break;
+    case C::Pin:case C::Unpin:
+        MoveDockItem(arg,entry.command==C::Pin?DockDrop{model_.PinnedCount(),true}:DockDrop{0,false});
+        if (IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,model_.Dock(),true);
+        break;
     case C::SystemBar: Fire(bar_,{{},Action::SystemBar});break;
     case C::Stacks:
         if (model_.showZones) active_=false;
@@ -526,12 +530,23 @@ void App::Fire(Surface& s,Button button) {
         launch(board_.hwnd,L"shell:::{3080F90E-D7AD-11D9-BD98-0000947B0257}");
         break;
     case Action::Exit:PostQuitMessage(0);break;
-    case Action::Board: Board(!active_);break;
-    case Action::Rail:
-        if (s.view==View::Dock) {
-            if (auto* strip=RailFor(s.band.screen)) ToggleRail(*strip);
-        } else Rail(!AnyRail());
+    case Action::LaunchPin:
+        if (model_.Pinned(i)) {
+            if (active_) Board(false);
+            if (const int window=model_.DockWindow(i);window>=0) SwitchTo(s,window,button.box);
+            else if (auto target=model_.pins[i].target;!target.Launch(s.hwnd)) {
+                NOTIFYICONDATAW data{sizeof(data)};
+                data.hWnd=board_.hwnd;
+                data.uID=1;
+                data.uFlags=NIF_INFO;
+                data.dwInfoFlags=NIIF_WARNING;
+                wcscpy_s(data.szInfoTitle,L"未能打开常驻应用");
+                wcscpy_s(data.szInfo,L"请检查应用是否仍已安装。可以右击图标取消常驻，再重新拖入。");
+                Shell_NotifyIconW(NIM_MODIFY,&data);
+            }
+        }
         break;
+    case Action::Rail: Rail(!AnyRail());break;
     case Action::Stage:
         stage_.SetEnabled(!stage_.Enabled());
         model_.stageMode=stage_.Enabled();

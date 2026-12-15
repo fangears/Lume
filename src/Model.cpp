@@ -1,6 +1,5 @@
 #include "Model.h"
 #include "TopPanels.h"
-#include "DockMotion.h"
 #include <algorithm>
 #include <cmath>
 #include "Services/StageManager.h"
@@ -100,24 +99,10 @@ std::vector<int> Model::Applications(HMONITOR screen,bool stableOrder) const {
     return apps;
 }
 
-void Model::UpdatePrimaryDock() {
-    primaryDock_=displays.empty()?nullptr:displays.front();
-    dockApps=Applications(primaryDock_,true);
-    explorer=-1;
-    // 本屏没有资源管理器窗口时，保留打开目录的固定入口。
-    std::erase_if(dockApps,[&](int index) {
-        const auto& path=windows[index].exePath;
-        const auto file=path.find_last_of(L"\\/")+1;
-        if (_wcsicmp(path.c_str()+file,L"explorer.exe")) return false;
-        explorer=index;
-        return true;
-    });
-}
-
 std::wstring Model::AppTip(int index) const {
     const auto& item=windows[index];
     const auto count=std::ranges::count_if(windows,[&](const auto& window) {
-        return OnScreen(window,primaryDock_) && SameApp(item,window);
+        return OnScreen(window,item.monitor) && SameApp(item,window);
     });
     if (count<2) return item.appName;
     return item.appName+L"  ·  "+std::to_wstring(count)+L" 个窗口";
@@ -240,62 +225,6 @@ Layout Model::Downloads(int center) const {
         l.buttons.push_back({{9,46+i*46,w-18,44},Action::RecentFile,i,downloads[i].name});
     l.buttons.push_back({{10,h-41,w-20,34},Action::DownloadsFolder,0,L"在资源管理器中打开下载"});
     return l;
-}
-
-namespace {
-struct DockCapacity { int size, visible; };
-
-// 留出相邻图标同时放大的空间。窄屏先压缩间距，再按页显示应用。
-DockCapacity FitDock(int width, int count, int fixed) {
-    const int preferred = width >= 580 ? 54 : 42;
-    const int margin = std::min(width / 5, preferred * 2 + 8);
-    const int space = width - margin - 44;
-    const int normal = preferred - 4;
-    const int all = space / (fixed + count);
-    if (count <= 1 || all >= normal) return {std::clamp(all, 1, preferred), count};
-    const int room = space - 48;
-    int show = std::max(1, room / normal - fixed);
-    if (show == 1 && room / (fixed + 2) >= 32) show = 2;
-    show = std::min(show, count);
-    const int size = (show == count ? space : room) / (fixed + show);
-    return {std::clamp(size, 1, preferred), show};
-}
-} // namespace
-
-Layout Model::Dock(double magnify,double peak) {
-    Layout out;
-    if (primaryDock_!=(displays.empty()?nullptr:displays.front())) UpdatePrimaryDock();
-    const int count=static_cast<int>(dockApps.size());
-    const bool large=width>=460;
-    const auto [size,show] = FitDock(width,count,large?6:4);
-    const bool arrows=count>show;
-    out.maxOffset=count-show;
-    out.offset=firstDock=std::clamp(firstDock,0,out.maxOffset);
-    const int bottom=dockBottom?dockBottom:height;
-    int x=10;
-    auto add=[&](Action a,std::wstring tip,int index=0,int span=0) {
-        if (!span) span=size;
-        out.buttons.push_back({{x,2,span,56},a,index,std::move(tip)});
-        x+=span;
-    };
-    if (explorer>=0) add(Action::Switch,L"资源管理器",explorer);
-    else add(Action::Directory,L"资源管理器");
-    add(Action::Start,L"开始菜单");
-    if (large) add(Action::Board,shortcut?L"桌面分区  ·  Ctrl + Alt + D":L"桌面分区");
-    add(Action::Rail,L"台前调度  ·  "+desktopName);
-    x+=12;
-    if (arrows) add(Action::Previous,L"上一项",0,24);
-    for (int i=firstDock;i<firstDock+show;++i) {
-        int index=dockApps[i];
-        add(Action::Switch,AppTip(index),index);
-    }
-    if (arrows) add(Action::Next,L"下一项",0,24);
-    x+=12;
-    if (large) add(Action::Downloads,L"下载  ·  单击查看最近项目，右键打开文件夹");
-    add(Action::Trash,L"回收站");
-    out.bounds={(width-x-10)/2,bottom-65,x+10,60};
-    DockMotion::Prepare(out,width,magnify,peak);
-    return out;
 }
 
 Box PreviewArea(Box card) {

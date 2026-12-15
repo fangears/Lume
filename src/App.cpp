@@ -124,6 +124,7 @@ int App::Run(bool quiet,bool profile,Clock::time_point started) {
     UpdateWindow(dock_.hwnd);
     UpdateWindow(bar_.hwnd);
     firstPaint_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
+    LoadPinIcons();
     desktop_.Watch(board_.hwnd,filesChanged);
     auto watch=[&](DWORD first,DWORD last) {
         auto hook=SetWinEventHook(first,last,nullptr,OnEvent,0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
@@ -160,6 +161,7 @@ App::~App() {
     desktop_.Watch(nullptr,0);
     if (worker_.joinable()) worker_.join();
     if (glassWorker_.joinable()) glassWorker_.join();
+    if (iconWorker_.joinable()) iconWorker_.join();
     if (downloadWorker_.joinable()) downloadWorker_.join();
     Save();
     StopTransition();
@@ -658,7 +660,7 @@ void App::Save() {
         data.uID=1;
         data.uFlags=NIF_INFO;
         data.dwInfoFlags=NIIF_WARNING;
-        wcscpy_s(data.szInfoTitle,L"未能保存分区布局");
+        wcscpy_s(data.szInfoTitle,L"未能保存桌面设置");
         wcscpy_s(data.szInfo,L"请检查本地应用数据目录是否可写。");
         Shell_NotifyIconW(NIM_MODIFY,&data);
     }
@@ -815,11 +817,13 @@ void App::Benchmark(bool status) {
             ++visible;
             if (s->layout.collapsed) ++folded;
         }
-        fprintf(output,R"({"version":"0.5.1","reserveMs":%.3f,"hideMs":%.3f,"name":%u,"show":%u,"move":%u,"focus":%u,"cloak":%u,)",reservedMs_,hideMs_,names_,shows_,moves_,focuses_,cloaks_);
+        fprintf(output,R"({"version":"0.6.0","reserveMs":%.3f,"hideMs":%.3f,"name":%u,"show":%u,"move":%u,"focus":%u,"cloak":%u,)",reservedMs_,hideMs_,names_,shows_,moves_,focuses_,cloaks_);
         fprintf(output,R"("initMs":%.3f,"shellMs":%.3f,"renderMs":%.3f,"events":%u,"samples":%u,"paints":%u,"renders":%u,"areas":%u,"scans":%u,"spaceReads":%u,"barSignals":%u,)",
                 initMs_,shellMs_,renderMs_,events_,snapshots_,paints_,renders_,areas_,scans_,spaceReads_,barSignals_);
         fprintf(output,R"("firstPaintMs":%.3f,"itemsPaintedMs":%.3f,"items":%zu,"windows":%zu,"apps":%zu,"thumbnails":%zu,"dpi":%d,"boardKey":%d,"railKey":%d,)",
-                firstPaint_,readyMs_,model_.files.size(),model_.windows.size(),model_.dockApps.size()+(model_.explorer>=0?1:0),thumbnails,dpi_,model_.shortcut,railKey_);
+                firstPaint_,readyMs_,model_.files.size(),model_.windows.size(),model_.dockApps.size()+(model_.explorer>=0?1:0)+
+                std::ranges::count_if(model_.pins,[](const auto& p){return p.window>=0;}),thumbnails,dpi_,model_.shortcut,railKey_);
+        fprintf(output,R"("dockPins":%zu,"dockSlots":%d,"dockItems":%zu,)",model_.pins.size(),model_.DockCount(),dock_.layout.buttons.size());
         fprintf(output,R"("space":%d,"desktops":%d,"displays":%zu,"zones":%d,"folded":%d,"taskbarHidden":%d,"iconsHidden":%d,"reserved":%d,"work":[%ld,%ld,%ld,%ld],"dock":[%ld,%ld,%ld,%ld],)",
                 space_.index,space_.count,model_.displays.size(),visible,folded,shell_.TaskbarHidden(),shell_.IconsHidden(),reserved_,
                 monitor.rcWork.left,monitor.rcWork.top,monitor.rcWork.right,monitor.rcWork.bottom,dock.left,dock.top,dock.right,dock.bottom);
@@ -961,6 +965,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     }
     case WM_CANCELMODE:
     case WM_CAPTURECHANGED:
+        // 跨过拖动阈值时转为前台捕获，系统也会给同一个窗口发捕获变更。
+        if (message==WM_CAPTURECHANGED && reinterpret_cast<HWND>(l)==s.hwnd) return 0;
         if (drag_.source==&s) EndDrag(true);
         if (TraySurface(s.view)) {
             if (rightPress_.surface==&s) rightPress_={};
@@ -1083,6 +1089,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (s.view==View::Rail) RailTimer(s,w);
         else Timer(w);
         return 0;
+    case pinIconsReady: PinIconsReady();return 0;
     case WM_APP+14:
         if (!glassWorker_.joinable()) return 0;
         glassWorker_.join();

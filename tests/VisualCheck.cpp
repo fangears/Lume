@@ -161,7 +161,7 @@ struct Sample {
     }
     bool draw(const Layout& l,int dpi) {
         auto rect=l.bounds.pixels(dpi);
-        return glass.Present(dock,{base.x+rect.left,base.y+rect.top},dpi,m,l,{-1,-1,false,true},palette);
+        return glass.Present(dock,{base.x+rect.left,base.y+rect.top},dpi,m,l,{},palette);
     }
     ~Sample() {
         transition.Stop();

@@ -150,8 +150,8 @@ void TestContextMenus() {
     valid(direct);
     expectMenu(direct.size()==4 && direct[0].command==C::ReserveMenu && !direct[0].enabled &&
         direct[2].checked && !direct[3].checked && direct[3].index==1 && direct[3].command==C::ReserveScreen);
-    for (const auto source:{View::Control,View::Dock,View::MenuBar}) {
-        const auto action=source==View::Dock?Action::Rail:source==View::Control?Action::Stage:Action::None;
+    for (const auto source:{View::Control,View::MenuBar}) {
+        const auto action=source==View::Control?Action::Stage:Action::None;
         auto rows=menu::Build(model,{source,{{},action}});
         valid(rows);
         if (source==View::MenuBar) expectMenu(rows.front().label==L"设置…" && rows.front().enabled);
@@ -171,6 +171,7 @@ void TestContextMenus() {
     check(View::Downloads,Action::RecentFile,0,0,{C::Open,C::Reveal});
     check(View::Dock,Action::Downloads,0,0,{C::Recent,C::Downloads});
     check(View::Dock,Action::Trash,0,0,{C::Trash});
+    check(View::Dock,Action::Rail,0,0,{});
     check(View::Zone,Action::Move,0,1,{C::Fold,C::Rename});
     check(View::Zone,Action::File,0,1,{C::Open,C::Reveal,C::ZoneTo,C::Automatic});
     check(View::Board,Action::Menu,0,0,{C::Add,C::Locate,C::Arrange,C::FoldAll,C::UnfoldAll,C::Stacks,C::OpenDesktop});

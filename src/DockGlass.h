@@ -69,4 +69,17 @@ private:
     void Frost(RECT plate);
     bool Compose(POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,bool full,int footer=0);
 };
+
+// 拖动浮标仅在超过拖动阈值后创建，移动时只更新位置。
+class DockGhost final:private PixelSurface {
+public:
+    ~DockGhost();
+    void Move(POINT cursor,int dpi,HICON icon,int badge,DockPalette&);
+    bool DrawTo(HDC target,POINT cursor,int dpi,HICON icon,int badge,DockPalette&);
+private:
+    HWND window_{};
+    int badge_{-9};
+    bool Compose(int dpi,HICON icon,int badge,DockPalette&);
+    static POINT Origin(POINT cursor,int dpi);
+};
 } // namespace lume

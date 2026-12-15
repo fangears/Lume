@@ -12,7 +12,9 @@
 namespace lume {
 namespace {
 
-bool Matches(DWORD pid, const std::wstring& path, const WindowItem& item) {
+bool Matches(DWORD pid, const std::wstring& path,const std::wstring& appId,const WindowItem& item) {
+    if (!appId.empty() || !item.appId.empty())
+        return !appId.empty() && CompareStringOrdinal(appId.c_str(),-1,item.appId.c_str(),-1,TRUE)==CSTR_EQUAL;
     if (!path.empty() && !item.exePath.empty())
         return CompareStringOrdinal(path.c_str(), -1, item.exePath.c_str(), -1, TRUE) == CSTR_EQUAL;
     return pid && pid == item.processId;
@@ -20,9 +22,9 @@ bool Matches(DWORD pid, const std::wstring& path, const WindowItem& item) {
 
 struct AppKey {
     DWORD pid;
-    std::wstring path;
-    explicit AppKey(const WindowItem& item) : pid(item.processId), path(item.exePath) {}
-    bool Is(const WindowItem& item) const { return Matches(pid, path, item); }
+    std::wstring path,appId;
+    explicit AppKey(const WindowItem& item) : pid(item.processId), path(item.exePath),appId(item.appId) {}
+    bool Is(const WindowItem& item) const { return Matches(pid,path,appId,item); }
 };
 
 struct Scope {
@@ -83,7 +85,7 @@ bool Ordinary(HWND window) {
 
 bool SameApp(const WindowItem& a, const WindowItem& b) {
     if (!a.processId && !b.processId && a.handle && a.handle == b.handle) return true;
-    return Matches(a.processId, a.exePath, b);
+    return Matches(a.processId,a.exePath,a.appId,b);
 }
 
 namespace {

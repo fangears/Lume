@@ -16,11 +16,13 @@ void App::Press(Surface& s,POINT p) {
     if (index<0) return;
     const auto& b=s.layout.buttons[index];
     InvalidateRect(s.hwnd,nullptr,FALSE);
-    if (b.action!=Action::File && b.action!=Action::Move && b.action!=Action::Resize &&
+    const bool dock=s.view==View::Dock && b.dockSlot>=0;
+    if (!dock && b.action!=Action::File && b.action!=Action::Move && b.action!=Action::Resize &&
         !(b.action==Action::Switch && s.view==View::Rail)) return;
     drag_.source=&s;
     drag_.button=b;
-    GetCursorPos(&drag_.point);
+    if (dock && ClientToScreen(s.hwnd,&p)) drag_.point=p;
+    else GetCursorPos(&drag_.point);
     drag_.initial=s.layout.bounds;
     if (s.view==View::Zone) {
         auto& z=model_.zones.at(s.layout.zone);
@@ -34,10 +36,47 @@ void App::Press(Surface& s,POINT p) {
     SetCapture(s.hwnd);
 }
 
+void App::DragDock(POINT cursor) {
+    auto& s=dock_;
+    const int dpi=s.Scale(dpi_);
+    const auto now=Clock::now();
+    const bool beginning=!drag_.moved;
+    if (beginning) {
+        drag_.previous=GetForegroundWindow();
+        if (!active_) SetForegroundWindow(s.hwnd);
+        if (drag_.source!=&s) return;
+        SetCapture(s.hwnd);
+        if (drag_.source!=&s) return;
+        const int slot=drag_.button.dockSlot;
+        auto order=std::make_unique<DockReorder>();
+        if (!order->Begin(model_.Dock(),s.layout,slot,model_.PinnedCount(),model_.CanPin(slot),now)) {
+            EndDrag(true);
+            return;
+        }
+        s.motion.Clear();
+        s.pointer.pressed=-1;
+        SetHot(s,-1);
+        drag_.moved=true;
+        drag_.dock=std::move(order);
+        drag_.ghost=std::make_unique<DockGhost>();
+    }
+    auto& order=*drag_.dock;
+    const POINT point{MulDiv(cursor.x-work_.left,96,dpi),MulDiv(cursor.y-work_.top,96,dpi)};
+    if (order.Aim(point,animations_,now) || beginning) {
+        PresentDock(s);
+        if (order.Moving()) clock_.Request();
+    }
+    const auto drop=order.Drop();
+    const int badge=drop.position<0?0:int(drop.pin)-int(order.WasPinned());
+    drag_.ghost->Move(cursor,dpi,model_.DockIcon(order.Slot()),badge,palette_);
+    SetCursor(LoadCursorW(nullptr,drop.position>=0?IDC_SIZEALL:IDC_NO));
+}
+
 void App::DragMotion(POINT p) {
     const int dx=MulDiv(p.x-drag_.point.x,96,dpi_),dy=MulDiv(p.y-drag_.point.y,96,dpi_);
     if (!drag_.moved && std::abs(dx)<5 && std::abs(dy)<5) return;
     auto& s=*drag_.source;
+    if (s.view==View::Dock) {DragDock(p);return;}
     const auto action=drag_.button.action;
     if (!drag_.moved && (action==Action::File || action==Action::Switch)) {
         // 跨窗口拖动需要前台线程拥有鼠标捕获。单击时不抢走应用焦点。
@@ -109,7 +148,26 @@ void App::EndDrag(bool cancel) {
     }
     InvalidateRect(s.hwnd,nullptr,FALSE);
     const auto action=drag.button.action;
-    if (drag.moved && (action==Action::Move || action==Action::Resize)) {
+    if (drag.dock) {
+        drag.ghost.reset();
+        if (!closing_) {
+            const auto drop=drag.dock->Drop();
+            if (!cancel && drop.position>=0) MoveDockItem(drag.dock->Slot(),drop);
+            if (IsWindowVisible(s.hwnd)) {
+                PlaceDock(s,model_.Dock(),true);
+                POINT p{};
+                RECT area{};
+                if (GetCursorPos(&p) && GetWindowRect(s.hwnd,&area) && PtInRect(&area,p) &&
+                    ScreenToClient(s.hwnd,&p)) Move(s,p);
+            }
+            if (GetForegroundWindow()==s.hwnd && drag.previous &&
+                std::ranges::any_of(model_.windows,[&](const auto& item) {
+                    DWORD pid{};
+                    return item.handle==drag.previous && GetWindowThreadProcessId(item.handle,&pid) &&
+                           item.processId==pid && !IsIconic(item.handle) && IsWindowVisible(item.handle);
+                })) SetForegroundWindow(drag.previous);
+        }
+    } else if (drag.moved && (action==Action::Move || action==Action::Resize)) {
         if (cancel) {
             model_.zones.at(s.layout.zone).placement=drag.placement;
             RenderZones();
@@ -128,11 +186,17 @@ void App::Release(Surface& s,POINT p) {
     s.pointer.pressed=-1;
     if (drag_.source==&s) {
         // 快速甩动时最后一个移动消息可能被合并，以实际释放位置为准。
-        if (drag_.moved) {
+        if (s.view==View::Dock) {
+            POINT release=p;
+            if (ClientToScreen(s.hwnd,&release)) DragMotion(release);
+            if (drag_.source!=&s) return;
+        } else if (drag_.moved) {
             POINT release{};
             if (GetCursorPos(&release)) DragMotion(release);
         }
         const bool moved=drag_.moved;
+        if (!moved && s.view==View::Dock && pressed>=0 && size_t(pressed)<s.layout.buttons.size() &&
+            s.layout.buttons[pressed].dockSlot==drag_.button.dockSlot) i=pressed;
         // 补位过程中按钮可能滑过静止的指针。单击跟随按下时的应用，真实拖动仍按释放位置处理。
         if (!moved && s.view==View::Rail && drag_.button.action==Action::Switch &&
             pressed>=0 && pressed<static_cast<int>(s.layout.buttons.size()) &&

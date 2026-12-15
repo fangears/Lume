@@ -4,6 +4,48 @@
 #include <objbase.h>
 
 namespace lume {
+void App::LoadPinIcons() {
+    if (closing_ || iconWorker_.joinable()) return;
+    for (auto& pin:model_.pins) {
+        if (pin.icon || pin.requested) continue;
+        pin.requested=true;
+        pendingPins_.push_back({pin.target});
+    }
+    if (pendingPins_.empty()) return;
+    iconWorker_=std::thread([this] {
+        for (auto& entry:pendingPins_) {
+            if (auto icon=entry.target.LoadIcon()) entry.icon.reset(icon,DestroyIcon);
+        }
+        PostMessageW(board_.hwnd,pinIconsReady,0,0);
+    });
+}
+void App::PinIconsReady() {
+    if (!iconWorker_.joinable()) return;
+    iconWorker_.join();
+    bool changed=false;
+    // 读取期间可能已经取消常驻或重排，按应用身份接回结果。
+    for (auto& pin:model_.pins) if (!pin.icon) {
+        for (auto& ready:pendingPins_) if (ready.icon && ready.target.Same(pin.target)) {
+            pin.icon=std::move(ready.icon);
+            changed=true;
+            break;
+        }
+    }
+    pendingPins_.clear();
+    if (changed && IsWindowVisible(dock_.hwnd)) PresentDock(dock_);
+    LoadPinIcons();
+}
+
+void App::MoveDockItem(int slot,DockDrop drop) {
+    const bool save=drop.pin || model_.Pinned(slot);
+    if (!model_.MoveDockItem(slot,drop)) return;
+    if (save) {
+        Changed(false);
+        LoadPinIcons();
+        palette_.art.Retain(model_);
+    }
+}
+
 void App::RefreshGlass() {
     if (glassWorker_.joinable()) {refreshGlass_=true; return;}
     if (!palette_.transparent || closing_) return;
@@ -27,23 +69,22 @@ void App::PresentDock(Surface& s) {
     ++presents_;
     const int edge=dockBounds_.bottom;
     const int footer=std::clamp<int>(edge-area.top-r.bottom,0,MulDiv(6,dpi,96));
-    if (!s.glass.Present(s.hwnd,position,dpi,model_,s.layout,s.pointer,palette_,footer)) ++presentFailures_;
+    const auto& layout=drag_.dock?drag_.dock->Preview():s.layout;
+    if (!s.glass.Present(s.hwnd,position,dpi,model_,layout,s.pointer,palette_,footer)) ++presentFailures_;
 }
 
 void App::PlaceDock(Surface& s,Layout layout,bool force) {
     const auto& area=work_;
     const int dpi=s.Scale(dpi_);
-    const auto* rail=RailFor(s.band.screen);
-    const bool railVisible=rail && rail->strip.open;
     const bool visible=IsWindowVisible(s.hwnd);
+    if (drag_.source==&s) return;
     s.motion.SetBase(layout,MulDiv(area.right-area.left,96,dpi));
     const bool changed=layout!=s.layout;
     if (changed) {
         s.pointer.pressed=-1;
         SetHot(s,-1);
     }
-    if (!changed && !force && !dockDirty_ && visible && s.pointer.rail==railVisible) return;
-    s.pointer.rail=railVisible;
+    if (!changed && !force && !dockDirty_ && visible) return;
     s.layout=std::move(layout);
     PresentDock(s);
     if (!visible || force) {
@@ -81,6 +122,10 @@ void App::AimDock(Surface& s,const POINT* client) {
 }
 
 void App::AdvanceDock(Surface& s,Clock::time_point now) {
+    if (drag_.dock) {
+        if (drag_.dock->Tick(now)) PresentDock(s);
+        return;
+    }
     if (!s.motion.Active() || !s.motion.Tick(s.layout,now)) return;
     PresentDock(s);
     if (s.tracking && s.pointer.pressed<0) {
@@ -103,6 +148,7 @@ void App::AdvancePanel(Surface& panel,Clock::time_point now) {
 }
 
 bool App::Animating() const {
+    if (drag_.dock && drag_.dock->Moving()) return true;
     if (control_.appear.duration || calendar_.appear.duration) return true;
     if (rail_.strip.transition.Active() || dock_.motion.Active() || rail_.strip.slide.duration || rail_.strip.Moving()) return true;
     for (auto& [screen,s]:sideRails_) if (s->strip.transition.Active() || s->strip.slide.duration || s->strip.Moving()) return true;

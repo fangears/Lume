@@ -21,6 +21,7 @@ struct WindowItem {
     HMONITOR monitor{};
     bool stillOnStage{}; // 短暂失焦或收起未完成，屏幕上仍有这扇前台窗口。
     bool genericIcon{}; // 系统通用占位图不能作为通知区的应用标志。
+    std::wstring appId; // 仅保存系统确认的包应用身份，不从窗口名称推断。
     bool operator==(const WindowItem&) const = default;
 };
 
@@ -52,7 +53,7 @@ public:
 private:
     struct Metadata {
         DWORD processId{};
-        std::wstring appName, exePath;
+        std::wstring appName, exePath, appId;
         HICON icon{};
         bool seen{},genericIcon{};
 

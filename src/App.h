@@ -2,6 +2,7 @@
 #include "Paint.h"
 #include "Motion.h"
 #include "DockMotion.h"
+#include "DockReorder.h"
 #include "DockGlass.h"
 #include "FrameClock.h"
 #include "StageView.h"
@@ -16,6 +17,7 @@ namespace lume {
 inline constexpr wchar_t mainClass[]=L"Lume.Desktop.Board.1";
 inline constexpr UINT openBoard=WM_APP+1,quit=WM_APP+2,openRail=WM_APP+3,diagnose=WM_APP+10,trayChanged=WM_APP+15;
 inline constexpr UINT setReserve=WM_APP+17;
+inline constexpr UINT pinIconsReady=WM_APP+19;
 
 class App;
 struct Surface {
@@ -103,6 +105,8 @@ private:
     FontCache fonts_;
     DockPalette palette_;
     std::thread glassWorker_;
+    std::thread iconWorker_;
+    std::vector<DockPin> pendingPins_;
     std::vector<GlassBand> pendingBands_,pendingStage_,stageBackgrounds_;
     bool refreshGlass_{},dockDirty_{true};
     std::thread worker_;
@@ -145,6 +149,9 @@ private:
         int target{};
         std::wstring path;
         HIMAGELIST icon{};
+        std::unique_ptr<DockReorder> dock;
+        std::unique_ptr<DockGhost> ghost;
+        HWND previous{};
     } drag_;
 
     static LRESULT CALLBACK Procedure(HWND,UINT,WPARAM,LPARAM);
@@ -209,6 +216,10 @@ private:
     void PresentDock(Surface&);
     void AdvancePanel(Surface&,Clock::time_point);
     void PlaceDock(Surface&,Layout,bool force=false);
+    void MoveDockItem(int slot,DockDrop drop);
+    void DragDock(POINT cursor);
+    void LoadPinIcons();
+    void PinIconsReady();
     void HideDock(Surface&);
     void AimDock(Surface&,const POINT* client=nullptr);
     void AdvanceDock(Surface&,Clock::time_point);

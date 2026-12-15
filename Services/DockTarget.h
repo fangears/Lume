@@ -1,0 +1,21 @@
+#pragma once
+
+#include "WindowService.h"
+
+namespace lume {
+
+struct DockTarget {
+    std::wstring path, appId, name;
+
+    // 生成、校验和比较只用内存。包应用依靠系统身份跨版本匹配，可执行路径可空。
+    static DockTarget From(const WindowItem& item);
+    bool Valid() const;
+    bool Matches(const WindowItem& item) const;
+    bool Same(const DockTarget& other) const;
+
+    // 可在后台线程取图标。返回的独立句柄由调用方释放，找不到资源时返回空。
+    HICON LoadIcon() const;
+    bool Launch(HWND owner) const;
+};
+
+} // namespace lume

@@ -1,5 +1,6 @@
 #pragma once
 #include "Services/DesktopService.h"
+#include "Services/DockTarget.h"
 #include "Services/WindowService.h"
 #include "Services/StageManager.h"
 #include "Services/StageSpace.h"
@@ -18,7 +19,7 @@ inline constexpr int firstCustom=static_cast<int>(categories.size());
 
 enum class View { Board, Zone, Dock, Rail, MenuBar, Control, Calendar, Downloads, TrayPanel };
 constexpr bool TraySurface(View view) {return view==View::MenuBar || view==View::TrayPanel;}
-enum class Action { None, File, Directory, Downloads, Board, Rail, Close, Switch,
+enum class Action { None, File, Directory, Downloads, Rail, Close, Switch, LaunchPin, DockGap,
                     Previous, Next, Menu, NewZone, Arrange, Fold, Move, Resize,
                     Start, Clock, Desktop, Trash, Windows, Control, Stage, StageDisplays, SystemBar, ZoneVisibility,
                     Overview, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today, Tray, TrayMore };
@@ -45,6 +46,7 @@ struct Button {
         short x{},y{},size{};
         bool operator==(const Residual&) const=default;
     } fine;
+    int dockSlot{-1}; // 只对可排序的应用有效，左侧常驻项目排在临时应用之前。
     bool operator==(const Button&) const = default;
 };
 
@@ -70,6 +72,19 @@ struct Zone {
     std::vector<int> files;
     int browse{-1};
     bool Browse(int step);
+};
+
+struct DockPin {
+    DockTarget target;
+    std::shared_ptr<HICON__> icon;
+    int window{-1};
+    bool requested{};
+};
+
+struct DockDrop {
+    int position{-1}; // 在对应分组内移走源图标后的插入位置。
+    bool pin{};
+    bool operator==(const DockDrop&) const=default;
 };
 
 struct Model {
@@ -101,6 +116,7 @@ struct Model {
     bool loadingDownloads{};
     std::vector<WindowItem> windows;
     std::vector<HWND> order,recent;
+    std::vector<DockPin> pins;
     std::vector<int> dockApps;
     int explorer{-1};
     std::map<int,Zone> zones;
@@ -116,6 +132,14 @@ struct Model {
     // 切换前传入预计获得前台的窗口，只预测布局，不改变最近使用顺序。
     Layout Rail(bool expanded,HMONITOR screen,int availableHeight,int offset=0,HWND foregroundOverride=nullptr) const;
     Layout Dock(double magnify=0,double peak=-1);
+    int PinnedCount() const { return static_cast<int>(pins.size()); }
+    int DockCount() const { return PinnedCount()+static_cast<int>(dockApps.size()); }
+    bool Pinned(int slot) const { return slot>=0 && slot<PinnedCount(); }
+    int DockWindow(int slot) const;
+    HICON DockIcon(int slot) const;
+    bool CanPin(int slot) const;
+    bool MoveDockItem(int slot,DockDrop drop);
+    bool AddPin(DockTarget target);
     Layout MenuBar() const;
     Layout TrayPanel(int row=0) const;
     int TrayWindow(int item) const;

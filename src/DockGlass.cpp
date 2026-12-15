@@ -282,8 +282,8 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
     right_=full?w_:0;
     const int margin=MulDiv(15,dpi,96);
     auto dirty=[&](const Glyph& g) {
-        left_=std::min(left_,std::max(0,g.hit.x-margin));
-        right_=std::max(right_,std::min(w_,g.hit.right()+margin));
+        left_=std::min(left_,std::max(0,std::min(g.hit.x,g.icon.x/64)-margin));
+        right_=std::max(right_,std::min(w_,std::max(g.hit.right(),(g.icon.x+g.icon.side)/64)+margin));
     };
     if (glyphs_.capacity()<l.buttons.size()) glyphs_.reserve(l.buttons.size());
     glyphs_.clear();
@@ -297,14 +297,16 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         previous=hit.right;
         g.action=b.action;
         g.down=i==state.pressed;
-        g.active=(b.action==Action::Board && m.overlay)||(b.action==Action::Rail && state.rail);
         if (g.action==Action::Switch) {
             if (b.index<0 || size_t(b.index)>=m.windows.size()) return false;
             g.active=m.windows[b.index].isActive;
             if (b.index==m.explorer) g.action=Action::Directory;
-            else g.image=m.windows[b.index].icon;
+            else g.image=b.dockSlot>=0?m.DockIcon(b.dockSlot):m.windows[b.index].icon;
+        } else if (g.action==Action::LaunchPin) {
+            g.action=Action::Switch;
+            g.image=m.DockIcon(b.index);
         }
-        g.mark=b.action==Action::Switch || g.active;
+        g.mark=b.action==Action::Switch;
         auto glyph=b.icon;
         if (glyph.w<=0) {
             int size=i==state.hot?17:14;
@@ -368,6 +370,15 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         if (g.divider>=0) line(g.divider);
         const auto& icon=g.icon;
         if (icon.x>=(right_+margin)*64 || icon.x+icon.side<=(left_-margin)*64) continue;
+        if (g.action==Action::DockGap) {
+            const int mid=(icon.x+icon.side/2)/64;
+            const int wide=std::max(2,MulDiv(3,dpi,96));
+            const int inset=MulDiv(12,dpi,96);
+            for (int y=plate.top+inset;y<plate.bottom-inset;++y)
+                for (int x=std::max(left_,mid-wide/2);x<std::min(right_,mid-wide/2+wide);++x)
+                    canvas_[y*stride_+x]=mix(canvas_[y*stride_+x],bright_?0xff0b62dc:0xffc2e6ff,212);
+            continue;
+        }
         Stamp(palette.art.Get(g.action,g.image,dpi),icon,g.down);
         if (g.mark) indicator((icon.x+icon.side/2+32)/64,g.active);
     }
@@ -404,5 +415,54 @@ bool DockGlass::DrawTo(HDC target,POINT origin,int dpi,const Model& m,const Layo
 bool PixelSurface::CopyTo(HDC target,POINT origin) {
     const BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
     return !!AlphaBlend(target,origin.x,origin.y,w_,h_,dc_,0,0,w_,h_,blend);
+}
+DockGhost::~DockGhost() {
+    if (window_) DestroyWindow(window_);
+}
+
+POINT DockGhost::Origin(POINT cursor,int dpi) {
+    return {cursor.x-MulDiv(80,dpi,96)/2,cursor.y-MulDiv(56,dpi,96)};
+}
+void DockGhost::Move(POINT cursor,int dpi,HICON icon,int badge,DockPalette& palette) {
+    const auto at=Origin(cursor,dpi);
+    if (!window_) {
+        window_=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_LAYERED|WS_EX_TRANSPARENT,
+            L"STATIC",L"",WS_POPUP,at.x,at.y,1,1,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if (!window_) return;
+    }
+    if (badge_==badge && MulDiv(80,dpi,96)==w_) {
+        SetWindowPos(window_,nullptr,at.x,at.y,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);
+        return;
+    }
+    if (Compose(dpi,icon,badge,palette) && Submit(window_,at)) {
+        badge_=badge;
+        ShowWindow(window_,SW_SHOWNOACTIVATE);
+    }
+}
+bool DockGhost::DrawTo(HDC target,POINT cursor,int dpi,HICON icon,int badge,DockPalette& palette) {
+    return Compose(dpi,icon,badge,palette) && CopyTo(target,Origin(cursor,dpi));
+}
+bool DockGhost::Compose(int dpi,HICON icon,int badge,DockPalette& palette) {
+    const int side=MulDiv(80,dpi,96);
+    if (!Buffer(side,side,dpi)) return false;
+    std::fill_n(canvas_,stride_*h_,0u);
+    const auto size=MulDiv(58,dpi,96);
+    const auto pad=(side-size)/2;
+    Stamp(palette.art.Get(Action::Switch,icon,dpi),{pad*64,pad*64,size*64},false);
+    if (badge) {
+        const double unit=dpi/96.;
+        const Pixel color=badge>0?0xff1aa958:0xff687084;
+        for (int y=0;y<side;++y) for (int x=0;x<side;++x) {
+            const double dx=std::abs((x+.5)/unit-65.),dy=std::abs((y+.5)/unit-14.);
+            const double dist=std::sqrt(dx*dx+dy*dy);
+            if (dist>12.) continue;
+            const double sign=std::min(std::max(dx-5.,dy-1.1),badge>0?std::max(dy-5.,dx-1.1):12.);
+            const double border=std::min(9.-dist,sign);
+            const Pixel pixel=mix(0xffffffff,color,tone(255.*(.5+border*unit)));
+            auto& bg=canvas_[y*stride_+x];
+            bg=over(bg,faded(pixel,tone(255.*(.5+(10.5-dist)*unit))));
+        }
+    }
+    return true;
 }
 } // namespace lume

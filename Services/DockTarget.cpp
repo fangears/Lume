@@ -1,0 +1,196 @@
+#include "DockTarget.h"
+
+#include <appmodel.h>
+#include <shlobj.h>
+#include <wrl/client.h>
+#include <iterator>
+#include <string_view>
+
+namespace lume {
+namespace {
+using Microsoft::WRL::ComPtr;
+using View = std::wstring_view;
+constexpr size_t maxName = 150, maxPath = 2048;
+constexpr int iconSize = 160;
+
+bool Equal(View a, View b) {
+    if (a.empty() || a.size() != b.size() || a.size() > maxPath) return false;
+    const auto length = static_cast<int>(a.size());
+    return CompareStringOrdinal(a.data(), length, b.data(), length, TRUE) == CSTR_EQUAL;
+}
+
+bool SafeText(View text) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        const auto c = text[i];
+        if (c < 32 || (c >= 127 && c <= 159) || (c >= 0x2028 && c <= 0x202e) ||
+            (c >= 0x2066 && c <= 0x2069) || IS_LOW_SURROGATE(c)) return false;
+        if (IS_HIGH_SURROGATE(c) && (++i == text.size() || !IS_LOW_SURROGATE(text[i]))) return false;
+    }
+    return true;
+}
+
+bool Device(View part) {
+    auto stem = part.substr(0, part.find(L'.'));
+    while (!stem.empty() && stem.back() == L' ') stem.remove_suffix(1);
+    if (stem.size() == 3)
+        return Equal(stem,L"CON") || Equal(stem,L"PRN") || Equal(stem,L"AUX") || Equal(stem,L"NUL");
+    if (stem.size() == 4 && (Equal(stem.substr(0,3),L"COM") || Equal(stem.substr(0,3),L"LPT")))
+        return View(L"0123456789¹²³").find(stem.back()) != View::npos;
+    return Equal(stem,L"CONIN$") || Equal(stem,L"CONOUT$");
+}
+
+bool Executable(View path) {
+    if (path.size() < 8 || path.size() > maxPath || path.substr(1,2) != L":\\" ||
+        !((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) ||
+        !Equal(path.substr(path.size()-4),L".exe") || path.find_first_of(L":/\"<>|?*",3) != View::npos ||
+        !SafeText(path)) return false;
+    path.remove_prefix(3);
+    for (;;) {
+        const auto slash = path.find(L'\\');
+        const auto part = path.substr(0,slash);
+        if (part.empty() || part.size() > 255 || part.back() == L'.' || part.back() == L' ' ||
+            Device(part)) return false;
+        if (slash == View::npos) return part.size() > 4;
+        path.remove_prefix(slash+1);
+    }
+}
+
+bool PackageId(const std::wstring& id) {
+    // 系统解析函数仅检查字符串语法，不枚举已安装的包。
+    if (id.empty() || id.size() > 256 || id.find_first_not_of(
+        L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._!") != id.npos) return false;
+    const auto split = id.find(L'!');
+    if (split == id.npos || split+1 == id.size() || id[split+1] == L'.' || id.back() == L'.' ||
+        id.find(L"..",split+1) != id.npos) return false;
+    wchar_t family[PACKAGE_FAMILY_NAME_MAX_LENGTH+1], app[PACKAGE_RELATIVE_APPLICATION_ID_MAX_LENGTH+1];
+    UINT32 a = static_cast<UINT32>(std::size(family)), b = static_cast<UINT32>(std::size(app));
+    return ParseApplicationUserModelId(id.c_str(), &a, family, &b, app) == ERROR_SUCCESS;
+}
+
+// 只在真正读取图标或打开程序时检查磁盘。从盘符逐级确认，避免跟随目录联接、
+// 符号链接、应用执行别名或按需下载的占位文件。
+bool LocalFile(std::wstring path) {
+    const wchar_t drive[]{path[0], L':', L'\\', 0};
+    const UINT type = GetDriveTypeW(drive);
+    if (type != DRIVE_FIXED && type != DRIVE_REMOVABLE && type != DRIVE_RAMDISK) return false;
+    constexpr DWORD skip = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
+        FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    for (size_t i = 3; i <= path.size(); ++i) {
+        if (i < path.size() && path[i] != L'\\') continue;
+        if (i < path.size()) path[i] = 0;
+        const DWORD attr = GetFileAttributesW(path.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES || (attr & skip)) return false;
+        if (i == path.size()) return !(attr & FILE_ATTRIBUTE_DIRECTORY);
+        if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) return false;
+        path[i] = L'\\';
+    }
+    return false;
+}
+
+struct Apartment {
+    // 调用线程可以是已初始化的主线程，也可以是系统线程池工作线程。
+    HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    ~Apartment() { if (SUCCEEDED(status)) CoUninitialize(); }
+    explicit operator bool() const { return SUCCEEDED(status) || status == RPC_E_CHANGED_MODE; }
+};
+
+HICON PackageIcon(const std::wstring& id) {
+    Apartment apartment;
+    ComPtr<IShellItemImageFactory> images;
+    if (!apartment || FAILED(SHCreateItemInKnownFolder(FOLDERID_AppsFolder, 0, id.c_str(),
+                                                      IID_PPV_ARGS(&images)))) return nullptr;
+    HBITMAP color{};
+    if (FAILED(images->GetImage({iconSize,iconSize}, SIIGBF_ICONONLY, &color)) || !color) return nullptr;
+    BITMAP bitmap{};
+    HICON result{};
+    if (GetObjectW(color,sizeof(bitmap),&bitmap) == sizeof(bitmap) && bitmap.bmWidth > 0 &&
+        bitmap.bmHeight > 0 && bitmap.bmWidth <= iconSize && bitmap.bmHeight <= iconSize) {
+        // 使用图像本身的透明度。若资源没有透明通道，也不能让未初始化的掩码遮掉像素。
+        const WORD mask[((iconSize+15)/16)*iconSize]{};
+        ICONINFO info{};
+        info.fIcon = TRUE;
+        info.hbmColor = color;
+        info.hbmMask = CreateBitmap(bitmap.bmWidth, bitmap.bmHeight, 1, 1, mask);
+        if (info.hbmMask) {
+            result = CreateIconIndirect(&info);
+            DeleteObject(info.hbmMask);
+        }
+    }
+    DeleteObject(color);
+    return result;
+}
+} // namespace
+
+DockTarget DockTarget::From(const WindowItem& item) {
+    DockTarget result;
+    if (!item.appId.empty()) {
+        if (!PackageId(item.appId)) return {};
+        result.appId = item.appId;
+    }
+    if (Executable(item.exePath)) result.path = item.exePath;
+    if (!result.Valid()) return {};
+
+    // 元数据缺失时窗口服务用标题作临时显示名。固定时不要保存文档标题。
+    View label = item.appName;
+    if (label.empty() || label == item.title || !SafeText(label)) {
+        if (!result.path.empty()) {
+            const auto start = result.path.rfind(L'\\') + 1;
+            label = View(result.path).substr(start,result.path.size()-start-4);
+        } else label = View(result.appId).substr(0,result.appId.find(L'_'));
+    }
+    result.name = label.substr(0,maxName);
+    if (!result.name.empty() && IS_HIGH_SURROGATE(result.name.back())) result.name.pop_back();
+    return result;
+}
+
+bool DockTarget::Valid() const {
+    if (name.size() > maxName || !SafeText(name) || (!path.empty() && !Executable(path))) return false;
+    if (!appId.empty()) return PackageId(appId);
+    // 托管的子窗口尚未就绪时，不能把系统宿主固定成独立应用。
+    return !path.empty() && !Equal(View(path).substr(path.rfind(L'\\')+1),L"ApplicationFrameHost.exe");
+}
+
+bool DockTarget::Matches(const WindowItem& item) const {
+    const bool same = appId.empty() && item.appId.empty() ? Equal(path,item.exePath) : Equal(appId,item.appId);
+    return same && Valid();
+}
+
+bool DockTarget::Same(const DockTarget& other) const {
+    const bool same = appId.empty() && other.appId.empty() ? Equal(path,other.path) : Equal(appId,other.appId);
+    return same && Valid() && other.Valid();
+}
+
+HICON DockTarget::LoadIcon() const {
+    if (!Valid()) return nullptr;
+    if (!appId.empty()) return PackageIcon(appId);
+    if (!LocalFile(path)) return nullptr;
+    HICON icon{};
+    return PrivateExtractIconsW(path.c_str(), 0, iconSize, iconSize, &icon, nullptr, 1, 0) == 1 ? icon : nullptr;
+}
+
+bool DockTarget::Launch(HWND owner) const {
+    if (!Valid()) return false;
+    if (!appId.empty()) {
+        Apartment apartment;
+        ComPtr<IApplicationActivationManager> manager;
+        if (!apartment || FAILED(CoCreateInstance(CLSID_ApplicationActivationManager, nullptr, CLSCTX_LOCAL_SERVER,
+                                                  IID_PPV_ARGS(&manager)))) return false;
+        DWORD pid{};
+        if (owner && GetWindowThreadProcessId(owner,&pid) && pid == GetCurrentProcessId())
+            CoAllowSetForegroundWindow(manager.Get(), nullptr);
+        return manager->ActivateApplication(appId.c_str(), nullptr, AO_NOERRORUI, &pid) == S_OK;
+    }
+    if (!LocalFile(path)) return false;
+    // 可执行文件名单独传递，唯一的命令行字段为带引号的程序名，不经过命令解释器。
+    auto command = L"\"" + path + L"\"";
+    const auto directory = path.substr(0,path.rfind(L'\\')+1);
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        directory.c_str(), &startup, &process)) return false;
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return true;
+}
+
+} // namespace lume
