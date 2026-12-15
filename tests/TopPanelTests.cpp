@@ -1,4 +1,5 @@
 #include "src/TopPanels.h"
+#include "src/SettingsView.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
@@ -31,6 +32,57 @@ void validate(const Model& m,const Layout& l) {
             verify(r.right()<=o.x || o.right()<=r.x || r.bottom()<=o.y || o.bottom()<=r.y);
         }
     }
+}
+
+void preferences() {
+    using Page=SettingsView::Page;
+    using Opt=SettingsView::Option;
+    Model m;
+    SettingsView v;
+    m.stageDisplays={{nullptr,4,L"主屏"},{nullptr,5,L"屏幕 2"}};
+    verify(m.ToggleReserve(1));
+    for (const bool enabled:{false,true}) {
+        m.stageMode=m.showZones=enabled;
+        for (auto page:{Page::Dock,Page::Stage,Page::Zones}) {
+            v.page=page;
+            for (int width:{480,609,610,761,762,824,1280}) for (int height:{370,480,540,589,610,900}) {
+                v.Arrange(m,width,height);
+                verify(v.groups.size()==2 && v.groups[0].area.bottom()<v.groups[1].area.y);
+                verify(v.rows[static_cast<int>(page)].checked);
+                verify(v.Hit({-1,0})==-1 && v.Hit({width,0})==-1 && v.Hit({width/2,height})==-1);
+                if (height>=590) verify(!v.limit && v.Scrollbar()==Box{});
+                for (int i=0;i<static_cast<int>(v.rows.size());++i) {
+                    const auto& row=v.rows[i];
+                    const auto& area=row.area;
+                    verify(area.x>=0 && area.right()<=width && area.w>0 && area.h>0);
+                    if (row.option==Opt::Reserve) verify(row.checked==(row.index==0));
+                    if (row.option==Opt::Reserve || row.option==Opt::StageMotion ||
+                        row.option==Opt::DesktopTap || row.option==Opt::Counts) verify(row.enabled==enabled);
+                    if (!row.enabled) continue;
+                    verify(v.Focus(i) && v.focus==i);
+                    const int y=area.y-(row.option==Opt::Navigate?0:v.scroll);
+                    verify(y>=0 && y+area.h<=height);
+                    verify(v.Hit({area.x+area.w/2,y+area.h/2})==i);
+                    verify(v.Hit({area.right()-18,y+area.h/2})==i);
+                }
+            }
+        }
+    }
+    // 多屏列表可滚动；换屏或缩放时收紧偏移，禁用项目不响应输入。
+    v.page=Page::Stage;
+    for (int i=0;i<20;++i) m.stageDisplays.push_back({nullptr,static_cast<uint64_t>(i+6),L"显示器"});
+    v.Arrange(m,480,370);
+    verify(v.limit>0 && v.Scroll(5000) && v.scroll==v.limit);
+    verify(v.Scrollbar().bottom()==v.height-4);
+    verify(v.Hit({34,111})==0);
+    verify(v.Focus(static_cast<int>(v.rows.size())-1));
+    m.stageDisplays.resize(2);
+    m.stageMode=false;
+    v.Arrange(m,824,610);
+    verify(v.scroll==0 && v.focus==1);
+    for (const auto& r:v.rows) if (!r.enabled)
+        verify(v.Hit({r.area.x+18,r.area.y+14})==-1);
+    verify(v.Focus(4) && v.focus==0);
 }
 void month(Model& m,WORD y,WORD mon,int firstMonday) {
     using namespace std::chrono;
@@ -101,10 +153,11 @@ void render(Model& m) {
 
 void TestTopPanels() {
     using namespace lume;
+    preferences();
     Model m;
     const auto l=ControlPanel(m);
-    verify(l.buttons.size()==8);
-    for (auto a:{Action::Close,Action::Stage,Action::ZoneVisibility,Action::SystemBar,
+    verify(l.buttons.size()==9);
+    for (auto a:{Action::Close,Action::Settings,Action::Stage,Action::ZoneVisibility,Action::SystemBar,
                  Action::Rail,Action::Desktop,Action::Overview,Action::Exit}) button(l,a);
     verify(button(l,Action::Desktop).tip==L"显示桌面");
     m.desktopAction=DesktopAction::Restore;
@@ -119,7 +172,7 @@ void TestTopPanels() {
     }
     m.stageDisplays={{nullptr,23,L"主屏"},{nullptr,26,L"屏幕 2"}};
     const auto split=ControlPanel(m);
-    verify(split.buttons.size()==9 && button(split,Action::Stage).box.right()==button(split,Action::StageDisplays).box.x);
+    verify(split.buttons.size()==10 && button(split,Action::Stage).box.right()==button(split,Action::StageDisplays).box.x);
     verify(button(split,Action::StageDisplays).box.right()==button(changed,Action::Stage).box.right());
     month(m,2024,1,20240101); // 月初恰好是周一
     month(m,2024,2,20240129);

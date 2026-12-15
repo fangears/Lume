@@ -21,7 +21,7 @@ enum class View { Board, Zone, Dock, Rail, MenuBar, Control, Calendar, Downloads
 constexpr bool TraySurface(View view) {return view==View::MenuBar || view==View::TrayPanel;}
 enum class Action { None, File, Directory, Downloads, Rail, Close, Switch, LaunchPin, DockGap,
                     Previous, Next, Menu, NewZone, Arrange, Fold, Move, Resize,
-                    Start, Clock, Desktop, Trash, Windows, Control, Stage, StageDisplays, SystemBar, ZoneVisibility,
+                    Start, Clock, Desktop, Trash, Windows, Control, Settings, Stage, StageDisplays, SystemBar, ZoneVisibility,
                     Overview, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today, Tray, TrayMore };
 
 struct Box {

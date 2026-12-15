@@ -7,7 +7,7 @@ enum class Command {
     Separator, Window, Minimize, Group, Separate, Reveal, Open,
     Add, Arrange, FoldAll, UnfoldAll, Locate, Rename, Remove, Fold, ZoneTo, Automatic, Stacks,
     Personal, Downloads, Pictures, Documents, OpenDesktop, Trash, Recent, Start,
-    ToggleRail, ToggleStage, ReserveMenu, ReserveScreen, Control, Exit, Clock, DateSettings, Today, TaskbarSettings,
+    ToggleRail, ToggleStage, ReserveMenu, ReserveScreen, Control, Settings, Exit, Clock, DateSettings, Today, TaskbarSettings,
     SystemBar, Background, Overflow, RefreshTray, NativeTray, Pin, Unpin
 };
 struct Entry {

@@ -441,6 +441,7 @@ void App::Menu(POINT at,Surface* source,int index) {
     case C::Start: Fire(dock_,{{},Action::Start});break;
     case C::Recent: StackDownloads(true);break;
     case C::Control: Control(true);break;
+    case C::Settings: OpenSettings();break;
     case C::Clock: Calendar(true);break;
     case C::Today: Fire(calendar_,{{},Action::Today});break;
     case C::DateSettings: Calendar(false);launch(board_.hwnd,L"ms-settings:dateandtime");break;
@@ -551,6 +552,7 @@ void App::Fire(Surface& s,Button button) {
         button.action!=Action::StageDisplays && button.action!=Action::ZoneVisibility) Control(false);
     switch (button.action) {
     case Action::Control: Control(!IsWindowVisible(control_.hwnd));break;
+    case Action::Settings: OpenSettings();break;
     case Action::SystemBar:
         model_.hideTaskbar=!model_.hideTaskbar;
         ApplyShell();Render();Changed(false);InvalidateRect(control_.hwnd,nullptr,FALSE);break;

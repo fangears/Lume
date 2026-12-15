@@ -54,9 +54,10 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
     // 每个入口只选择一个分支。应用、文件、分区菜单结束后不附加全局菜单。
     if (s.appMenu || (s.view==View::MenuBar && action==Action::Windows && index<0)) {
         add(Control,L"控制中心");
+        add(Settings,L"设置…");
         add(Exit,L"退出微光并恢复系统桌面");
     } else if (s.view==View::MenuBar && action==Action::None) {
-        add(Control,L"设置…");
+        add(Settings,L"设置…");
         if (m.stageMode) reserve();
     } else if (action==Action::Switch || action==Action::Windows) {
         const bool dock=s.view==View::Dock;

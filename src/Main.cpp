@@ -35,6 +35,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     }
     // 主屏为 1，后续屏幕采用当前枚举顺序。仅切换指定屏幕的台前调度。
     const bool requestRail=option==L"--rail" || option.starts_with(L"--rail=");
+    const bool requestSettings=option==L"--settings";
     constexpr std::wstring_view reservePrefix=L"--reserve=";
     const bool requestSpace=option.starts_with(reservePrefix);
     bool reserve=false;
@@ -68,7 +69,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
                 CloseHandle(lock);
                 return sent?0:5;
             }
-            PostMessageW(wnd,option==L"--quit" ? quit : requestRail ? openRail : option==L"--status"?diagnose:openBoard,display,0);
+            PostMessageW(wnd,option==L"--quit" ? quit : requestRail ? openRail : requestSettings?openSettings:
+                         option==L"--status"?diagnose:openBoard,display,0);
         }
         CloseHandle(lock);
         return requestSpace?5:0;
@@ -84,7 +86,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     int code;
     {
         App app;
-        code = app.Run(option==L"--quiet",option==L"--profile",started);
+        code = app.Run(option==L"--quiet" || requestSettings,option==L"--profile",started,requestSettings);
     }
     Gdiplus::GdiplusShutdown(token);
     if (SUCCEEDED(com)) OleUninitialize();

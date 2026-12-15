@@ -119,7 +119,7 @@ void TestContextMenus() {
     check(View::MenuBar,Action::Windows,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
     check(View::MenuBar,Action::Clock,0,0,{C::Clock,C::DateSettings});
     check(View::Calendar,Action::CalendarDay,20261213,0,{C::Today,C::DateSettings});
-    check(View::MenuBar,Action::None,0,0,{C::Control});
+    check(View::MenuBar,Action::None,0,0,{C::Settings});
     check(View::MenuBar,Action::Control,0,0,{C::Control});
     check(View::TrayPanel,Action::None,0,0,{});
     check(View::MenuBar,Action::Tray,1,0,{});
@@ -138,10 +138,10 @@ void TestContextMenus() {
     check(View::Control,Action::SystemBar,0,0,{C::RefreshTray,C::NativeTray,C::TaskbarSettings});
     check(View::Rail,Action::None,0,0,{C::ToggleRail,C::ToggleStage});
     model.stageDisplays={{primary,23,L"主屏"},{side,25,L"屏幕 2"}};
-    check(View::MenuBar,Action::None,0,0,{C::Control});
+    check(View::MenuBar,Action::None,0,0,{C::Settings});
     model.stageMode=true;
     expectMenu(model.ToggleReserve(1));
-    check(View::MenuBar,Action::None,0,0,{C::Control,C::ReserveMenu});
+    check(View::MenuBar,Action::None,0,0,{C::Settings,C::ReserveMenu});
     check(View::MenuBar,Action::Windows,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
     check(View::MenuBar,Action::Clock,0,0,{C::Clock,C::DateSettings});
     check(View::MenuBar,Action::Control,0,0,{C::Control});
@@ -167,7 +167,7 @@ void TestContextMenus() {
     valid(options);
     expectMenu(options.back().command==C::ReserveScreen && options.back().index==1 && !options.back().checked);
     model.stageDisplays.clear();
-    check(View::MenuBar,Action::None,0,0,{C::Control});
+    check(View::MenuBar,Action::None,0,0,{C::Settings});
     check(View::Downloads,Action::RecentFile,0,0,{C::Open,C::Reveal});
     check(View::Dock,Action::Downloads,0,0,{C::Recent,C::Downloads});
     check(View::Dock,Action::Trash,0,0,{C::Trash});
@@ -189,5 +189,5 @@ void TestContextMenus() {
     model.SetWindows({});
     model.overlay=false;
     expectMenu(model.MenuBar().buttons.front().index==-1);
-    check(View::MenuBar,Action::Windows,-1,0,{C::Control,C::Exit});
+    check(View::MenuBar,Action::Windows,-1,0,{C::Control,C::Settings,C::Exit});
 }

@@ -233,6 +233,16 @@ void controls(Canvas& c,const Model& m) {
         const int hover=c.over(b),x=r.x+r.w/2,y=r.y+r.h/2;
         if (b.action==Action::Close) {
             c.close(b);
+        } else if (b.action==Action::Settings) {
+            c.round({r.x,r.y+2,r.w,r.h-4},14,hover==2?0x4cffffff:hover?0x35ffffff:0x1cffffff);
+            const int cx=r.x+18;
+            c.edge({cx-5,y-5,10,10},5,white,1.8f);
+            c.dot(cx,y,2,white);
+            for (int dx:{-1,0,1}) for (int dy:{-1,0,1}) if (dx || dy) {
+                const int rad=dx && dy?4:6;
+                c.line(cx+dx*(rad-1),y+dy*(rad-1),cx+dx*(rad+1),y+dy*(rad+1),white,2.f);
+            }
+            c.text({r.x+26,r.y,r.w-32,r.h},L"设置",13,white,true,true);
         } else if (b.action==Action::StageDisplays) {
             c.dot(x-2,y,11,hover==2?0x4cffffff:hover?0x34ffffff:0x18ffffff);
             c.line(x-4,y-4,x,y,white,1.5f);
@@ -327,8 +337,9 @@ SYSTEMTIME CalendarShift(SYSTEMTIME date,int months) {
 }
 
 Layout ControlPanel(const Model& m) {
-    auto l=panel(m,9);
+    auto l=panel(m,10);
     add(l,closeBox,Action::Close,L"收起控制中心");
+    add(l,{226,12,72,32},Action::Settings,L"打开微光设置");
     const bool split=m.stageMode && !m.stageDisplays.empty();
     add(l,{14,55,split?125:157,76},Action::Stage,m.stageMode?L"关闭台前调度":L"开启台前调度");
     if (split) add(l,{139,55,32,76},Action::StageDisplays,L"选择全屏时保留台前调度的显示器");

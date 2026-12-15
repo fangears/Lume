@@ -3,10 +3,12 @@
 #include "src/App.h"
 #include <objidl.h>
 #include <gdiplus.h>
+#include <imm.h>
 #include <shlobj.h>
 #include <shellapi.h>
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <source_location>
 #include <stdexcept>
 #include <string_view>
@@ -18,6 +20,7 @@ int popupImages{};
 int popupCalls{},popupRows{};
 POINT popupPoint{};
 bool selectSettings{};
+std::wstring chooseFirst;
 UINT settingsCommand{};
 BOOL IgnoreFocus(HWND){return TRUE;}
 UINT InspectMenu(HMENU root,UINT,int x,int y,int,HWND,const RECT*) {
@@ -34,18 +37,25 @@ UINT InspectMenu(HMENU root,UINT,int x,int y,int,HWND,const RECT*) {
         row.fMask=MIIM_BITMAP|MIIM_ID|MIIM_SUBMENU|MIIM_STATE;
         if (!GetMenuItemInfoW(root,i,TRUE,&row)) continue;
         // 使用本次菜单分配的真实命令编号。菜单顺序意外变化时绝不触发其他命令。
-        if (i==0 && std::wstring_view(label)==L"设置…" && !row.hSubMenu && !(row.fState&MFS_DISABLED))
+        if (i==0 && (std::wstring_view(label)==L"设置…" || (!chooseFirst.empty() && chooseFirst==label)) &&
+            !row.hSubMenu && !(row.fState&MFS_DISABLED))
             settingsCommand=row.wID;
         BITMAP bits{};
         if (row.hbmpItem &&
             GetObjectW(row.hbmpItem,sizeof(bits),&bits) && bits.bmWidth>=16 && bits.bmWidth==bits.bmHeight)
             ++popupImages;
     }
-    return selectSettings?settingsCommand:0;
+    return selectSettings || !chooseFirst.empty()?settingsCommand:0;
 }
 void expect(bool yes,std::source_location line=std::source_location::current()) {
     if (!yes) throw std::runtime_error("面板交互测试失败，第 "+std::to_string(line.line())+" 行");
 }
+struct SampleLayout {
+    std::filesystem::path path=std::filesystem::temp_directory_path()/
+        (L"LumePanelTest-"+std::to_wstring(GetCurrentProcessId())+L".layout");
+    SampleLayout() { expect(!std::filesystem::exists(path)); }
+    ~SampleLayout() { std::error_code ec;std::filesystem::remove(path,ec); }
+};
 }
 }
 #define SetForegroundWindow IgnoreFocus
@@ -56,8 +66,11 @@ void expect(bool yes,std::source_location line=std::source_location::current()) 
 
 namespace lume {
 struct PanelTest {
+    SampleLayout sample;
     App app;
     explicit PanelTest(int dpi) {
+        app.settings_=sample.path.wstring();
+        app.space_.count=1;
         auto& m=app.model_;
         m.width=960;m.height=650;
         const int x=GetSystemMetrics(SM_XVIRTUALSCREEN)-5000;
@@ -122,6 +135,7 @@ struct PanelTest {
         expect(ClientToScreen(bar.hwnd,&screen)!=FALSE);
         const int before=popupCalls;
         const bool wasOpen=IsWindowVisible(panel.hwnd)!=FALSE;
+        const HWND old=app.settingsWindow_;
         app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,at);
         expect(popupCalls==before && !app.menuOpen_);
         selectSettings=choose;
@@ -133,11 +147,137 @@ struct PanelTest {
         if (!app.model_.stageMode || app.model_.stageDisplays.empty())
             expect(popupRows==1 && popupLabels.size()==1);
         if (choose) {
-            expect(IsWindowVisible(panel.hwnd) && !IsWindowVisible(app.calendar_.hwnd) &&
+            expect(IsWindowVisible(app.settingsWindow_) && !IsWindowVisible(panel.hwnd) && !IsWindowVisible(app.calendar_.hwnd) &&
                    !IsWindowVisible(app.downloads_.hwnd) && !IsWindowVisible(app.trayPanel_.hwnd));
-            if (!wasOpen) settled(panel);
-        } else expect((IsWindowVisible(panel.hwnd)!=FALSE)==wasOpen);
+            expect((!old || old==app.settingsWindow_) && app.preferences_ && !app.preferences_->rows.empty());
+            RECT bounds{};
+            GetWindowRect(app.settingsWindow_,&bounds);
+            expect(bounds.right<GetSystemMetrics(SM_XVIRTUALSCREEN));
+            UpdateWindow(app.settingsWindow_);
+        } else expect((IsWindowVisible(panel.hwnd)!=FALSE)==wasOpen && app.settingsWindow_==old);
         popupLabels.clear();
+    }
+    void closeSettings() {
+        const auto h=app.settingsWindow_;
+        expect(h && IsWindowVisible(h));
+        SendMessageW(h,WM_KEYDOWN,VK_ESCAPE,0);
+        expect(!app.settingsWindow_ && !app.preferences_ && !IsWindow(h));
+    }
+    void settingsInteraction() {
+        auto& m=app.model_;
+        auto& panel=app.control_;
+        click(app.bar_,Action::Control);
+        settled(panel);
+        click(panel,Action::Settings);
+        const HWND h=app.settingsWindow_;
+        expect(IsWindowVisible(h) && !IsWindowVisible(panel.hwnd));
+        SendMessageW(h,WM_ACTIVATE,WA_INACTIVE,0);
+        expect(IsWindowVisible(h));
+        app.Dispatch(app.board_,openSettings,0,0);
+        expect(h==app.settingsWindow_);
+        auto& v=*app.preferences_;
+        using Opt=SettingsView::Option;
+        auto press=[&](Opt option,int index=0,bool cancel=false) {
+            const auto it=std::ranges::find_if(v.rows,[&](const auto& r){return r.option==option && r.index==index;});
+            expect(it!=v.rows.end());
+            auto rect=it->area;
+            if (option!=Opt::Navigate) rect.y-=v.scroll;
+            auto p=rect.pixels(GetDpiForWindow(h));
+            const auto at=MAKELPARAM((p.left+p.right)/2,(p.top+p.bottom)/2);
+            SendMessageW(h,WM_MOUSEMOVE,0,at);
+            SendMessageW(h,WM_LBUTTONDOWN,MK_LBUTTON,at);
+            SendMessageW(h,WM_LBUTTONUP,0,cancel?0:at);
+            UpdateWindow(h);
+        };
+        press(Opt::Magnify,0,true);
+        expect(m.dockMagnify && !app.dirty_);
+        press(Opt::Magnify);
+        expect(!m.dockMagnify && app.dirty_);
+        SendMessageW(h,WM_KEYDOWN,VK_SPACE,0);
+        expect(m.dockMagnify);
+        press(Opt::Screens);
+        expect(!m.dockScreens);
+        press(Opt::Desktops);
+        expect(!m.dockDesktops);
+        app.Save();
+        Model restored;
+        expect(!app.dirty_ && restored.Load(app.settings_) && !restored.dockScreens && !restored.dockDesktops &&
+               restored.dockMagnify);
+        press(Opt::Screens);
+        press(Opt::Desktops);
+        expect(m.dockScreens && m.dockDesktops);
+        press(Opt::Navigate,1);
+        expect(v.page==SettingsView::Page::Stage);
+        press(Opt::DesktopTap);
+        expect(!m.parkOnDesktop);
+        press(Opt::DesktopTap);
+        press(Opt::Navigate,2);
+        expect(v.page==SettingsView::Page::Zones && m.parkOnDesktop);
+        SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
+        expect(v.rows[v.focus].option==Opt::Zones);
+        SendMessageW(h,WM_KEYDOWN,VK_LEFT,0);
+        expect(v.focus==2);
+        SendMessageW(h,WM_CLOSE,0,0);
+        expect(!app.settingsWindow_ && !app.preferences_);
+        KillTimer(app.board_.hwnd,App::SaveLayout);
+        app.Save();
+        expect(!app.dirty_ && restored.Load(app.settings_) && restored.dockScreens && restored.dockDesktops);
+        const auto handles=[](DWORD kind) {return GetGuiResources(GetCurrentProcess(),kind);};
+        const auto graphics=handles(GR_GDIOBJECTS),windows=handles(GR_USEROBJECTS);
+        for (int i=0;i<12;++i) {
+            app.OpenSettings();
+            UpdateWindow(app.settingsWindow_);
+            closeSettings();
+            expect(handles(GR_GDIOBJECTS)<=graphics);
+        }
+        // 窗口句柄已失效，但外壳有时会在下一个消息周期释放最后的引用。
+        // 有界等待后仍要求计数回到初始值，不能随开关次数增加。
+        for (int n=0;n<50 && handles(GR_USEROBJECTS)>windows;++n) Sleep(4);
+        expect(handles(GR_GDIOBJECTS)<=graphics && handles(GR_USEROBJECTS)<=windows);
+    }
+    void dockMenu() {
+        auto& m=app.model_;
+        auto& dock=app.dock_;
+        expect(app.Create(dock,L"Lume.PanelTest.Dock",L""));
+        WindowItem w;
+        w.handle=app.board_.hwnd;
+        w.processId=GetCurrentProcessId();
+        w.appName=L"测试程序";
+        w.exePath=L"C:\\Demo\\Sample.exe";
+        w.title=L"示例窗口";
+        w.icon=LoadIconW(nullptr,IDI_APPLICATION);
+        w.desktopIndex=2;
+        m.desktopCount=2;
+        m.desktopIndex=1;
+        m.SetWindows({},{w});
+        auto choose=[&](const wchar_t* name) {
+            app.PlaceDock(dock,m.Dock(),true);
+            const auto& bs=dock.layout.buttons;
+            auto it=std::ranges::find(bs,0,&Button::dockSlot);
+            expect(it!=bs.end());
+            auto r=it->box.pixels(dock.Scale(app.dpi_));
+            const auto at=MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2);
+            chooseFirst=name;
+            app.Dispatch(dock,WM_RBUTTONDOWN,MK_RBUTTON,at);
+            app.Dispatch(dock,WM_RBUTTONUP,0,at);
+            chooseFirst.clear();
+            expect(settingsCommand && !popupLabels.empty() && popupLabels.front()==name);
+        };
+        choose(L"常驻程序坞");
+        expect(m.PinnedCount()==1 && m.DockWindow(0)==0 && app.dirty_);
+        expect(popupLabels.size()>=2 && popupLabels[1].starts_with(L"桌面 2"));
+        app.Save();
+        Model restored;
+        expect(!app.dirty_ && restored.Load(app.settings_) && restored.PinnedCount()==1);
+        choose(L"取消常驻");
+        expect(m.PinnedCount()==0 && m.DockCount()==1);
+        choose(L"常驻程序坞");
+        m.SetWindows({});
+        choose(L"取消常驻");
+        expect(!m.PinnedCount() && !m.DockCount());
+        KillTimer(app.board_.hwnd,App::SaveLayout);
+        app.Save();
+        expect(!app.dirty_ && restored.Load(app.settings_) && !restored.PinnedCount());
     }
     void rejectedSettingsGestures() {
         auto& bar=app.bar_;
@@ -228,8 +368,8 @@ struct PanelTest {
             click(bar,Action::Clock);
             settled(calendar);
             settingsMenu(true);
-            settingsMenu(true); // 再次选择设置，已打开的控制中心保持显示。
-            click(panel,Action::Close);
+            settingsMenu(true); // 重复打开时复用同一个独立窗口。
+            closeSettings();
             expect(!app.Animating());
         }
         app.Menu({0,0},&bar,static_cast<int>(bar.layout.buttons.size()-1));
@@ -242,9 +382,9 @@ struct PanelTest {
         app.Position(app.downloads_,app.model_.Downloads(app.model_.width/2),true);
         expect(IsWindowVisible(app.downloads_.hwnd));
         settingsMenu(true);
-        click(panel,Action::Close);
+        closeSettings();
         click(bar,Action::Windows);
-        expect(popupLabels==std::vector<std::wstring>{L"控制中心",L"退出微光并恢复系统桌面"});
+        expect(popupLabels==std::vector<std::wstring>{L"控制中心",L"设置…",L"退出微光并恢复系统桌面"});
         TrayItem item;
         item.id=42;
         item.icon=LoadIconW(nullptr,IDI_INFORMATION);
@@ -308,7 +448,7 @@ struct PanelTest {
         auto& extra=app.trayPanel_;
         expect(IsWindowVisible(extra.hwnd) && extra.layout.buttons.size()==4);
         settingsMenu(true);
-        click(panel,Action::Close);
+        closeSettings();
         click(bar,Action::TrayMore);
         expect(IsWindowVisible(extra.hwnd));
         gestures(extra);
@@ -339,17 +479,20 @@ struct PanelTest {
         app.model_.stageDisplays={{nullptr,31,L"主屏"},{nullptr,42,L"屏幕 2"}};
         app.model_.stageMode=true;
         settingsMenu(true);
-        click(panel,Action::Close);
+        closeSettings();
         app.control_.layout=app.model_.Control();
         click(app.control_,Action::StageDisplays);
         expect(popupLabels==std::vector<std::wstring>{L"全屏时保留台前调度",L"主屏",L"屏幕 2"});
         expect(app.model_.stageMode && !app.dirty_);
+        settingsInteraction();
+        dockMenu();
     }
 };
 }
 
 int main() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    ImmDisableIME(GetCurrentThreadId());
     if (FAILED(OleInitialize(nullptr))) return 2;
     ULONG_PTR token{};
     Gdiplus::GdiplusStartupInput gdi;
@@ -357,7 +500,7 @@ int main() {
     int code=0;
     try {
         for (int dpi:{96,120,144,192}) lume::PanelTest(dpi).run();
-        std::puts("已核验 4 档缩放下的顶栏右键设置、托盘手势、日期导航、过渡及面板互斥。");
+        std::puts("已核验 4 档缩放下的独立设置、程序坞右键常驻与取消、托盘手势、日期导航、过渡及面板互斥。");
     } catch (const std::exception& err) {std::fprintf(stderr,"%s\n",err.what());code=1;}
     Gdiplus::GdiplusShutdown(token);
     OleUninitialize();

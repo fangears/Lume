@@ -4,6 +4,7 @@
 #include "DockMotion.h"
 #include "DockReorder.h"
 #include "DockGlass.h"
+#include "SettingsView.h"
 #include "FrameClock.h"
 #include "StageView.h"
 #include "Services/StageManager.h"
@@ -18,6 +19,7 @@ inline constexpr wchar_t mainClass[]=L"Lume.Desktop.Board.1";
 inline constexpr UINT openBoard=WM_APP+1,quit=WM_APP+2,openRail=WM_APP+3,diagnose=WM_APP+10,trayChanged=WM_APP+15;
 inline constexpr UINT setReserve=WM_APP+17;
 inline constexpr UINT pinIconsReady=WM_APP+19;
+inline constexpr UINT openSettings=WM_APP+20;
 
 class App;
 struct Surface {
@@ -43,7 +45,7 @@ class App {
     friend struct PanelTest;
 #endif
 public:
-    int Run(bool quiet,bool profile,Clock::time_point started);
+    int Run(bool quiet,bool profile,Clock::time_point started,bool settings=false);
     ~App();
 
 private:
@@ -74,6 +76,8 @@ private:
     unsigned desktopTaps_{},desktopParks_{};
     StageManager::DesktopResults parkResults_;
     HWND tip_{};
+    HWND settingsWindow_{};
+    std::unique_ptr<SettingsView> preferences_;
     std::wstring tipText_,settings_;
     UINT taskbarCreated_{};
     std::vector<HWINEVENTHOOK> hooks_;
@@ -228,6 +232,11 @@ private:
     void Calendar(bool show);
     void MoveMonth(int step);
     void Control(bool show);
+    void OpenSettings();
+    void RefreshSettings();
+    void ApplySetting(SettingsView::Row row);
+    static LRESULT CALLBACK SettingsProcedure(HWND,UINT,WPARAM,LPARAM);
+    LRESULT SettingsMessage(HWND,UINT,WPARAM,LPARAM);
     void StackDownloads(bool show);
     void DownloadsReady();
     void ZoneName(int id=0);

@@ -69,7 +69,7 @@ bool App::Create(Surface& s,LPCWSTR name,LPCWSTR title) {
     return s.hwnd!=nullptr;
 }
 
-int App::Run(bool quiet,bool profile,Clock::time_point started) {
+int App::Run(bool quiet,bool profile,Clock::time_point started,bool settings) {
     started_=started;
     profile_=profile;
     owner=this;
@@ -137,6 +137,7 @@ int App::Run(bool quiet,bool profile,Clock::time_point started) {
     watch(EVENT_OBJECT_DESTROY,EVENT_OBJECT_HIDE);
     watch(EVENT_OBJECT_CLOAKED,EVENT_OBJECT_UNCLOAKED);
     watch(EVENT_OBJECT_NAMECHANGE,EVENT_OBJECT_NAMECHANGE);
+    if (settings) PostMessageW(board_.hwnd,openSettings,0,0);
     MSG msg{};
     while (clock_.Next(msg)) {
         if (!msg.hwnd && msg.message==FrameClock::Pulse) {Frame();continue;}
@@ -149,6 +150,7 @@ int App::Run(bool quiet,bool profile,Clock::time_point started) {
 App::~App() {
     closing_=true;
     owner=nullptr;
+    if (settingsWindow_) DestroyWindow(settingsWindow_);
     trayService_.Stop();
     if (drag_.source) EndDrag(true);
     if (input_.worker.joinable()) {
@@ -263,6 +265,7 @@ void App::WorkArea(bool provisional) {
     model_.dockBottom=MulDiv(dockBounds_.bottom-work_.top,96,dpi_);
     model_.barHeight=reserved_?MulDiv(menuBounds_.bottom-menuBounds_.top,96,dpi_):28;
     CreateRails();
+    RefreshSettings();
     if (!provisional) SetTimer(board_.hwnd,StageLayout,180,nullptr);
 }
 
@@ -651,6 +654,7 @@ void App::Scroll(Surface& s,int step) {
 void App::Changed(bool layout) {
     dirty_=true;
     SetTimer(board_.hwnd,SaveLayout,250,nullptr);
+    RefreshSettings();
     if (layout) RenderZones();
 }
 void App::Save() {
@@ -819,13 +823,15 @@ void App::Benchmark(bool status) {
             ++visible;
             if (s->layout.collapsed) ++folded;
         }
-        fprintf(output,R"({"version":"0.6.0","reserveMs":%.3f,"hideMs":%.3f,"name":%u,"show":%u,"move":%u,"focus":%u,"cloak":%u,)",reservedMs_,hideMs_,names_,shows_,moves_,focuses_,cloaks_);
+        fprintf(output,R"({"version":"0.7.0","reserveMs":%.3f,"hideMs":%.3f,"name":%u,"show":%u,"move":%u,"focus":%u,"cloak":%u,)",reservedMs_,hideMs_,names_,shows_,moves_,focuses_,cloaks_);
         fprintf(output,R"("initMs":%.3f,"shellMs":%.3f,"renderMs":%.3f,"events":%u,"samples":%u,"paints":%u,"renders":%u,"areas":%u,"scans":%u,"spaceReads":%u,"barSignals":%u,)",
                 initMs_,shellMs_,renderMs_,events_,snapshots_,paints_,renders_,areas_,scans_,spaceReads_,barSignals_);
         fprintf(output,R"("firstPaintMs":%.3f,"itemsPaintedMs":%.3f,"items":%zu,"windows":%zu,"apps":%zu,"thumbnails":%zu,"dpi":%d,"boardKey":%d,"railKey":%d,)",
                 firstPaint_,readyMs_,model_.files.size(),model_.windows.size(),model_.dockApps.size()+(model_.explorer>=0?1:0)+
                 std::ranges::count_if(model_.pins,[](const auto& p){return p.window>=0;}),thumbnails,dpi_,model_.shortcut,railKey_);
         fprintf(output,R"("dockPins":%zu,"dockSlots":%d,"dockItems":%zu,)",model_.pins.size(),model_.DockCount(),dock_.layout.buttons.size());
+        fprintf(output,R"("otherDesktopWindows":%zu,"dockScreens":%d,"dockDesktops":%d,"dockMagnify":%d,"settingsOpen":%d,)",
+                model_.otherWindows.size(),model_.dockScreens,model_.dockDesktops,model_.dockMagnify,settingsWindow_!=nullptr);
         fprintf(output,R"("space":%d,"desktops":%d,"displays":%zu,"zones":%d,"folded":%d,"taskbarHidden":%d,"iconsHidden":%d,"reserved":%d,"work":[%ld,%ld,%ld,%ld],"dock":[%ld,%ld,%ld,%ld],)",
                 space_.index,space_.count,model_.displays.size(),visible,folded,shell_.TaskbarHidden(),shell_.IconsHidden(),reserved_,
                 monitor.rcWork.left,monitor.rcWork.top,monitor.rcWork.right,monitor.rcWork.bottom,dock.left,dock.top,dock.right,dock.bottom);
@@ -1108,6 +1114,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         else UpdateTray();
         return 0;
     case openBoard: Board(true); return 0;
+    case openSettings: if (!menuOpen_ && !drag_.source) OpenSettings(); return 0;
     case setReserve:
         if (w && w<=model_.stageDisplays.size() && (l==0 || l==1) &&
             model_.ReserveStage(w-1)!=(l!=0) && !menuOpen_ && !drag_.source) ToggleReserve(w-1);

@@ -56,7 +56,7 @@ struct Window {
     }
     ~Window(){DestroyWindow(h);}
 };
-int App::Run(bool,bool,Clock::time_point) {
+int App::Run(bool,bool,Clock::time_point,bool) {
     Window before(18),after(240);
     POINT start{22,49},target{245,49};
     DwmFlush();
