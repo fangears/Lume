@@ -56,10 +56,11 @@ void App::OpenSettings() {
         titleTheme(settingsWindow_,palette_.dark);
     }
     RefreshSettings();
-#ifdef LUME_PANEL_TEST
-    ShowWindow(settingsWindow_,SW_SHOWNOACTIVATE);
-#else
-    ShowWindow(settingsWindow_,IsIconic(settingsWindow_)?SW_RESTORE:SW_SHOW);
+    // 静默启动时，首次 ShowWindow 的显示状态可能受启动参数控制。
+    // 用户主动打开设置时与其他面板一样明确显示窗口，保留已调整的尺寸和位置。
+    if (IsIconic(settingsWindow_)) ShowWindow(settingsWindow_,SW_RESTORE);
+    SetWindowPos(settingsWindow_,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW|SWP_NOACTIVATE);
+#ifndef LUME_PANEL_TEST
     SetForegroundWindow(settingsWindow_);
 #endif
 }

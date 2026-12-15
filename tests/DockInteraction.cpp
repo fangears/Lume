@@ -100,6 +100,23 @@ struct PanelTest {
     Surface& dock=app.dock_;
     Model& m=app.model_;
     std::wstring self;
+    void firstOpen() {
+        // 在任何面板调用显示函数前，验证静默启动后的第一次显式设置请求。
+        app.work_={0,0,980,740};
+        app.logo_=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1));
+        verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
+        verify(!app.settingsWindow_);
+        app.Dispatch(app.board_,openSettings,0,0);
+        const HWND h=app.settingsWindow_;
+        verify(h && IsWindowVisible(h) && !IsIconic(h));
+        ShowWindow(h,SW_SHOWMINNOACTIVE);
+        verify(IsIconic(h)!=FALSE);
+        app.Dispatch(app.board_,openSettings,0,0);
+        verify(h==app.settingsWindow_ && IsWindowVisible(h) && !IsIconic(h));
+        UpdateWindow(h);
+        SendMessageW(h,WM_CLOSE,0,0);
+        verify(!app.settingsWindow_ && !app.preferences_ && !IsWindow(h));
+    }
     void setup(int dpi) {
         wchar_t path[2049]{};
         verify(GetModuleFileNameW(nullptr,path,2049)>0);
@@ -227,6 +244,7 @@ int wmain() {
     if (!event || !SetEnvironmentVariableW(signalName,signal.c_str())) return 4;
     int code=0;
     try {
+        PanelTest{}.firstOpen();
         checkMonitorFocus();
         for (int dpi:{96,120,144,192}) PanelTest{}.run(dpi,event);
     } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
