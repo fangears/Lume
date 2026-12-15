@@ -1,0 +1,408 @@
+#include "Paint.h"
+#include "TopPanels.h"
+#include <objidl.h>
+#include <gdiplus.h>
+#include <algorithm>
+#include <cstdio>
+
+namespace lume {
+NativeImage::NativeImage(HICON source) {
+    ICONINFO info{};
+    if (!GetIconInfo(source,&info)) return;
+    BITMAP bm{};
+    if (info.hbmColor && GetObjectW(info.hbmColor,sizeof(bm),&bm) && bm.bmBitsPixel==32 &&
+        bm.bmWidth>0 && bm.bmHeight>0 && bm.bmWidth<=256 && bm.bmHeight<=256) {
+        w=bm.bmWidth; h=bm.bmHeight;
+        BITMAPINFO format{};
+        auto& header=format.bmiHeader;
+        header.biSize=sizeof(header);
+        header.biWidth=w;
+        header.biHeight=-h;
+        header.biPlanes=1;
+        header.biBitCount=32;
+        header.biCompression=BI_RGB;
+        pixels.resize(static_cast<size_t>(w)*h*4);
+        HDC screen=GetDC(nullptr);
+        const int rows=GetDIBits(screen,info.hbmColor,0,h,pixels.data(),&format,DIB_RGB_COLORS);
+        ReleaseDC(nullptr,screen);
+        // 只在图标进入缓存时计算一次。深色线稿需要浅底，彩色和白色图标保持原样。
+        int ink=0,dark=0;
+        for (size_t i=0;i<pixels.size();i+=4) {
+            const int a=pixels[i+3];
+            if (a<32) continue;
+            const int b=pixels[i],g=pixels[i+1],r=pixels[i+2];
+            ink+=a;
+            if (54*r+183*g+19*b<96*a && std::max({r,g,b})*255<150*a) dark+=a;
+        }
+        if (rows!=h || !ink) pixels.clear();
+        else darkGlyph=dark*5>ink*4;
+    }
+    if (info.hbmColor) DeleteObject(info.hbmColor);
+    if (info.hbmMask) DeleteObject(info.hbmMask);
+}
+HFONT FontCache::Get(int height, bool bold, bool symbol, bool digits) {
+    auto& font=fonts[height*8+bold*4+symbol*2+digits];
+    if (!font) font=CreateFontW(-height,0,0,0,bold?FW_SEMIBOLD:FW_NORMAL,FALSE,FALSE,FALSE,
+        DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,
+        symbol?L"Segoe Fluent Icons":digits?L"Segoe UI":L"Microsoft YaHei UI");
+    return font;
+}
+FontCache::~FontCache() {
+    for (const auto& entry:fonts) DeleteObject(entry.second);
+}
+
+int Radius(View view,const Layout& layout) {
+    if (view==View::MenuBar) return 0;
+    if (view==View::Control || view==View::Calendar) return 22;
+    if (view==View::Dock) return std::min(20,layout.bounds.h/3);
+    return view==View::Zone?18:16;
+}
+
+namespace {
+using Color=COLORREF;
+constexpr Color night=RGB(19,24,34), raised=RGB(38,45,58), edge=RGB(71,80,96),
+    hover=RGB(56,66,83), primary=RGB(243,246,253), secondary=RGB(170,184,205),
+    mint=RGB(123,234,202), deepMint=RGB(30,65,64), lightInk=RGB(17,47,44);
+constexpr Color accents[]={mint,RGB(255,200,119),RGB(133,186,255),mint,RGB(203,170,255),
+                           RGB(160,183,212),RGB(248,167,177),RGB(122,224,239),RGB(176,214,142)};
+constexpr std::wstring_view marks[]={L"\uE8FD", L"\uE8B7", L"\uECA5", L"\uE8A5", L"\uEB9F",
+                                     L"\uE7B8", L"\uE734", L"\uE8F1", L"\uE8FD"};
+constexpr UINT center=DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_END_ELLIPSIS;
+constexpr UINT left=DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS;
+int accentOf(int id) { return id<firstCustom?id:firstCustom+(id-firstCustom)%3; }
+Color mix(Color a,Color b,int amount) {
+    const auto blend=[=](int x,int y){return (x*(100-amount)+y*amount)/100;};
+    return RGB(blend(GetRValue(a),GetRValue(b)),blend(GetGValue(a),GetGValue(b)),blend(GetBValue(a),GetBValue(b)));
+}
+Gdiplus::Color gd(Color color) {
+    return Gdiplus::Color(GetRValue(color),GetGValue(color),GetBValue(color));
+}
+
+struct Canvas {
+    HDC dc;
+    int dpi;
+    FontCache& fonts;
+    int p(int n) const { return MulDiv(n,dpi,96); }
+    void rect(Box b,Color color,int radius=0,Color end=0) const {
+        if (b.w<=0 || b.h<=0) return;
+        RECT r=b.pixels(dpi);
+        if (!RectVisible(dc,&r)) return;
+        if (!radius || r.right-r.left<=2 || r.bottom-r.top<=2) {
+            SetDCBrushColor(dc,color);
+            FillRect(dc,&r,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            return;
+        }
+        Gdiplus::Graphics g(dc);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+        Gdiplus::GraphicsPath path;
+        const int d=std::min({p(radius*2),static_cast<int>(r.right-r.left),static_cast<int>(r.bottom-r.top)});
+        path.AddArc(r.left,r.top,d,d,180,90);
+        path.AddArc(r.right-d,r.top,d,d,270,90);
+        path.AddArc(r.right-d,r.bottom-d,d,d,0,90);
+        path.AddArc(r.left,r.bottom-d,d,d,90,90);
+        path.CloseFigure();
+        if (end) {
+            Gdiplus::LinearGradientBrush brush(Gdiplus::Point(r.left,r.top),Gdiplus::Point(r.left,r.bottom),
+                                                gd(color),gd(end));
+            g.FillPath(&brush,&path);
+        } else {
+            Gdiplus::SolidBrush brush(gd(color));
+            g.FillPath(&brush,&path);
+        }
+    }
+    void label(Box b,std::wstring_view text,int size,Color color=primary,bool bold=false,
+               UINT align=left,bool symbol=false,bool digits=false) const {
+        RECT r=b.pixels(dpi);
+        if (!RectVisible(dc,&r)) return;
+        SelectObject(dc,fonts.Get(p(size),bold,symbol,digits));
+        SetTextColor(dc,color);
+        DrawTextW(dc,text.data(),static_cast<int>(text.size()),&r,align|DT_NOPREFIX);
+    }
+    void glyph(Box b,std::wstring_view text,int size,Color color=secondary) const {
+        label(b,text,size,color,false,center,true);
+    }
+    void number(Box b,std::wstring_view text,int size,Color color=secondary,bool bold=false) const {
+        label(b,text,size,color,bold,center,false,true);
+    }
+    void fileName(Box b,std::wstring_view name) const {
+        const int fontSize=p(12);
+        SelectObject(dc,fonts.Get(fontSize,false,false,false));
+        SIZE total{};
+        int n{};
+        GetTextExtentExPointW(dc,name.data(),static_cast<int>(name.size()),p(b.w),&n,nullptr,&total);
+        if (n>0 && n<static_cast<int>(name.size())) {
+            if (name[n-1]>=0xd800 && name[n-1]<=0xdbff) --n;
+            size_t split=name.substr(0,n).find_last_of(L" _-.");
+            if (split!=name.npos && split>=static_cast<size_t>(n/2)) n=static_cast<int>(split)+1;
+            else {
+                for (int pos=n;pos>std::max(1,n/2);--pos) {
+                    if (name[pos-1]>=L'a' && name[pos-1]<=L'z' &&
+                        name[pos]>=L'A' && name[pos]<=L'Z') { n=pos; break; }
+                }
+                if (n>3 && name.size()==static_cast<size_t>(n+1) &&
+                    name[n-1]>=0x4e00 && name[n-1]<=0x9fff) --n;
+            }
+            label({b.x,b.y,b.w,16},name.substr(0,n),12,primary,false,center);
+            label({b.x,b.y+16,b.w,16},name.substr(n),12,primary,false,center);
+        } else label({b.x,b.y,b.w,17},name,12,primary,false,center);
+    }
+    void icon(HICON h,int x,int y,int size) const {
+        RECT r=Box{x,y,size,size}.pixels(dpi);
+        if (!h || !RectVisible(dc,&r)) return;
+        int pixels=p(size);
+        if (pixels!=32) {
+            auto& im=fonts.icons.try_emplace(h,h).first->second;
+            if (!im.pixels.empty() && (im.w!=pixels || im.h!=pixels)) {
+                Gdiplus::Bitmap data(im.w,im.h,im.w*4,PixelFormat32bppPARGB,im.pixels.data());
+                Gdiplus::Graphics g(dc);
+                g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+                g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+                if (g.DrawImage(&data,p(x),p(y),pixels,pixels)==Gdiplus::Ok) return;
+            }
+        }
+        DrawIconEx(dc,p(x),p(y),h,pixels,pixels,0,nullptr,DI_NORMAL);
+    }
+};
+
+bool hit(const Layout& l,const Button& b,int index) {
+    return index>=0 && static_cast<size_t>(index)<l.buttons.size() && &b==&l.buttons[index];
+}
+void frame(const Canvas& c,View view,const Layout& l,PointerState pointer) {
+    if (view==View::MenuBar) {
+        c.rect({0,0,l.bounds.w,l.bounds.h},RGB(24,29,39));
+        c.rect({0,l.bounds.h-1,l.bounds.w,1},RGB(51,57,66));
+        return;
+    }
+    int radius=Radius(view,l);
+    int w=l.bounds.w,h=l.bounds.h;
+    const auto color=accents[accentOf(l.zone)];
+    Color tint=view==View::Zone?mix(night,color,10):RGB(38,46,60);
+    int stroke=pointer.drop?2:1;
+    c.rect({0,0,w,h},pointer.drop?mint:mix(edge,color,16),radius,pointer.drop?mint:RGB(53,61,74));
+    c.rect({stroke,stroke,w-stroke*2,h-stroke*2},pointer.drop?deepMint:tint,radius-stroke,night);
+}
+
+void drawBar(const Canvas& c,const Model& m,const Layout& l,PointerState pointer,HICON logo) {
+    c.icon(logo,15,12,30);
+    c.label({56,0,90,54},L"桌面分区",17,primary,true);
+    if (l.bounds.w>=480)
+        c.label({146,1,76,54},std::to_wstring(m.files.size())+L" 项",13,secondary);
+    for (const auto& b:l.buttons) {
+        bool over=hit(l,b,pointer.hot);
+        Box r=b.box;
+        if (b.action==Action::NewZone) {
+            c.rect(r,over?RGB(157,248,218):mint,11);
+            c.glyph({r.x+8,r.y,20,r.h},L"\uE710",13,lightInk);
+            c.label({r.x+30,r.y,64,r.h},L"新建分区",13,lightInk,true);
+            continue;
+        }
+        if (over) c.rect(r,hover,10);
+        auto icon=b.action==Action::Close?L"\uE711":b.action==Action::Menu?L"\uE712":
+                  b.action==Action::Directory?L"\uE8B7":L"\uECA5";
+        c.glyph(r,icon,b.action==Action::Close?14:17,over?primary:secondary);
+    }
+}
+
+void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointer) {
+    auto it=m.zones.find(l.zone);
+    if (it==m.zones.end()) return;
+    const int w=l.bounds.w,h=l.bounds.h;
+    const int tone=accentOf(l.zone);
+    const Color color=accents[tone];
+    const auto& title=it->second.title;
+    const int browse=it->second.browse;
+    const bool preview=l.collapsed && browse>=0 && browse<l.count;
+    if (l.collapsed && l.count) {
+        if (preview) c.icon(m.files[it->second.files[browse]].icon.get(),12,9,32);
+        else for (int i=std::min(2,l.count-1);i>=0;--i)
+            c.icon(m.files[it->second.files[i]].icon.get(),13+i*3,13-i*2,26);
+    } else {
+        c.rect({14,11,28,28},mix(night,color,18),9);
+        c.glyph({14,11,28,28},marks[tone],16,color);
+    }
+    if (preview) {
+        c.label({52,4,w-135,22},m.files[it->second.files[browse]].name,13,primary,true);
+        c.label({52,25,w-135,20},std::to_wstring(browse+1)+L" / "+std::to_wstring(l.count)+L"  ·  "+title,11,color);
+    } else {
+        const int countWidth=l.count>999?48:l.count>99?38:29;
+        const int length=std::min(w-139-countWidth,std::max(48,static_cast<int>(title.size())*16+4));
+        c.label({52,0,length,50},title,15,primary,true);
+        c.rect({57+length,15,countWidth,20},mix(night,color,14),9);
+        c.number({57+length,14,countWidth,20},std::to_wstring(l.count),12,color,true);
+    }
+    for (const auto& b:l.buttons) {
+        if (b.action!=Action::Fold && b.action!=Action::Menu) continue;
+        const bool over=hit(l,b,pointer.hot);
+        if (over) c.rect(b.box,hover,9);
+        c.glyph(b.box,b.action==Action::Menu?L"\uE712":l.collapsed?L"\uE70D":L"\uE70E",
+                b.action==Action::Menu?16:12,over?primary:secondary);
+    }
+    if (l.collapsed) return;
+    c.rect({16,49,w-32,1},mix(night,color,17));
+    const auto clip=l.viewport.pixels(c.dpi);
+    const int saved=SaveDC(c.dc);
+    IntersectClipRect(c.dc,clip.left,clip.top,clip.right,clip.bottom);
+    if (pointer.drop || !l.count) {
+        const wchar_t* text=pointer.drop?L"松开以移入此分区":!m.desktopReady?L"正在读取桌面…":
+                            l.zone>=firstCustom?L"将其他分区里的项目拖到这里":L"桌面暂无项目";
+        c.label(l.viewport,text,14,pointer.drop?mint:secondary,true,center);
+    } else {
+        for (const auto& b:l.buttons) if (b.action==Action::File) {
+            const auto& file=m.files[b.index];
+            Box r=b.box;
+            const bool over=hit(l,b,pointer.hot),down=hit(l,b,pointer.pressed);
+            bool selected=!m.selectedFile.empty() && file.path==m.selectedFile;
+            if (over || down || selected) c.rect({r.x+1,r.y+3,r.w-2,r.h-3},down || selected?mix(raised,color,23):hover,12);
+            int size=down?30:32;
+            c.icon(file.icon.get(),r.x+(r.w-size)/2,r.y+(down?11:9),size);
+            c.fileName({r.x+4,r.y+45,r.w-8,33},file.name);
+        }
+    }
+    RestoreDC(c.dc,saved);
+    if (l.maxOffset) {
+        int track=l.viewport.h;
+        int thumb=std::max(16,track*track/(track+l.maxOffset));
+        c.rect({w-7,l.viewport.y+(track-thumb)*l.offset/l.maxOffset,3,thumb},mix(edge,color,40),2);
+    }
+    for (int i=0;i<3;++i) for (int j=0;j<=i;++j)
+        c.rect({w-10-j*3,h-16+i*3,2,2},hover,1);
+}
+
+// 用两条反向的滑块和独立的折叠箭头，避免依赖系统图标字体的字形版本。
+void statusSymbol(const Canvas& c,Box r,Action action) {
+    auto bounds=r.pixels(c.dpi);
+    if (!RectVisible(c.dc,&bounds)) return;
+    Gdiplus::Graphics g(c.dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    const auto scale=c.dpi/96.f;
+    g.TranslateTransform((bounds.left+bounds.right)*.5f,(bounds.top+bounds.bottom)*.5f);
+    g.ScaleTransform(scale,scale);
+    Gdiplus::Pen line(gd(primary),1.75f);
+    line.SetLineCap(Gdiplus::LineCapRound,Gdiplus::LineCapRound,Gdiplus::DashCapRound);
+    line.SetLineJoin(Gdiplus::LineJoinRound);
+    if (action==Action::TrayMore) {
+        Gdiplus::PointF points[]={{-4.5f,-1.5f},{0.f,2.5f},{4.5f,-1.5f}};
+        g.DrawLines(&line,points,3);
+    } else {
+        line.SetWidth(6.f);
+        Gdiplus::SolidBrush knob(gd(night));
+        for (float side:{-1.f,1.f}) {
+            const auto y=side*4.f;
+            g.DrawLine(&line,-6.f,y,6.f,y);
+            g.FillEllipse(&knob,side*5.55f-2.f,y-2.f,4.f,4.f);
+        }
+    }
+}
+
+void statusIcon(const Canvas& c,HICON icon,Box r,int size) {
+    if (!icon) return;
+    const auto bounds=r.pixels(c.dpi);
+    if (!RectVisible(c.dc,&bounds)) return;
+    if (c.fonts.icons.try_emplace(icon,icon).first->second.darkGlyph) {
+        const int side=size+2;
+        c.rect({r.x+(r.w-side)/2,r.y+(r.h-side)/2,side,side},RGB(238,242,248),side/2);
+        size-=2;
+    }
+    c.icon(icon,r.x+(r.w-size)/2,r.y+(r.h-size)/2,size);
+}
+
+void drawMenuBar(const Canvas& c,const Model& m,const Layout& l,PointerState pointer,HICON logo) {
+    for (const auto& b:l.buttons) {
+        const auto r=b.box;
+        if (hit(l,b,pointer.hot) || hit(l,b,pointer.pressed))
+            c.rect({r.x+1,r.y+1,r.w-2,r.h-2},hit(l,b,pointer.pressed)?RGB(76,84,99):hover,7);
+        switch (b.action) {
+        case Action::Windows: {
+            const auto icon=b.index>=0 && size_t(b.index)<m.windows.size()?m.windows[b.index].icon:nullptr;
+            statusIcon(c,icon?icon:logo,r,20);
+            break;
+        }
+        case Action::Tray: statusIcon(c,m.TrayIcon(b.index),r,r.h>=34?22:18);break;
+        case Action::TrayMore: case Action::Control: statusSymbol(c,r,b.action); break;
+        case Action::Clock: {
+            SYSTEMTIME t{};
+            GetLocalTime(&t);
+            wchar_t text[32]{};
+            if (r.w>100) {
+                swprintf_s(text,L"%u月%u日  周%lc",t.wMonth,t.wDay,L"日一二三四五六"[t.wDayOfWeek]);
+                c.label({r.x+1,r.y,r.w-57,r.h},text,13,primary,false,center);
+            }
+            swprintf_s(text,L"%02u:%02u",t.wHour,t.wMinute);
+            c.number({r.right()-57,r.y-1,51,r.h},text,15,primary,true);
+            break;
+        }
+        default: break;
+        }
+    }
+}
+
+void drawDownloads(const Canvas& c,const Model& m,const Layout& l,PointerState pointer) {
+    c.glyph({16,6,23,34},L"\uE896",18,mint);
+    c.label({47,4,l.bounds.w-110,39},L"最近下载",16,primary,true);
+    c.rect({17,44,l.bounds.w-34,1},raised);
+    if (m.downloads.empty())
+        c.label({12,48,l.bounds.w-24,42},m.loadingDownloads?L"正在读取…":L"没有最近下载的项目",13,secondary,false,center);
+    c.rect({17,l.bounds.h-48,l.bounds.w-34,1},raised);
+    for (const auto& b:l.buttons) {
+        const auto r=b.box;
+        const bool over=hit(l,b,pointer.hot);
+        if (over) c.rect(r,hover,9);
+        if (b.action==Action::Close) c.glyph(r,L"\uE711",13);
+        else if (b.action==Action::DownloadsFolder) {
+            c.label(r,b.tip,13,mint,false,center);
+            c.glyph({r.right()-32,r.y,24,r.h},L"\uE8A7",13,mint);
+        } else if (b.action==Action::RecentFile && b.index<static_cast<int>(m.downloads.size())) {
+            const auto& file=m.downloads[b.index];
+            c.icon(file.icon.get(),r.x+10,r.y+6,32);
+            c.label({r.x+52,r.y,r.w-62,r.h},file.name,13,primary);
+        }
+    }
+}
+
+} // namespace
+
+void PaintContent(HDC dc,int dpi,View view,const Model& model,const Layout& layout,
+                  PointerState pointer,HICON logo,FontCache& fonts) {
+    SetBkMode(dc,TRANSPARENT);
+    Canvas c{dc,dpi,fonts};
+    if (view==View::Dock || view==View::Rail) return;
+    if (view==View::Control || view==View::Calendar) {
+        PaintTopPanel(dc,dpi,view,model,layout,pointer,fonts);
+        return;
+    }
+    frame(c,view,layout,pointer);
+    switch (view) {
+    case View::Control: case View::Calendar: break;
+    case View::Downloads: drawDownloads(c,model,layout,pointer); break;
+    case View::TrayPanel: case View::MenuBar: drawMenuBar(c,model,layout,pointer,logo); break;
+    case View::Board: drawBar(c,model,layout,pointer,logo); break;
+    case View::Zone: drawZone(c,model,layout,pointer); break;
+    case View::Dock: break;
+    case View::Rail: break;
+    }
+}
+void Paint(HWND hwnd,int dpi,View view,const Model& model,const Layout& layout,
+           PointerState pointer,HICON logo,FontCache& fonts) {
+    PAINTSTRUCT ps{};
+    HDC target=BeginPaint(hwnd,&ps);
+    RECT bounds{};
+    GetClientRect(hwnd,&bounds);
+    HDC dc=CreateCompatibleDC(target);
+    HBITMAP image=CreateCompatibleBitmap(target,bounds.right,bounds.bottom);
+    if (dc && image) {
+        auto old=SelectObject(dc,image);
+        const auto& dirty=ps.rcPaint;
+        IntersectClipRect(dc,dirty.left,dirty.top,dirty.right,dirty.bottom);
+        SetDCBrushColor(dc,night);
+        FillRect(dc,&dirty,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        PaintContent(dc,dpi,view,model,layout,pointer,logo,fonts);
+        BitBlt(target,dirty.left,dirty.top,dirty.right-dirty.left,dirty.bottom-dirty.top,
+               dc,dirty.left,dirty.top,SRCCOPY);
+        SelectObject(dc,old);
+    }
+    if (image) DeleteObject(image);
+    if (dc) DeleteDC(dc);
+    EndPaint(hwnd,&ps);
+}
+} // namespace lume

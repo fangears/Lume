@@ -1,0 +1,634 @@
+#include "App.h"
+#include "TopPanels.h"
+#include "ContextMenu.h"
+#include <commctrl.h>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <algorithm>
+#include <cstdlib>
+
+namespace lume {
+namespace {
+constexpr UINT filesReady=WM_APP+5;
+
+void launch(HWND hwnd, const std::wstring& path) {
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_ASYNCOK;
+    info.hwnd = hwnd;
+    info.lpFile = path.c_str();
+    info.nShow = SW_SHOWNORMAL;
+    if (path.empty() || !ShellExecuteExW(&info)) {
+        NOTIFYICONDATAW data{sizeof(data)};
+        data.hWnd = hwnd;
+        data.uID = 1;
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_WARNING;
+        wcscpy_s(data.szInfoTitle,L"无法打开此项目");
+        wcscpy_s(data.szInfo,L"请检查文件位置或默认打开方式。");
+        Shell_NotifyIconW(NIM_MODIFY,&data);
+    }
+}
+void folder(HWND hwnd,REFKNOWNFOLDERID id) {
+    PWSTR path{};
+    if (SUCCEEDED(SHGetKnownFolderPath(id,0,nullptr,&path))) launch(hwnd,path);
+    CoTaskMemFree(path);
+}
+
+
+void reveal(const std::wstring& path) {
+    if (auto item=ILCreateFromPathW(path.c_str())) {
+        SHOpenFolderAndSelectItems(item,0,nullptr,0);
+        ILFree(item);
+    }
+}
+
+} // namespace
+
+INT_PTR CALLBACK App::NameDialog(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
+    if (msg==WM_INITDIALOG) {
+        auto inputState=reinterpret_cast<NameInput*>(l);
+        inputState->dialog=dialog;
+        if (inputState->canceled) {EndDialog(dialog,IDCANCEL); return TRUE;}
+        auto text=&inputState->text;
+        SetWindowLongPtrW(dialog,DWLP_USER,l);
+        if (!text->empty()) SetWindowTextW(dialog,L"重命名分区");
+        auto input=GetDlgItem(dialog,102);
+        SendMessageW(input,EM_SETLIMITTEXT,36,0);
+        SetWindowTextW(input,text->empty()?L"新建分区":text->c_str());
+        SetFocus(input);
+        SendMessageW(input,EM_SETSEL,0,-1);
+        SetForegroundWindow(dialog);
+        return FALSE;
+    }
+    if (msg==WM_COMMAND && LOWORD(w)==IDOK) {
+        wchar_t buffer[37]{};
+        GetDlgItemTextW(dialog,102,buffer,37);
+        std::wstring name=buffer;
+        const auto first=name.find_first_not_of(L" \t");
+        if (first==name.npos) return TRUE;
+        auto text=&reinterpret_cast<NameInput*>(GetWindowLongPtrW(dialog,DWLP_USER))->text;
+        *text=name.substr(first,name.find_last_not_of(L" \t")-first+1);
+        EndDialog(dialog,IDOK);
+        return TRUE;
+    }
+    if (msg==WM_COMMAND && LOWORD(w)==IDCANCEL) {
+        EndDialog(dialog,IDCANCEL);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+namespace {
+std::wstring menuText(std::wstring_view title) {
+    std::wstring result;
+    for (auto c:title.substr(0,75)) {
+        if (c==L'&') result+=L'&';
+        result+=c;
+    }
+    if (title.size()>75) result+=L"…";
+    return result;
+}
+} // namespace
+
+void App::Control(bool show) {
+    if (show) {
+        Calendar(false);
+        StackDownloads(false);
+        if (active_) Board(false);
+        Position(control_,model_.Control(),true);
+        SetForegroundWindow(control_.hwnd);
+    } else if (IsWindowVisible(control_.hwnd)) {
+        control_.appear.duration=0;
+        SetHot(control_,-1);
+        ShowWindow(control_.hwnd,SW_HIDE);
+    }
+}
+
+void App::StackDownloads(bool show) {
+    if (!show) {
+        if (downloads_.hwnd && IsWindowVisible(downloads_.hwnd)) {
+            SetHot(downloads_,-1);
+            ShowWindow(downloads_.hwnd,SW_HIDE);
+            model_.downloads.clear();
+        }
+        return;
+    }
+    if (active_) Board(false);
+    Control(false);
+    Calendar(false);
+    if (!downloads_.hwnd && !Create(downloads_,L"Lume.Downloads",L"Lume · 下载")) {
+        folder(board_.hwnd,FOLDERID_Downloads);
+        return;
+    }
+    stackCenter_=model_.width/2;
+    for (auto& b:dock_.layout.buttons) if (b.action==Action::Downloads)
+        stackCenter_=dock_.layout.bounds.x+b.box.x+b.box.w/2;
+    model_.loadingDownloads=true;
+    Position(downloads_,model_.Downloads(stackCenter_),true);
+    SetForegroundWindow(downloads_.hwnd);
+    if (downloadWorker_.joinable()) return;
+    downloadWorker_=std::thread([this] {
+        const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+        pendingDownloads_=DesktopService::RecentDownloads();
+        if (SUCCEEDED(hr)) CoUninitialize();
+        PostMessageW(board_.hwnd,WM_APP+13,0,0);
+    });
+}
+void App::DownloadsReady() {
+    if (!downloadWorker_.joinable()) return;
+    downloadWorker_.join();
+    model_.loadingDownloads=false;
+    if (!IsWindowVisible(downloads_.hwnd)) {pendingDownloads_.clear(); return;}
+    fonts_.icons.clear();
+    model_.downloads=std::move(pendingDownloads_);
+    Position(downloads_,model_.Downloads(stackCenter_),true);
+}
+
+void App::Flyout() {
+    Calendar(!calendar_.hwnd || !IsWindowVisible(calendar_.hwnd));
+}
+
+void App::Calendar(bool show) {
+    if (!show) {
+        if (calendar_.hwnd && IsWindowVisible(calendar_.hwnd)) {
+            calendar_.appear.duration=0;
+            SetHot(calendar_,-1);
+            ShowWindow(calendar_.hwnd,SW_HIDE);
+        }
+        return;
+    }
+    if (active_) Board(false);
+    Control(false);
+    StackDownloads(false);
+    if (!calendar_.hwnd && !Create(calendar_,L"Lume.Calendar",L"Lume · 日历")) return;
+    GetLocalTime(&model_.calendarDate);
+    Position(calendar_,CalendarPanel(model_),true);
+    SetForegroundWindow(calendar_.hwnd);
+}
+
+void App::MoveMonth(int step) {
+    if (!calendar_.hwnd || !IsWindowVisible(calendar_.hwnd)) return;
+    model_.calendarDate=CalendarShift(model_.calendarDate,step);
+    Position(calendar_,CalendarPanel(model_),true);
+}
+
+void App::ZoneName(int id) {
+    if (input_.worker.joinable()) {
+        if (input_.dialog) SetForegroundWindow(input_.dialog);
+        return;
+    }
+    if (id && !model_.zones.contains(id)) return;
+    input_.id=id;
+    input_.text=id?model_.zones.at(id).title:L"";
+    input_.canceled=false;
+    input_.worker=std::thread([this] {
+        auto hr=OleInitialize(nullptr);
+        auto code=DialogBoxParamW(instance_,MAKEINTRESOURCEW(101),nullptr,NameDialog,reinterpret_cast<LPARAM>(&input_));
+        input_.dialog=nullptr;
+        if (code!=IDOK) input_.text.clear();
+        if (SUCCEEDED(hr)) OleUninitialize();
+        PostMessageW(board_.hwnd,WM_APP+11,0,0);
+    });
+}
+void App::AcceptZoneName() {
+    if (!input_.worker.joinable() || input_.dialog) return;
+    input_.worker.join();
+    if (input_.text.empty() || closing_) return;
+    int id=input_.id;
+    if (!id) id=model_.AddZone(input_.text);
+    else if (model_.zones.contains(id)) model_.zones.at(id).title=input_.text;
+    if (id) {
+        if (!model_.showZones) {model_.showZones=true;ApplyShell();}
+        Changed(false);
+        Board(true);
+    }
+}
+
+void App::UpdateTray() {
+    if (closing_) return;
+    if (menuOpen_ || bar_.pointer.pressed>=0 || trayPanel_.pointer.pressed>=0 || rightTrayId_) {trayPending_=true;return;}
+    trayPending_=false;
+    auto next=trayService_.Snapshot();
+    if (model_.trayItems==next) return;
+    if (lastTrayId_) {
+        const auto first=std::ranges::find(model_.trayItems,lastTrayId_,&TrayItem::id);
+        const auto live=std::ranges::find(next,lastTrayId_,&TrayItem::id);
+        if (first==model_.trayItems.end() || live==next.end() ||
+            !first->SameTarget(*live,TrayGesture::DoubleClick)) lastTrayId_=0;
+    }
+    for (const auto& item:model_.trayItems) if (item.icon) fonts_.icons.erase(item.icon);
+    model_.trayItems=std::move(next);
+    if (trayPanel_.hwnd && IsWindowVisible(trayPanel_.hwnd)) TrayPanel(true,trayPanel_.layout.offset);
+    if (IsWindowVisible(bar_.hwnd)) {
+        Position(bar_,model_.MenuBar());
+        InvalidateRect(bar_.hwnd,nullptr,FALSE);
+    }
+}
+
+void App::ShowNativeTray() {
+    if (!model_.hideTaskbar || closing_ || fullScreen_ || !shell_.PeekPrimary(true)) return;
+    HideDock(dock_);
+    SetTimer(board_.hwnd,TrayHide,8500,nullptr);
+}
+
+void App::TrayPanel(bool show,int offset) {
+    auto& s=trayPanel_;
+    const bool visible=s.hwnd && IsWindowVisible(s.hwnd);
+    const auto layout=show?model_.TrayPanel(offset):Layout{};
+    if (!layout.count) {
+        if (visible) {
+            s.pointer.pressed=-1;
+            SetHot(s,-1);
+            ShowWindow(s.hwnd,SW_HIDE);
+        }
+        return;
+    }
+    if (!s.hwnd && !Create(s,L"Lume.TrayPanel",L"后台应用")) return;
+    Position(s,layout,true);
+    if (!visible) SetForegroundWindow(s.hwnd);
+}
+void App::UseTray(int index,TrayGesture gesture) {
+    if (index<0 || size_t(index)>=model_.trayItems.size()) return;
+    const auto item=model_.trayItems[index];
+    POINT at{};
+    GetCursorPos(&at);
+    SetHot(bar_,-1);
+    SetHot(trayPanel_,-1);
+    if (gesture==TrayGesture::Context) {
+        ++trayContexts_;
+        lastTrayId_=0;
+        TrayPanel(false);
+        Control(false);
+        Calendar(false);
+        StackDownloads(false);
+    } else if (gesture==TrayGesture::DoubleClick) {
+        ++trayDoubles_;
+        lastTrayId_=0;
+    } else {
+        ++trayClicks_;
+        lastTrayId_=item.id;
+    }
+    // 图标属于某个程序并不代表其主窗口就是托盘操作的目标。只发送给核实过的图标。
+    if (trayService_.Invoke(item,gesture,at)) return;
+    ++trayMisses_;
+    ScheduleTray();
+}
+
+void App::Menu(POINT at,Surface* source,int index) {
+    if (menuOpen_ || drag_.source) return;
+    using C=menu::Command;
+    menu::Selection query{};
+    query.appMenu=!source;
+    if (source) {
+        query.view=source->view;
+        query.zone=source->layout.zone;
+        if (index>=0 && size_t(index)<source->layout.buttons.size()) query.button=source->layout.buttons[index];
+    }
+    const auto& b=query.button;
+    const auto& apps=model_.windows;
+    const int zone=query.zone;
+    const bool task=b.action==Action::Switch || b.action==Action::Windows;
+    if (source && source->view==View::Rail && task && stage_.Enabled() &&
+        b.index>=0 && size_t(b.index)<apps.size() && space_.id!=GUID{}) {
+        const auto& candidate=apps[b.index];
+        const auto active=std::ranges::find_if(apps,[&](const auto& w) {
+            return w.isActive && !w.isMinimized && w.monitor==candidate.monitor && !SameApp(w,candidate);
+        });
+        if (active!=apps.end()) {
+            query.canGroup=true;
+            query.together=stage_.Together(*active,candidate,space_.id);
+        }
+    }
+    if (source) if (auto* rail=RailFor(source->band.screen)) {
+        query.railOpen=rail->strip.open;
+        const auto screen=std::ranges::find(model_.displays,rail->band.screen);
+        if (screen!=model_.displays.end()) query.screen=static_cast<int>(screen-model_.displays.begin());
+    }
+    query.canExpand=trayService_.CanExpand();
+    auto entries=menu::Build(model_,query);
+    if (entries.empty()) return;
+    HMENU root=CreatePopupMenu();
+    if (!root) return;
+    std::vector<const menu::Entry*> commands{nullptr};
+    // 菜单为本次点击生成编号。弹出期间保持窗口与托盘快照不变。
+    auto populate=[&](auto& self,HMENU parent,const std::vector<menu::Entry>& list)->void {
+        for (const auto& e:list) {
+            if (e.command==C::Separator) {AppendMenuW(parent,MF_SEPARATOR,0,nullptr);continue;}
+            if (!e.children.empty()) {
+                HMENU sub=CreatePopupMenu();
+                if (!sub) continue;
+                self(self,sub,e.children);
+                if (!AppendMenuW(parent,MF_POPUP,reinterpret_cast<UINT_PTR>(sub),menuText(e.label).c_str()))
+                    DestroyMenu(sub);
+                continue;
+            }
+            UINT flags=MF_STRING|(e.checked?MF_CHECKED:0)|(e.enabled?0:MF_GRAYED);
+            wchar_t title[1024]{};
+            auto text=e.label;
+            if (e.command==C::Window && GetWindowTextW(apps[e.index].handle,title,1024)) text=title;
+            if (e.command==C::Window && apps[e.index].isMinimized) text=L"－ "+text;
+            if (!AppendMenuW(parent,flags,commands.size(),menuText(text).c_str())) continue;
+            commands.push_back(&e);
+        }
+    };
+    populate(populate,root,entries);
+    menuOpen_=true;
+    if (source) SetHot(*source,-1);
+    HWND host=active_?board_.hwnd:source?source->hwnd:dock_.hwnd;
+    const auto before=GetForegroundWindow();
+    SetForegroundWindow(host);
+    const UINT choice=TrackPopupMenu(root,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_LEFTALIGN,at.x,at.y,0,host,nullptr);
+    DestroyMenu(root);
+    PostMessageW(host,WM_NULL,0,0);
+    menuOpen_=false;
+    if (filesWaiting_) {filesWaiting_=false;PostMessageW(board_.hwnd,filesReady,0,0);}
+    EachRail([&](Surface& s){if (s.strip.open) SetTimer(s.hwnd,RailLeave,850,nullptr);});
+    if (source && source->view==View::Dock) AimDock(*source);
+    if (trayPending_) PostMessageW(board_.hwnd,trayChanged,0,0);
+    if (!choice || choice>=commands.size()) {
+        if (host==GetForegroundWindow() && before!=host &&
+            std::ranges::any_of(apps,[&](const auto& w){
+                DWORD pid{};
+                return w.isActive && w.handle==before && GetWindowThreadProcessId(before,&pid) &&
+                       w.processId==pid && !IsIconic(before) && IsWindowVisible(before);
+            })) SetForegroundWindow(before);
+        QueueRefresh();
+        return;
+    }
+    const auto& entry=*commands[choice];
+    const int arg=entry.index;
+    switch (entry.command) {
+    case C::Window:
+        if (source && arg>=0 && size_t(arg)<apps.size()) SwitchTo(*source,arg,b.box,false,true);
+        break;
+    case C::Locate:
+        if (model_.zones.contains(arg)) {
+            model_.zones.at(arg).folded=false;
+            Board(true);
+            if (zones_.contains(arg)) SetWindowPos(zones_.at(arg)->hwnd,HWND_TOPMOST,0,0,0,0,
+                                                  SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE);
+            Changed(false);
+        }
+        break;
+    case C::ZoneTo:
+        if (model_.zones.contains(arg) && b.action==Action::File) {
+            model_.Assign(model_.files[b.index].path,arg);
+            Changed();
+        }
+        break;
+    case C::Exit: PostQuitMessage(0);break;
+    case C::ToggleRail:
+        if (source) if (auto* rail=RailFor(source->band.screen)) ToggleRail(*rail);
+        break;
+    case C::ToggleStage: Fire(bar_,{{},Action::Stage});break;
+    case C::ReserveScreen: if (arg>=0) ToggleReserve(arg);break;
+    case C::SystemBar: Fire(bar_,{{},Action::SystemBar});break;
+    case C::Stacks:
+        if (model_.showZones) active_=false;
+        Fire(bar_,{{},Action::ZoneVisibility});break;
+    case C::Add: ZoneName();break;
+    case C::Rename: ZoneName(zone);break;
+    case C::Remove: model_.RemoveZone(zone);Changed();break;
+    case C::Fold: Fire(*source,{{},Action::Fold,zone});break;
+    case C::FoldAll:case C::UnfoldAll:
+        for (auto& [id,z]:model_.zones) z.folded=entry.command==C::FoldAll;
+        Changed();break;
+    case C::Arrange: model_.Arrange();Changed();break;
+    case C::Reveal: {
+        const auto selected=task?apps[b.index].exePath:
+            b.action==Action::RecentFile?model_.downloads[b.index].path:model_.files[b.index].path;
+        StackDownloads(false);
+        Board(false);
+        reveal(selected);break;
+    }
+    case C::Open: Fire(*source,b);break;
+    case C::Automatic: model_.Assign(model_.files[b.index].path,0);Changed();break;
+    case C::Group: SwitchTo(*source,b.index,b.box,true);break;
+    case C::Separate: stage_.Separate(apps[b.index],space_.id);RefreshWindows();break;
+    case C::Minimize: {
+        const auto& item=apps[b.index];
+        auto dest=source->view==View::Dock?DockOrigin(*source,item,b.box):CardFor(item);
+        if (!IsIconic(item.handle)) TransitionTo(&item,dest,nullptr,{});
+        windows_.Minimize(item.handle);
+        break;
+    }
+    case C::Personal: Board(false);folder(board_.hwnd,FOLDERID_Profile);break;
+    case C::Downloads: Fire(dock_,{{},Action::DownloadsFolder});break;
+    case C::OpenDesktop: Board(false);folder(board_.hwnd,FOLDERID_Desktop);break;
+    case C::Pictures: Board(false);folder(board_.hwnd,FOLDERID_Pictures);break;
+    case C::Documents: Board(false);folder(board_.hwnd,FOLDERID_Documents);break;
+    case C::Trash: Fire(dock_,{{},Action::Trash});break;
+    case C::Start: Fire(dock_,{{},Action::Start});break;
+    case C::Recent: StackDownloads(true);break;
+    case C::Control: Control(true);break;
+    case C::Clock: Calendar(true);break;
+    case C::Today: Fire(calendar_,{{},Action::Today});break;
+    case C::DateSettings: Calendar(false);launch(board_.hwnd,L"ms-settings:dateandtime");break;
+    case C::TaskbarSettings: launch(board_.hwnd,L"ms-settings:taskbar");break;
+    case C::Background: UseTray(arg);break;
+    case C::Overflow: trayService_.Expand();break;
+    case C::RefreshTray: trayService_.Refresh();break;
+    case C::NativeTray: ShowNativeTray();break;
+    default:break;
+    }
+    QueueRefresh();
+}
+
+void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
+    if (index<0 || index>=static_cast<int>(model_.windows.size())) return;
+    const auto& apps=model_.windows;
+    auto item=apps[index];
+    const auto active=std::find_if(apps.begin(),apps.end(),[](auto& a){return a.isActive;});
+    if (join && active!=apps.end()) {
+        if (active->monitor!=item.monitor || switchingSpace_ || space_.id==GUID{}) return;
+        stage_.SetEnabled(true);
+        if (!model_.stageMode) {model_.stageMode=true; RefreshGlass();WorkArea();Changed(false);}
+        stage_.Join(*active,item,space_.id);
+    }
+    auto* local=RailFor(item.monitor);
+    auto* effect=local?&local->strip.transition:nullptr;
+    const bool transitioning=effect && effect->Active();
+    const auto intended=transitioning?effect->Arriving():nullptr;
+    // 连点时，系统的前台事件可能仍在队列里。最近一次明确点击优先于过期的快照。
+    if (transitioning) item.isActive=item.handle==intended;
+    bool minimize=!exact && item.isActive && (GetKeyState(VK_MENU)&0x8000);
+    if (!exact && !minimize && item.isActive) {
+        auto next=std::find_if(apps.begin(),apps.end(),[&](auto& a){
+            return a.handle!=item.handle && SameApp(a,item) &&
+                a.monitor==item.monitor;
+        });
+        if (next!=apps.end()) { item=*next;item.isActive=false; }
+        else if (transitioning) return;
+    }
+    const bool minimized=IsIconic(item.handle)!=FALSE;
+    if ((!item.isActive || minimize) && stage_.Enabled() && animations_ && !switchingSpace_) {
+        const bool rail=s.view==View::Rail;
+        const bool fromDock=s.view==View::Dock;
+        auto to=rail?CardFor(item):fromDock?DockOrigin(s,item,source):CardFor(item);
+        // 预览可见时，程序坞与预览入口沿用同一条路径。主动最小化仍然落到坞中。
+        if (!minimize && fromDock && local && local->strip.open)
+            to=local->strip.LaunchPoint(item.handle,to);
+        if (minimize) TransitionTo(&item,to,nullptr,{});
+        else {
+            const WindowItem* leaving=nullptr;
+            RECT from{};
+            const auto planned=std::ranges::find(apps,intended,&WindowItem::handle);
+            const auto* front=planned!=apps.end()?&*planned:transitioning?nullptr:model_.FrontOn(item.monitor);
+            if (!join && front && front->handle!=item.handle && !stage_.Together(*front,item,space_.id)) {
+                leaving=front;
+                from=CardFor(*leaving,item.handle);
+            }
+            if (minimized || leaving || transitioning) TransitionTo(leaving,from,&item,to);
+        }
+    }
+    if (minimize) windows_.Minimize(item.handle);
+    else {
+        if (!minimized && !switchingSpace_) stage_.CancelPendingMinimize(item,space_.id);
+        if (!windows_.Activate(item.handle)) StopTransition(item.monitor);
+    }
+    if (minimized) {
+        restoring_=item.handle;
+        restorePid_=item.processId;
+        SetTimer(board_.hwnd,RestoreCheck,300,nullptr);
+    }
+    if (active_) Board(false);
+    SetTimer(board_.hwnd,StageLayout,240,nullptr);
+    QueueRefresh(true);
+}
+
+void App::Fire(Surface& s,Button button) {
+    int i=button.index;
+    if (&s!=&trayPanel_ && button.action!=Action::TrayMore) TrayPanel(false);
+    if (&s!=&downloads_ && button.action!=Action::Downloads) StackDownloads(false);
+    if (&s==&downloads_ && button.action==Action::Close) {StackDownloads(false); return;}
+    if (&s!=&calendar_ && button.action!=Action::Clock) Calendar(false);
+    if (&s==&calendar_ && button.action==Action::Close) {Calendar(false);return;}
+    if (&s==&control_ && button.action==Action::Close) {Control(false);return;}
+    if (&s==&control_ && button.action!=Action::SystemBar && button.action!=Action::Stage &&
+        button.action!=Action::StageDisplays && button.action!=Action::ZoneVisibility) Control(false);
+    switch (button.action) {
+    case Action::Control: Control(!IsWindowVisible(control_.hwnd));break;
+    case Action::SystemBar:
+        model_.hideTaskbar=!model_.hideTaskbar;
+        ApplyShell();Render();Changed(false);InvalidateRect(control_.hwnd,nullptr,FALSE);break;
+    case Action::ZoneVisibility:
+        model_.showZones=!model_.showZones;
+        ApplyShell();Render();Changed(false);InvalidateRect(control_.hwnd,nullptr,FALSE);break;
+    case Action::Overview:
+        if (active_) Board(false);
+        Rail(false);
+        launch(board_.hwnd,L"shell:::{3080F90E-D7AD-11D9-BD98-0000947B0257}");
+        break;
+    case Action::Exit:PostQuitMessage(0);break;
+    case Action::Board: Board(!active_);break;
+    case Action::Rail:
+        if (s.view==View::Dock) {
+            if (auto* strip=RailFor(s.band.screen)) ToggleRail(*strip);
+        } else Rail(!AnyRail());
+        break;
+    case Action::Stage:
+        stage_.SetEnabled(!stage_.Enabled());
+        model_.stageMode=stage_.Enabled();
+        if (model_.stageMode) RefreshGlass();
+        else {StopTransition();stageBackgrounds_.clear();}
+        WorkArea();
+        Changed(false);
+        if (active_) Board(false);
+        if (stage_.Enabled()) Rail(true);
+        else AutoRails();
+        if (stage_.Enabled()) SetTimer(board_.hwnd,StageLayout,1700,nullptr);
+        RefreshWindows();
+        break;
+    case Action::Desktop: {
+        if (switchingSpace_ || space_.id!=windows_.CurrentDesktop().id) break;
+        if (active_) Board(false);
+        if (!reveal_.Run(model_.desktopAction,model_.windows,space_.id)) Board(true);
+        else {
+            model_.desktopAction=reveal_.Next(model_.windows,space_.id,stage_.Enabled());
+            QueueRefresh();
+        }
+        break;
+    }
+    case Action::Start:
+        if (active_) Board(false);
+        DefWindowProcW(s.hwnd,WM_SYSCOMMAND,SC_TASKLIST,0);
+        break;
+    case Action::Trash: {
+        if (active_) Board(false);
+        PIDLIST_ABSOLUTE bin{};
+        if (SUCCEEDED(SHGetSpecialFolderLocation(nullptr,CSIDL_BITBUCKET,&bin))) {
+            SHELLEXECUTEINFOW open{sizeof(open)};
+            open.fMask=SEE_MASK_IDLIST|SEE_MASK_ASYNCOK;
+            open.lpIDList=bin;
+            open.nShow=SW_SHOWNORMAL;
+            ShellExecuteExW(&open);
+            CoTaskMemFree(bin);
+        }
+        break;
+    }
+    case Action::Tray: UseTray(button.index,trayDouble_?TrayGesture::DoubleClick:TrayGesture::Click);break;
+    case Action::TrayMore:
+        trayService_.Refresh();
+        TrayPanel(!trayPanel_.hwnd || !IsWindowVisible(trayPanel_.hwnd));
+        break;
+    case Action::Clock: Flyout();break;
+    case Action::Today:
+        GetLocalTime(&model_.calendarDate);
+        MoveMonth(0);
+        break;
+    case Action::MonthBack: MoveMonth(-1);break;
+    case Action::MonthNext: MoveMonth(1);break;
+    case Action::CalendarDay:
+        model_.calendarDate.wYear=static_cast<WORD>(i/10000);
+        model_.calendarDate.wMonth=static_cast<WORD>((i/100)%100);
+        model_.calendarDate.wDay=static_cast<WORD>(i%100);
+        MoveMonth(0);
+        break;
+    case Action::Close: Board(false);break;
+    case Action::File: {
+        auto path=model_.files[i].path;
+        if (active_) Board(false);
+        launch(board_.hwnd,path);
+        break;
+    }
+    case Action::Directory:
+        if (active_) Board(false);
+        folder(board_.hwnd,s.view==View::Dock?FOLDERID_Profile:FOLDERID_Desktop);
+        break;
+    case Action::RecentFile:
+        if (i>=0 && i<static_cast<int>(model_.downloads.size())) {
+            auto path=model_.downloads[i].path;
+            StackDownloads(false);
+            launch(board_.hwnd,path);
+        }
+        break;
+    case Action::Downloads: StackDownloads(!IsWindowVisible(downloads_.hwnd));break;
+    case Action::DownloadsFolder:
+        StackDownloads(false);
+        if (active_) Board(false);
+        folder(board_.hwnd,FOLDERID_Downloads);
+        break;
+    case Action::Switch: SwitchTo(s,i,button.box,!!(GetKeyState(VK_SHIFT)&0x8000));break;
+    case Action::Next: Scroll(s,1);break;
+    case Action::Previous: Scroll(s,-1);break;
+    case Action::Arrange: model_.Arrange();Changed();break;
+    case Action::NewZone: ZoneName();break;
+    case Action::Fold: {
+        auto& z=model_.zones.at(i);
+        if (z.folded && z.browse>=0 && z.browse<static_cast<int>(z.files.size()))
+            model_.selectedFile=model_.files[z.files[z.browse]].path;
+        z.folded=!z.folded;
+        Changed();break;
+    }
+    case Action::Menu: case Action::Windows: case Action::StageDisplays: {
+        auto r=button.box.pixels(dpi_);
+        POINT p{r.left,r.bottom+2};
+        ClientToScreen(s.hwnd,&p);
+        Menu(p,&s,s.layout.Hit(button.box.x+button.box.w/2,button.box.y+button.box.h/2));
+        break;
+    }
+    default:break;
+    }
+}
+} // namespace lume

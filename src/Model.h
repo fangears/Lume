@@ -1,0 +1,145 @@
+#pragma once
+#include "Services/DesktopService.h"
+#include "Services/WindowService.h"
+#include "Services/StageManager.h"
+#include "Services/StageSpace.h"
+#include "Services/TrayService.h"
+#include <array>
+#include <map>
+#include <set>
+#include <string_view>
+
+namespace lume {
+
+constexpr std::array<std::wstring_view, 6> categories{
+    L"全部", L"文件夹", L"应用", L"文档", L"图片", L"其他"
+};
+inline constexpr int firstCustom=static_cast<int>(categories.size());
+
+enum class View { Board, Zone, Dock, Rail, MenuBar, Control, Calendar, Downloads, TrayPanel };
+constexpr bool TraySurface(View view) {return view==View::MenuBar || view==View::TrayPanel;}
+enum class Action { None, File, Directory, Downloads, Board, Rail, Close, Switch,
+                    Previous, Next, Menu, NewZone, Arrange, Fold, Move, Resize,
+                    Start, Clock, Desktop, Trash, Windows, Control, Stage, StageDisplays, SystemBar, ZoneVisibility,
+                    Overview, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today, Tray, TrayMore };
+
+struct Box {
+    int x{}, y{}, w{}, h{};
+    int right() const { return x+w; }
+    int bottom() const { return y+h; }
+    bool contains(int px, int py) const { return px >= x && px < right() && py >= y && py < bottom(); }
+    bool operator==(const Box&) const = default;
+    RECT pixels(int dpi) const {
+        return {MulDiv(x,dpi,96), MulDiv(y,dpi,96), MulDiv(right(),dpi,96), MulDiv(bottom(),dpi,96)};
+    }
+};
+
+struct Button {
+    Box box;
+    Action action{};
+    int index{};
+    std::wstring tip;
+    Box icon{}; // 程序坞实际绘制的图标，和可点击范围分开。
+    // 以 1/64 逻辑像素表示相对整数矩形的误差，保证高缩放下也能连续运动。
+    struct Residual {
+        short x{},y{},size{};
+        bool operator==(const Residual&) const=default;
+    } fine;
+    bool operator==(const Button&) const = default;
+};
+
+Box PreviewArea(Box card);
+Box BadgeArea(Box card);
+
+struct Layout {
+    Box bounds; // 工作区内的逻辑坐标，各控件位置相对本窗口。
+    Box viewport;
+    std::vector<Button> buttons;
+    int offset{}, maxOffset{}, columns{}, zone{}, count{};
+    bool collapsed{};
+    int Hit(int x, int y) const;
+    bool operator==(const Layout&) const = default;
+};
+
+struct Zone {
+    int id{};
+    std::wstring title;
+    Box placement; // 空矩形代表按桌面可用空间自动排列。
+    bool folded{};
+    int offset{};
+    std::vector<int> files;
+    int browse{-1};
+    bool Browse(int step);
+};
+
+struct Model {
+    int width = 1280, height = 780;
+    int dockBottom{};
+    int barHeight{28};
+    bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{true};
+    bool overlay{}, systemHidden{}, stageMode{};
+    SYSTEMTIME calendarDate{};
+    std::vector<TrayItem> trayItems;
+    std::wstring selectedFile;
+    std::wstring desktopName{L"当前桌面"};
+    int desktopIndex{}, desktopCount{};
+    DesktopAction desktopAction{DesktopAction::Show};
+    std::vector<HMONITOR> displays;
+    std::vector<StageDisplay> stageDisplays;
+    std::set<std::uint64_t> useFullWidth;
+    bool ReserveStage(size_t i) const {
+        return i<stageDisplays.size() && stageDisplays[i].key && !useFullWidth.contains(stageDisplays[i].key);
+    }
+    bool ToggleReserve(size_t i) {
+        if (i>=stageDisplays.size() || !stageDisplays[i].key) return false;
+        const auto key=stageDisplays[i].key;
+        if (!useFullWidth.erase(key)) useFullWidth.insert(key);
+        return true;
+    }
+    std::vector<DesktopItem> files;
+    std::vector<DesktopItem> downloads;
+    bool loadingDownloads{};
+    std::vector<WindowItem> windows;
+    std::vector<HWND> order,recent;
+    std::vector<int> dockApps;
+    int explorer{-1};
+    std::map<int,Zone> zones;
+    std::map<std::wstring,int> assigned;
+    int firstDock{};
+    Model();
+    void SetWindows(std::vector<WindowItem> next);
+    void PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked) const;
+    const WindowItem* FrontOn(HMONITOR screen) const;
+    bool OnScreen(const WindowItem& item,HMONITOR screen) const;
+    bool ApplicationsChanged(const std::vector<WindowItem>& next) const;
+    Layout Board() const;
+    // 切换前传入预计获得前台的窗口，只预测布局，不改变最近使用顺序。
+    Layout Rail(bool expanded,HMONITOR screen,int availableHeight,int offset=0,HWND foregroundOverride=nullptr) const;
+    Layout Dock(double magnify=0,double peak=-1);
+    Layout MenuBar() const;
+    Layout TrayPanel(int row=0) const;
+    int TrayWindow(int item) const;
+    HICON TrayIcon(int item) const;
+    Layout Control() const;
+    Layout Downloads(int center) const;
+
+    void Classify();
+    int AddZone(std::wstring name);
+    bool RemoveZone(int id);
+    bool Assign(const std::wstring& path, int target);
+    void Arrange();
+    Box ClampZone(Box rect) const;
+    Layout ZoneView(Zone& zone, Box rect) const;
+    std::vector<Layout> Zones();
+
+    bool Load(const std::wstring& path);
+    bool Save(const std::wstring& path) const;
+
+private:
+    HMONITOR primaryDock_{};
+    void UpdatePrimaryDock();
+    std::vector<int> Applications(HMONITOR screen,bool stableOrder) const;
+    std::wstring AppTip(int index) const;
+};
+
+} // namespace lume

@@ -1,0 +1,156 @@
+#include "App.h"
+#include <algorithm>
+#include <cstdlib>
+
+namespace lume {
+namespace {
+constexpr UINT filesReady=WM_APP+5;
+}
+void App::Press(Surface& s,POINT p) {
+    if (drag_.source) EndDrag(true);
+    int index=s.pointer.pressed=IndexAt(s,p);
+    if (s.view==View::Zone) {
+        model_.selectedFile.clear();
+        for (auto& [id,z]:zones_) InvalidateRect(z->hwnd,nullptr,FALSE);
+    }
+    if (index<0) return;
+    const auto& b=s.layout.buttons[index];
+    InvalidateRect(s.hwnd,nullptr,FALSE);
+    if (b.action!=Action::File && b.action!=Action::Move && b.action!=Action::Resize &&
+        !(b.action==Action::Switch && s.view==View::Rail)) return;
+    drag_.source=&s;
+    drag_.button=b;
+    GetCursorPos(&drag_.point);
+    drag_.initial=s.layout.bounds;
+    if (s.view==View::Zone) {
+        auto& z=model_.zones.at(s.layout.zone);
+        drag_.placement=z.placement;
+        if (z.folded) drag_.initial.h=z.placement.h?z.placement.h:146;
+    }
+    if (b.action==Action::File) {
+        drag_.path=model_.files[b.index].path;
+        model_.selectedFile=drag_.path;
+    }
+    SetCapture(s.hwnd);
+}
+
+void App::DragMotion(POINT p) {
+    const int dx=MulDiv(p.x-drag_.point.x,96,dpi_),dy=MulDiv(p.y-drag_.point.y,96,dpi_);
+    if (!drag_.moved && std::abs(dx)<5 && std::abs(dy)<5) return;
+    auto& s=*drag_.source;
+    const auto action=drag_.button.action;
+    if (!drag_.moved && (action==Action::File || action==Action::Switch)) {
+        // 跨窗口拖动需要前台线程拥有鼠标捕获。单击时不抢走应用焦点。
+        if (action==Action::Switch && !active_) {
+            SetForegroundWindow(s.hwnd);
+            if (drag_.source!=&s) return;
+            SetCapture(s.hwnd);
+        }
+        const int index=drag_.button.index;
+        HICON icon=action==Action::File?model_.files[index].icon.get():model_.windows[index].icon;
+        const int size=MulDiv(32,dpi_,96);
+        auto list=icon?ImageList_Create(size,size,ILC_COLOR32|ILC_MASK,1,0):nullptr;
+        if (list) {
+            if (ImageList_AddIcon(list,icon)>=0 && ImageList_BeginDrag(list,0,-10,-10)) {
+                if (ImageList_DragEnter(nullptr,p.x,p.y)) drag_.icon=list;
+                else ImageList_EndDrag();
+            }
+            if (!drag_.icon) ImageList_Destroy(list);
+        }
+    }
+    drag_.moved=true;
+    SetHot(s,-1);
+    if (drag_.icon) ImageList_DragMove(p.x,p.y);
+    if (action==Action::Switch) {
+        drag_.target=dx>=70?1:0;
+        SetCursor(LoadCursorW(nullptr,drag_.target?IDC_HAND:IDC_SIZEALL));
+    } else if (action==Action::File) {
+        int target=0;
+        HWND under=WindowFromPoint(p);
+        for (auto& [id,z]:zones_) {
+            if (z->hwnd==under && z.get()!=&s && IsWindowVisible(under)) target=id;
+            if (z->pointer.drop!=(target==id)) {
+                z->pointer.drop=target==id;
+                InvalidateRect(z->hwnd,nullptr,FALSE);
+            }
+        }
+        drag_.target=target;
+        SetCursor(LoadCursorW(nullptr,target?IDC_HAND:IDC_NO));
+    } else {
+        auto box=drag_.initial;
+        if (action==Action::Resize) {box.w+=dx;box.h+=dy;}
+        else {box.x+=dx;box.y+=dy;}
+        auto& z=model_.zones.at(s.layout.zone);
+        z.placement=model_.ClampZone(box);
+        if (action==Action::Move) {
+            RECT r=z.placement.pixels(dpi_);
+            SetWindowPos(s.hwnd,active_?HWND_TOPMOST:HWND_TOP,work_.left+r.left,work_.top+r.top,
+                         0,0,SWP_NOACTIVATE|SWP_NOSIZE);
+        } else Position(s,model_.ZoneView(z,z.placement));
+        SetCursor(LoadCursorW(nullptr,action==Action::Resize?IDC_SIZENWSE:IDC_SIZEALL));
+    }
+}
+
+void App::EndDrag(bool cancel) {
+    if (!drag_.source) return;
+    Drag drag=std::move(drag_);
+    drag_={};
+    if (drag.icon) {
+        ImageList_DragLeave(nullptr);
+        ImageList_EndDrag();
+        ImageList_Destroy(drag.icon);
+    }
+    auto& s=*drag.source;
+    s.pointer.pressed=-1;
+    if (GetCapture()==s.hwnd) ReleaseCapture();
+    for (auto& [id,z]:zones_) if (z->pointer.drop) {
+        z->pointer.drop=false;
+        InvalidateRect(z->hwnd,nullptr,FALSE);
+    }
+    InvalidateRect(s.hwnd,nullptr,FALSE);
+    const auto action=drag.button.action;
+    if (drag.moved && (action==Action::Move || action==Action::Resize)) {
+        if (cancel) {
+            model_.zones.at(s.layout.zone).placement=drag.placement;
+            RenderZones();
+        } else Changed();
+    } else if (!cancel && drag.moved && drag.target) {
+        if (action==Action::File && model_.Assign(drag.path,drag.target)) Changed();
+        if (action==Action::Switch) SwitchTo(s,drag.button.index,drag.button.box,true);
+    }
+    if (filesWaiting_ && !menuOpen_) {filesWaiting_=false;PostMessageW(board_.hwnd,filesReady,0,0);}
+    QueueRefresh();
+}
+
+void App::Release(Surface& s,POINT p) {
+    int i=IndexAt(s,p);
+    int pressed=s.pointer.pressed;
+    s.pointer.pressed=-1;
+    if (drag_.source==&s) {
+        // 快速甩动时最后一个移动消息可能被合并，以实际释放位置为准。
+        if (drag_.moved) {
+            POINT release{};
+            if (GetCursorPos(&release)) DragMotion(release);
+        }
+        const bool moved=drag_.moved;
+        // 补位过程中按钮可能滑过静止的指针。单击跟随按下时的应用，真实拖动仍按释放位置处理。
+        if (!moved && s.view==View::Rail && drag_.button.action==Action::Switch &&
+            pressed>=0 && pressed<static_cast<int>(s.layout.buttons.size()) &&
+            s.layout.buttons[pressed].index==drag_.button.index) {
+            POINT release=p;
+            const int tolerance=MulDiv(5,s.Scale(dpi_),96);
+            if (ClientToScreen(s.hwnd,&release) && std::abs(release.x-drag_.point.x)<tolerance &&
+                std::abs(release.y-drag_.point.y)<tolerance) i=pressed;
+        }
+        EndDrag();
+        if (moved) return;
+    }
+    InvalidateRect(s.hwnd,nullptr,FALSE);
+    if (s.view==View::Rail && s.layout.collapsed) {ToggleRail(s);return;}
+    if (i<0 || pressed!=i || i>=static_cast<int>(s.layout.buttons.size())) return;
+    auto button=s.layout.buttons[i];
+    if (button.action==Action::File) return; // 单击选中，双击打开。
+    if (button.action==Action::Move && s.layout.collapsed) button.action=Action::Fold;
+    Fire(s,button);
+}
+} // namespace lume

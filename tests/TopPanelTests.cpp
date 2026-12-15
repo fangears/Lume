@@ -1,0 +1,145 @@
+#include "src/TopPanels.h"
+#include <objidl.h>
+#include <gdiplus.h>
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <limits>
+#include <source_location>
+#include <stdexcept>
+
+namespace {
+using namespace lume;
+void verify(bool ok,std::source_location at=std::source_location::current()) {
+    if (!ok) throw std::runtime_error("顶部面板测试失败，第 "+std::to_string(at.line())+" 行");
+}
+const Button& button(const Layout& l,Action action) {
+    const auto it=std::ranges::find(l.buttons,action,&Button::action);
+    verify(it!=l.buttons.end());
+    return *it;
+}
+void validate(const Model& m,const Layout& l) {
+    verify(l.bounds.x>=0 && l.bounds.y>=0 && l.bounds.right()<=m.width && l.bounds.bottom()<=m.height);
+    for (const auto& b:l.buttons) {
+        const auto r=b.box;
+        verify(r.x>=0 && r.y>=0 && r.w>0 && r.h>0);
+        verify(r.right()<=l.bounds.w && r.bottom()<=l.bounds.h);
+        verify(l.Hit(r.x+r.w/2,r.y+r.h/2)==&b-l.buttons.data());
+        for (const auto& other:l.buttons) {
+            if (&b==&other) continue;
+            const auto o=other.box;
+            verify(r.right()<=o.x || o.right()<=r.x || r.bottom()<=o.y || o.bottom()<=r.y);
+        }
+    }
+}
+void month(Model& m,WORD y,WORD mon,int firstMonday) {
+    using namespace std::chrono;
+    m.calendarDate={y,mon,0,1};
+    const auto l=CalendarPanel(m);
+    validate(m,l);
+    verify(l.columns==7 && l.buttons.size()==46);
+    for (auto a:{Action::MonthBack,Action::MonthNext,Action::Close,Action::Today}) button(l,a);
+    const auto& first=button(l,Action::CalendarDay);
+    verify(first.index==firstMonday);
+    int n=0;
+    sys_days previous{};
+    for (const auto& b:l.buttons) {
+        if (b.action!=Action::CalendarDay) continue;
+        const auto d=year{b.index/10000}/(b.index/100%100)/(b.index%100);
+        verify(d.ok() && weekday{sys_days{d}}.iso_encoding()==static_cast<unsigned>(n%7+1));
+        if (n) verify(sys_days{d}-previous==days{1});
+        verify(b.box.x==first.box.x+n%7*first.box.w && b.box.y==first.box.y+n/7*first.box.h);
+        previous=sys_days{d};
+        ++n;
+    }
+    verify(n==42);
+}
+
+// 仅在内存位图上绘制。检查边缘是否有渐变首尾回绕造成的硬切线。
+void render(Model& m) {
+    ULONG_PTR token{};
+    Gdiplus::GdiplusStartupInput input;
+    verify(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok);
+    HDC dc=CreateCompatibleDC(nullptr);
+    BITMAPINFO format{};
+    m.calendarDate={2024,2,0,29};
+    const auto l=CalendarPanel(m);
+    const int size=l.bounds.w;
+    constexpr int inset=13;
+    const int width=2*size+inset;
+    format.bmiHeader={sizeof(BITMAPINFOHEADER),width,-(size+inset),1,32,BI_RGB};
+    void* bits{};
+    HBITMAP bitmap=CreateDIBSection(dc,&format,DIB_RGB_COLORS,&bits,nullptr,0);
+    verify(dc && bitmap && bits);
+    auto old=SelectObject(dc,bitmap);
+    bool smooth=true;
+    {
+        FontCache fonts;
+        PaintTopPanel(dc,96,View::Calendar,m,l,{},fonts);
+        SetViewportOrgEx(dc,size+inset,inset,nullptr);
+        PaintTopPanel(dc,96,View::Calendar,m,l,{},fonts);
+        GdiFlush();
+        const auto pixels=static_cast<const DWORD*>(bits);
+        for (int y:{8,size-9}) {
+            for (int x=31;x<size-30;++x) {
+                const int i=y*width+x;
+                if (pixels[i]!=pixels[i+inset*width+size+inset]) smooth=false;
+                for (int shift:{0,8,16}) {
+                    const int a=(pixels[i-1]>>shift)&255,b=(pixels[i]>>shift)&255;
+                    if (std::abs(a-b)>6 || b<12) smooth=false;
+                }
+            }
+        }
+    }
+    SelectObject(dc,old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    Gdiplus::GdiplusShutdown(token);
+    verify(smooth);
+}
+} // namespace
+
+void TestTopPanels() {
+    using namespace lume;
+    Model m;
+    const auto l=ControlPanel(m);
+    verify(l.buttons.size()==8);
+    for (auto a:{Action::Close,Action::Stage,Action::ZoneVisibility,Action::SystemBar,
+                 Action::Rail,Action::Desktop,Action::Overview,Action::Exit}) button(l,a);
+    verify(button(l,Action::Desktop).tip==L"显示桌面");
+    m.desktopAction=DesktopAction::Restore;
+    m.stageMode=true;
+    m.systemHidden=true;
+    m.showZones=false;
+    const auto changed=ControlPanel(m);
+    verify(button(changed,Action::Desktop).tip==L"还原窗口");
+    for (auto a:{Action::Stage,Action::ZoneVisibility,Action::SystemBar}) {
+        verify(button(l,a).tip!=button(changed,a).tip);
+        verify(button(l,a).box==button(changed,a).box);
+    }
+    m.stageDisplays={{nullptr,23,L"主屏"},{nullptr,26,L"屏幕 2"}};
+    const auto split=ControlPanel(m);
+    verify(split.buttons.size()==9 && button(split,Action::Stage).box.right()==button(split,Action::StageDisplays).box.x);
+    verify(button(split,Action::StageDisplays).box.right()==button(changed,Action::Stage).box.right());
+    month(m,2024,1,20240101); // 月初恰好是周一
+    month(m,2024,2,20240129);
+    month(m,2026,12,20261130);
+    month(m,2027,1,20261228);
+    month(m,2021,8,20210726); // 需要第六行
+    const auto leap=CalendarShift({2024,1,0,31},1);
+    verify(leap.wYear==2024 && leap.wMonth==2 && leap.wDay==29 && leap.wDayOfWeek==4);
+    verify(CalendarShift({1900,3,0,31},-1).wDay==28);
+    verify(CalendarShift({2000,3,0,31},-1).wDay==29);
+    const auto previous=CalendarShift({2024,1,0,1},-1);
+    verify(previous.wYear==2023 && previous.wMonth==12 && previous.wDay==1);
+    verify(CalendarShift({},0).wDay!=0);
+    verify(CalendarShift(leap,std::numeric_limits<int>::min()).wYear==1);
+    verify(CalendarShift(leap,std::numeric_limits<int>::max()).wYear==9999);
+    render(m);
+    for (int size:{256,317,352,400,1024}) {
+        m.width=size;
+        m.height=size-18;
+        validate(m,ControlPanel(m));
+        validate(m,CalendarPanel(m));
+    }
+}

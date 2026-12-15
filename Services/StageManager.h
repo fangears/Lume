@@ -1,0 +1,60 @@
+#pragma once
+
+#include "WindowService.h"
+
+namespace lume {
+
+bool SameApp(const WindowItem& a, const WindowItem& b);
+
+// 每个桌面单独保存本次收起的普通窗口。仅记录身份，绝不复制应用内容。
+enum class DesktopAction { Show, Restore, RestoreAll, Zones };
+class DesktopReveal {
+public:
+    DesktopAction Next(std::span<const WindowItem> current, const GUID& desktop, bool stage);
+    bool Run(DesktopAction action, std::span<const WindowItem> current, const GUID& desktop);
+    ~DesktopReveal();
+private:
+    struct Entry {
+        HWND handle{};
+        DWORD pid{}, thread{};
+        GUID desktop{};
+        ULONGLONG sent{};
+    };
+    std::vector<Entry> held_;
+};
+
+// 只在用户开启功能后运行。界面在焦点或组合变化时提供当前桌面的窗口快照。
+class StageManager {
+public:
+    // 区分空白桌面、提交请求和系统确认。只在请求尚未完成时短暂保存窗口身份。
+    struct DesktopResults {
+        unsigned empty{},skipped{},submitted{},confirmed{},superseded{},unconfirmed{};
+        bool Pending() const {return !waiting.empty();}
+        void Observe();
+    private:
+        struct Ticket { HWND hwnd; DWORD pid,thread; ULONGLONG sent; };
+        std::vector<Ticket> waiting;
+        friend class StageManager;
+    };
+    StageManager();
+    ~StageManager();
+    void SetEnabled(bool enabled);
+    bool Enabled() const;
+    using ReadFocus = HWND (WINAPI*)();
+    void Focus(const std::vector<WindowItem>& current, HWND target, const GUID& desktop,
+               ReadFocus foreground=GetForegroundWindow);
+    // 仅由已经确认的桌面空白点击触发。前台改变后立即停止，返回是否提交了收起请求。
+    bool ParkDesktop(std::span<const WindowItem> current, HMONITOR monitor, const GUID& desktop,
+                     HWND desktopWindow, ReadFocus foreground=GetForegroundWindow,DesktopResults* results=nullptr);
+    void Join(const WindowItem& lead, const WindowItem& other, const GUID& desktop);
+    void Separate(const WindowItem& item, const GUID& desktop);
+    bool Together(const WindowItem& a, const WindowItem& b, const GUID& desktop) const;
+    bool CancelPendingMinimize(const WindowItem& item,const GUID& desktop);
+    bool JustParked(const WindowItem& item, const GUID& desktop) const;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
+
+} // namespace lume

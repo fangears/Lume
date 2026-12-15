@@ -1,0 +1,141 @@
+#include "App.h"
+#include <algorithm>
+#include <cmath>
+#include <objbase.h>
+
+namespace lume {
+void App::RefreshGlass() {
+    if (glassWorker_.joinable()) {refreshGlass_=true; return;}
+    if (!palette_.transparent || closing_) return;
+    const bool withStage=model_.stageMode && animations_;
+    glassWorker_=std::thread([this,withStage] {
+        const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+        pendingStage_.clear();
+        try {pendingBands_=GlassSource::Load(withStage?&pendingStage_:nullptr);}
+        catch (...) {pendingBands_.clear();pendingStage_.clear();}
+        if (SUCCEEDED(hr)) CoUninitialize();
+        PostMessageW(board_.hwnd,WM_APP+14,0,0);
+    });
+}
+
+void App::PresentDock(Surface& s) {
+    const auto& area=work_;
+    const int dpi=s.Scale(dpi_);
+    const auto r=s.layout.bounds.pixels(dpi);
+    if (r.right<=r.left || r.bottom<=r.top) return;
+    const POINT position{r.left+area.left,r.top+area.top};
+    ++presents_;
+    const int edge=dockBounds_.bottom;
+    const int footer=std::clamp<int>(edge-area.top-r.bottom,0,MulDiv(6,dpi,96));
+    if (!s.glass.Present(s.hwnd,position,dpi,model_,s.layout,s.pointer,palette_,footer)) ++presentFailures_;
+}
+
+void App::PlaceDock(Surface& s,Layout layout,bool force) {
+    const auto& area=work_;
+    const int dpi=s.Scale(dpi_);
+    const auto* rail=RailFor(s.band.screen);
+    const bool railVisible=rail && rail->strip.open;
+    const bool visible=IsWindowVisible(s.hwnd);
+    s.motion.SetBase(layout,MulDiv(area.right-area.left,96,dpi));
+    const bool changed=layout!=s.layout;
+    if (changed) {
+        s.pointer.pressed=-1;
+        SetHot(s,-1);
+    }
+    if (!changed && !force && !dockDirty_ && visible && s.pointer.rail==railVisible) return;
+    s.pointer.rail=railVisible;
+    s.layout=std::move(layout);
+    PresentDock(s);
+    if (!visible || force) {
+        SetWindowPos(s.hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    }
+    if (changed && s.tracking) {
+        POINT p{};
+        if (GetCursorPos(&p) && ScreenToClient(s.hwnd,&p)) SetHot(s,IndexAt(s,p));
+    }
+}
+void App::HideDock(Surface& s) {
+    if (s.pointer.hot>=0) SetHot(s,-1);
+    s.motion.Clear();
+    s.tracking=false;
+    s.pointer={};
+    if (IsWindowVisible(s.hwnd)) ShowWindow(s.hwnd,SW_HIDE);
+}
+
+void App::AimDock(Surface& s,const POINT* client) {
+    const int dpi=s.Scale(dpi_);
+    const auto now=Clock::now();
+    if (client) {
+        POINT pos=*client;
+        if (!ClientToScreen(s.hwnd,&pos)) return;
+        const auto& area=work_;
+        s.motion.Aim(double(pos.x-area.left)*96./dpi,animations_,now);
+    } else s.motion.Leave(animations_,now);
+    if (!s.motion.Active()) return;
+    if (!animations_) {AdvanceDock(s,now);return;}
+    if (frameScreen_!=s.band.screen) {
+        frameScreen_=s.band.screen;
+        clock_.Refresh(frameScreen_);
+    }
+    clock_.Request();
+}
+
+void App::AdvanceDock(Surface& s,Clock::time_point now) {
+    if (!s.motion.Active() || !s.motion.Tick(s.layout,now)) return;
+    PresentDock(s);
+    if (s.tracking && s.pointer.pressed<0) {
+        POINT p{};
+        if (GetCursorPos(&p) && ScreenToClient(s.hwnd,&p)) SetHot(s,IndexAt(s,p));
+    }
+}
+
+// 面板只动画外层透明度和位置。文字与日期在静止位图上一次绘制。
+void App::AdvancePanel(Surface& panel,Clock::time_point now) {
+    auto& motion=panel.appear;
+    if (!motion.duration) return;
+    if (!panel.hwnd || !IsWindowVisible(panel.hwnd)) {motion.duration=0;return;}
+    const auto value=animations_?motion.Value(now):1.;
+    const auto pose=PanelPose::Sample(value,dpi_);
+    SetLayeredWindowAttributes(panel.hwnd,0,pose.alpha,LWA_ALPHA);
+    SetWindowPos(panel.hwnd,nullptr,panel.resting.x,panel.resting.y-pose.lift,0,0,
+                 SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE|SWP_NOACTIVATE);
+    if (!pose.lift && pose.alpha==PanelPose::finalAlpha) motion.duration=0;
+}
+
+bool App::Animating() const {
+    if (control_.appear.duration || calendar_.appear.duration) return true;
+    if (rail_.strip.transition.Active() || dock_.motion.Active() || rail_.strip.slide.duration || rail_.strip.Moving()) return true;
+    for (auto& [screen,s]:sideRails_) if (s->strip.transition.Active() || s->strip.slide.duration || s->strip.Moving()) return true;
+    return false;
+}
+void App::Frame() {
+    const auto now=Clock::now();
+    ++frameCount_;
+    AdvancePanel(control_,now);
+    AdvancePanel(calendar_,now);
+    bool reveal=false;
+    EachRail([&](Surface& s) {
+        auto& effect=s.strip.transition;
+        const bool active=effect.Active(),moving=s.strip.Moving();
+        if (active || moving) {
+            if (active) effect.Tick(now);
+            s.strip.Advance(s.hwnd,now);
+            if (active && !effect.Active() && &s==&rail_ && desktopFront_ && !zonesFront_ && !active_) reveal=true;
+            if (moving && !s.strip.Moving()) s.strip.Repaint(s.pointer,palette_);
+        }
+        if (!s.strip.slide.duration) return;
+        if (s.strip.slide.Progress(now)<1.) MoveRail(s,now);
+        else {
+            s.strip.slide.duration=0;
+            if (s.strip.open) MoveRail(s,now);
+            else RenderRail(s,true);
+        }
+    });
+    AdvanceDock(dock_,now);
+    if (reveal) Render(false);
+    if (Animating()) clock_.Request();
+    const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-now).count();
+    frameTimeMs_+=ms;
+    frameWorstMs_=std::max(frameWorstMs_,ms);
+}
+} // namespace lume

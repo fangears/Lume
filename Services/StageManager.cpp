@@ -1,0 +1,402 @@
+#include "StageManager.h"
+
+#include <shobjidl.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <string_view>
+
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "uuid.lib")
+#pragma comment(lib, "user32.lib")
+
+namespace lume {
+namespace {
+
+bool Matches(DWORD pid, const std::wstring& path, const WindowItem& item) {
+    if (!path.empty() && !item.exePath.empty())
+        return CompareStringOrdinal(path.c_str(), -1, item.exePath.c_str(), -1, TRUE) == CSTR_EQUAL;
+    return pid && pid == item.processId;
+}
+
+struct AppKey {
+    DWORD pid;
+    std::wstring path;
+    explicit AppKey(const WindowItem& item) : pid(item.processId), path(item.exePath) {}
+    bool Is(const WindowItem& item) const { return Matches(pid, path, item); }
+};
+
+struct Scope {
+    HMONITOR monitor{};
+    GUID desktop{};
+    bool operator==(const Scope&) const = default;
+};
+
+struct Group {
+    Scope scope;
+    std::vector<AppKey> members;
+    bool Contains(const WindowItem& item) const {
+        return std::ranges::any_of(members, [&](const auto& app) { return app.Is(item); });
+    }
+};
+
+struct Parked {
+    enum Phase { Minimizing, Minimized, Restoring };
+    DWORD pid, thread;
+    Scope scope;
+    ULONGLONG sent;
+    Phase phase{Minimizing};
+
+    // 还原与主程序的还原检查保留同样的时间，允许抵消忙碌窗口尚未执行的命令。
+    // 收起仍只在最初的 100 毫秒用于动画，确认最小化后不再重复提交。
+    bool Pending() const {
+        return phase != Minimized && GetTickCount64()-sent < (phase==Restoring ? 300u : 380u);
+    }
+
+    bool Released(bool iconic) {
+        if (phase == Restoring) return !iconic || !Pending();
+        if (iconic) phase = Minimized;
+        return !iconic && !Pending();
+    }
+};
+
+DWORD ThreadOf(HWND window, DWORD expectedPid) {
+    DWORD pid{};
+    const DWORD thread = GetWindowThreadProcessId(window, &pid);
+    return pid && pid == expectedPid && pid != GetCurrentProcessId() ? thread : 0;
+}
+
+bool Ordinary(HWND window) {
+    const auto style = GetWindowLongPtrW(window, GWL_STYLE);
+    const auto extra = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if (!(style & WS_MINIMIZEBOX) || (style & (WS_CHILD | WS_DISABLED)) ||
+        (extra & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_DLGMODALFRAME)) ||
+        GetWindow(window, GW_OWNER) || !IsWindowVisible(window) || IsHungAppWindow(window))
+        return false;
+    HWND popup = GetLastActivePopup(window);
+    if (popup && popup != window && IsWindowVisible(popup)) return false;
+    wchar_t name[128];
+    return GetClassNameW(window, name, static_cast<int>(std::size(name))) &&
+           std::wstring_view(name) != L"#32770";
+}
+
+} // namespace
+
+bool SameApp(const WindowItem& a, const WindowItem& b) {
+    if (!a.processId && !b.processId && a.handle && a.handle == b.handle) return true;
+    return Matches(a.processId, a.exePath, b);
+}
+
+namespace {
+bool OnSpace(IVirtualDesktopManager* manager, HWND window, const GUID& expected, bool active=true) {
+    GUID id{};
+    BOOL here{};
+    return manager && expected!=GUID{} && Ordinary(window) &&
+        SUCCEEDED(manager->GetWindowDesktopId(window,&id)) && id==expected &&
+        (!active || (SUCCEEDED(manager->IsWindowOnCurrentVirtualDesktop(window,&here)) && here));
+}
+} // namespace
+
+DesktopAction DesktopReveal::Next(std::span<const WindowItem> items, const GUID& desktop, bool stage) {
+    if (desktop==GUID{}) return DesktopAction::Zones;
+    std::erase_if(held_,[&](const Entry& e) {
+        return ThreadOf(e.handle,e.pid)!=e.thread ||
+            (e.desktop==desktop && GetTickCount64()-e.sent>250 &&
+             (!IsIconic(e.handle) || !IsWindowVisible(e.handle)));
+    });
+    if (std::ranges::any_of(held_,[&](const Entry& e){return e.desktop==desktop;}))
+        return DesktopAction::Restore;
+    if (items.empty()) return DesktopAction::Zones;
+    if (std::ranges::all_of(items,&WindowItem::isMinimized))
+        return stage?DesktopAction::Zones:DesktopAction::RestoreAll;
+    return DesktopAction::Show;
+}
+
+bool DesktopReveal::Run(DesktopAction action, std::span<const WindowItem> items, const GUID& desktop) {
+    if (action==DesktopAction::Zones || desktop==GUID{}) return false;
+    Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
+    if (FAILED(CoCreateInstance(CLSID_VirtualDesktopManager,nullptr,CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(manager.GetAddressOf())))) return false;
+    HWND foreground=GetForegroundWindow(),first{};
+    DWORD pid{};
+    GetWindowThreadProcessId(foreground,&pid);
+    const bool canFocus=pid==GetCurrentProcessId() ||
+        std::ranges::find(items,foreground,&WindowItem::handle)!=items.end();
+    if (action==DesktopAction::Restore) {
+        // 逆序归还，最后让原来的前台窗口获得焦点。忽略已被关闭、移动或重新打开的窗口。
+        for (auto it=held_.rbegin();it!=held_.rend();++it) {
+            if (it->desktop!=desktop || ThreadOf(it->handle,it->pid)!=it->thread ||
+                !OnSpace(manager.Get(),it->handle,desktop)) continue;
+            if ((IsIconic(it->handle) || GetTickCount64()-it->sent<=250) &&
+                 ShowWindowAsync(it->handle,SW_SHOWNOACTIVATE)) first=it->handle;
+        }
+        std::erase_if(held_,[&](const Entry& e){return e.desktop==desktop;});
+    } else if (action==DesktopAction::RestoreAll) {
+        // 仅在所有应用已经最小化且用户明确选择了“还原全部”时才走这里。
+        if (!std::ranges::all_of(items,&WindowItem::isMinimized)) return false;
+        for (auto it=items.rbegin();it!=items.rend();++it) {
+            if (ThreadOf(it->handle,it->processId) && IsIconic(it->handle) &&
+                OnSpace(manager.Get(),it->handle,desktop) && ShowWindowAsync(it->handle,SW_SHOWNOACTIVATE))
+                first=it->handle;
+        }
+    } else {
+        for (const auto& item:items) {
+            auto h=item.handle;
+            if (item.isMinimized || IsIconic(h)) continue;
+            auto thread=ThreadOf(h,item.processId);
+            if (thread && OnSpace(manager.Get(),h,desktop) && !IsIconic(h) &&
+                ShowWindowAsync(h,SW_SHOWMINNOACTIVE)) {
+                held_.push_back({h,item.processId,thread,desktop,GetTickCount64()});
+                first=h;
+            }
+        }
+        if (first && canFocus) SetForegroundWindow(GetShellWindow());
+        return first!=nullptr;
+    }
+    if (first && canFocus) SetForegroundWindow(first);
+    return first!=nullptr;
+}
+
+DesktopReveal::~DesktopReveal() {
+    if (held_.empty()) return;
+    Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
+    if (FAILED(CoCreateInstance(CLSID_VirtualDesktopManager,nullptr,CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(manager.GetAddressOf())))) return;
+    for (const auto& e:held_) {
+        if (ThreadOf(e.handle,e.pid)==e.thread && OnSpace(manager.Get(),e.handle,e.desktop,false) &&
+            (IsIconic(e.handle) || GetTickCount64()-e.sent<=250)) ShowWindowAsync(e.handle,SW_SHOWNOACTIVATE);
+    }
+}
+
+struct StageManager::State {
+    Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
+    std::vector<Group> groups;
+    std::unordered_map<HWND, Parked> parked;
+    HWND last{};
+    Scope scope{};
+
+    State() {
+        CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
+                         IID_PPV_ARGS(manager.GetAddressOf()));
+    }
+
+    auto Find(const WindowItem& item, const GUID& desktop) {
+        return std::ranges::find_if(groups, [&](const Group& group) {
+            return group.scope == Scope{item.monitor, desktop} && group.Contains(item);
+        });
+    }
+
+    // 固定在全部桌面上的窗口不属于某个独立桌面，不应被一个桌面的调度收起。
+    bool InScope(HWND window, const Scope& expected, bool requireCurrent=false) const {
+        GUID actual{};
+        BOOL here{};
+        return manager && expected.desktop != GUID{} &&
+               MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) == expected.monitor &&
+               SUCCEEDED(manager->GetWindowDesktopId(window, &actual)) && actual == expected.desktop &&
+               (!requireCurrent || (SUCCEEDED(manager->IsWindowOnCurrentVirtualDesktop(window,&here)) && here));
+    }
+
+    void Prune() {
+        std::erase_if(parked, [](auto& pair) {
+            auto& [window, record] = pair;
+            return ThreadOf(window, record.pid) != record.thread || !IsWindowVisible(window) ||
+                   record.Released(IsIconic(window) != FALSE);
+        });
+    }
+
+    bool Park(const WindowItem& item, const Scope& expected, HWND target,
+              ReadFocus foreground, bool desktopClick) {
+        const auto window=item.handle;
+        if (window==target || item.monitor!=expected.monitor) return false;
+        const auto thread=ThreadOf(window,item.processId);
+        if (!thread) return false;
+        const auto held=parked.find(window);
+        const bool ours=held!=parked.end() && held->second.scope==expected &&
+                        held->second.pid==item.processId && held->second.thread==thread;
+        // 还原组合后立刻点击桌面时，前一条还原命令可能还在队列里。
+        // 仅抵消自己的还原，已经收起或由用户最小化的窗口不再发消息。
+        const bool returning=ours && held->second.phase==Parked::Restoring && held->second.Pending();
+        if (ours && held->second.phase==Parked::Minimizing && held->second.Pending()) return false;
+        if (!returning && ((!desktopClick && item.isMinimized) || IsIconic(window))) return false;
+        if (!Ordinary(window) || !InScope(window,expected,desktopClick)) return false;
+        if (foreground()!=target || ThreadOf(window,item.processId)!=thread ||
+            (!returning && IsIconic(window))) return false;
+        if (!ShowWindowAsync(window,SW_SHOWMINNOACTIVE)) return false;
+        parked[window]={item.processId,thread,expected,GetTickCount64()};
+        return true;
+    }
+
+    bool CanRestore(HWND window, const Parked& record,bool current=false) const {
+        return ThreadOf(window, record.pid) == record.thread && Ordinary(window) &&
+               InScope(window, record.scope,current);
+    }
+
+    static bool Restore(HWND window, const Parked& record) {
+        // 连续启用和关闭时，按同一消息队列的顺序抵消尚未完成的收起。
+        // 确认收起后，用户自己展开过的窗口不再由本模块恢复。
+        return (IsIconic(window) || (record.Pending() && window != GetForegroundWindow())) &&
+               ShowWindowAsync(window, SW_SHOWNOACTIVATE);
+    }
+
+    ~State() {
+        for (const auto& [window, record] : parked) {
+            if (record.phase != Parked::Restoring && CanRestore(window, record)) Restore(window, record);
+        }
+    }
+};
+
+StageManager::StageManager() = default;
+StageManager::~StageManager() = default;
+
+void StageManager::SetEnabled(bool enabled) {
+    if (enabled == Enabled()) return;
+    if (enabled) state_ = std::make_unique<State>();
+    else state_.reset();
+}
+
+bool StageManager::Enabled() const { return state_ != nullptr; }
+
+bool StageManager::JustParked(const WindowItem& item,const GUID& desktop) const {
+    if (!state_) return false;
+    const auto it=state_->parked.find(item.handle);
+    return it!=state_->parked.end() && it->second.phase==Parked::Minimizing &&
+        it->second.pid==item.processId && it->second.scope==Scope{item.monitor,desktop} &&
+        GetTickCount64()-it->second.sent<100 && ThreadOf(item.handle,item.processId)==it->second.thread;
+}
+
+bool StageManager::CancelPendingMinimize(const WindowItem& item,const GUID& desktop) {
+    if (!state_ || !item.handle || desktop==GUID{} || !item.monitor) return false;
+    const auto it=state_->parked.find(item.handle);
+    if (it==state_->parked.end()) return false;
+    auto& record=it->second;
+    if (record.phase!=Parked::Minimizing || !record.Pending() || record.pid!=item.processId ||
+        record.scope!=Scope{item.monitor,desktop} || IsIconic(item.handle) ||
+        !state_->CanRestore(item.handle,record,true)) return false;
+    // 最小化已投递但对方的消息队列还未处理。按同一队列的顺序抵消，
+    // 不能晚些再夺回焦点，也不能碰用户手动最小化的其他窗口。
+    if (!ShowWindowAsync(item.handle,SW_SHOWNOACTIVATE)) return false;
+    record.phase=Parked::Restoring;
+    record.sent=GetTickCount64();
+    return true;
+}
+
+bool StageManager::Together(const WindowItem& a, const WindowItem& b, const GUID& desktop) const {
+    if (!a.monitor || a.monitor != b.monitor) return false;
+    if (SameApp(a, b)) return true;
+    if (!state_) return false;
+    const auto group = state_->Find(a, desktop);
+    return group != state_->groups.end() && group->Contains(b);
+}
+
+void StageManager::Join(const WindowItem& lead, const WindowItem& other, const GUID& desktop) {
+    if (!state_ || desktop == GUID{} || !lead.monitor || lead.monitor != other.monitor ||
+        (!lead.processId && lead.exePath.empty()) || (!other.processId && other.exePath.empty()) ||
+        Together(lead, other, desktop)) return;
+    auto& groups = state_->groups;
+    auto a = state_->Find(lead, desktop);
+    auto b = state_->Find(other, desktop);
+    if (a == groups.end() && b == groups.end())
+        groups.push_back({{lead.monitor, desktop}, {AppKey(lead), AppKey(other)}});
+    else if (a == groups.end()) b->members.emplace_back(lead);
+    else if (b == groups.end()) a->members.emplace_back(other);
+    else {
+        a->members.insert(a->members.end(), b->members.begin(), b->members.end());
+        groups.erase(b);
+    }
+    state_->last = nullptr;
+}
+
+void StageManager::Separate(const WindowItem& item, const GUID& desktop) {
+    if (!state_) return;
+    const auto group = state_->Find(item, desktop);
+    if (group == state_->groups.end()) return;
+    std::erase_if(group->members, [&](const auto& app) { return app.Is(item); });
+    if (group->members.size() < 2) state_->groups.erase(group);
+    state_->last = nullptr;
+}
+
+void StageManager::DesktopResults::Observe() {
+    if (waiting.empty()) return;
+    const auto now=GetTickCount64();
+    std::erase_if(waiting,[&](const Ticket& t){
+        if (ThreadOf(t.hwnd,t.pid)!=t.thread || !IsWindowVisible(t.hwnd)) ++superseded;
+        else if (IsIconic(t.hwnd)) ++confirmed;
+        else if (GetForegroundWindow()==t.hwnd) ++superseded;
+        else if (now-t.sent>=350) ++unconfirmed;
+        else return false;
+        return true;
+    });
+}
+
+bool StageManager::ParkDesktop(std::span<const WindowItem> current, HMONITOR monitor,
+                               const GUID& desktop, HWND desktopWindow, ReadFocus foreground,DesktopResults* results) {
+    if (!state_ || !monitor || desktop==GUID{} || !desktopWindow || !foreground) return false;
+    if (current.empty()) {
+        if (results) ++results->empty;
+        return false;
+    }
+    if (foreground()!=desktopWindow ||
+        std::ranges::find(current,desktopWindow,&WindowItem::handle)!=current.end()) return false;
+    auto& state=*state_;
+    const Scope scope{monitor,desktop};
+    state.Prune();
+    bool sent=false,visible=false;
+    for (const auto& item:current) {
+        if (item.monitor!=monitor) continue;
+        visible|=!item.isMinimized;
+        if (foreground()!=desktopWindow) break;
+        if (!state.Park(item,scope,desktopWindow,foreground,true)) continue;
+        sent=true;
+        if (results) {
+            const auto& p=state.parked.at(item.handle);
+            results->waiting.push_back({item.handle,p.pid,p.thread,p.sent});
+            ++results->submitted;
+        }
+    }
+    if (results && !sent) {
+        if (visible) ++results->skipped;
+        else ++results->empty;
+    }
+    // 用户点回原应用也算一次切换，需要同时还原同屏的组合窗口。
+    if (sent && state.scope==scope) state.last=nullptr;
+    return sent;
+}
+
+void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, const GUID& desktop,
+                         ReadFocus foreground) {
+    if (!state_ || !target || !foreground || foreground() != target || IsIconic(target)) return;
+    auto& state = *state_;
+    const auto lead = std::ranges::find(current, target, &WindowItem::handle);
+    if (lead == current.end() || !lead->monitor || !ThreadOf(target, lead->processId) ||
+        !Ordinary(target)) return;
+    const Scope scope{lead->monitor, desktop};
+    if (!state.InScope(target, scope, true)) return;
+    const bool switched=state.last!=target || state.scope!=scope;
+    state.last=target;
+    state.scope=scope;
+    state.Prune();
+
+    // 非前台的新窗口、标题更新和缩放通知不构成切换，不能因此收起用户的新窗口。
+    if (!switched) return;
+    for (const auto& item : current) {
+        if (item.monitor != scope.monitor) continue;
+        HWND window = item.handle;
+        if (foreground() != target) break;
+        if (Together(*lead, item, desktop)) {
+            const auto held = state.parked.find(window);
+            const bool ours = held != state.parked.end() && held->second.scope == scope &&
+                              held->second.pid==item.processId;
+            if (ours && held->second.phase != Parked::Restoring) {
+                if (window == target) {
+                    if (!CancelPendingMinimize(item,desktop)) state.parked.erase(held);
+                }
+                else if (state.CanRestore(window, held->second) && foreground() == target &&
+                         State::Restore(window, held->second))
+                    held->second = {item.processId, held->second.thread, scope, GetTickCount64(), Parked::Restoring};
+            }
+            continue;
+        }
+        state.Park(item,scope,target,foreground,false);
+    }
+}
+
+} // namespace lume

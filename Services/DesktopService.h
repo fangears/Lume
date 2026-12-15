@@ -1,0 +1,35 @@
+#pragma once
+
+#ifndef STRICT
+#define STRICT 1
+#endif
+#include <windows.h>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace lume {
+
+struct DesktopItem {
+    std::wstring path, name, category;
+    std::shared_ptr<HICON__> icon;
+};
+
+class DesktopService {
+public:
+    DesktopService();
+    explicit DesktopService(std::vector<std::wstring> roots);
+    ~DesktopService();
+
+    // 在已初始化单线程单元的后台线程上串行读取。图标可由界面保留。
+    std::vector<DesktopItem> Snapshot();
+    static std::vector<DesktopItem> RecentDownloads(std::wstring folder={});
+    // 目录变化时投递消息，调用方合并通知后再读取。传空窗口停止监听。
+    void Watch(HWND hwnd, UINT message);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace lume

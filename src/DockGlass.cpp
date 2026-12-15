@@ -1,0 +1,408 @@
+#include "DockGlass.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#if defined(_M_X64)
+#include <emmintrin.h>
+#endif
+
+namespace lume {
+namespace {
+constexpr Pixel lanes=0x00ff00ff;
+Pixel mix(Pixel a,Pixel b,unsigned fraction) {
+    const auto t=256u-fraction;
+    const auto rb=(((a&lanes)*t+(b&lanes)*fraction)>>8)&lanes;
+    const auto ag=(((a>>8)&lanes)*t+((b>>8)&lanes)*fraction)&0xff00ff00;
+    return rb|ag;
+}
+Pixel faded(Pixel color,unsigned weight) {
+    return (((color&lanes)*weight>>8)&lanes)|((((color>>8)&lanes)*weight)&0xff00ff00);
+}
+Pixel over(Pixel dest,Pixel source) {
+    const auto a=source>>24;
+    if (a==255) return source;
+    if (!a) return dest;
+    return source+faded(dest,256-a);
+}
+BYTE tone(double v) {return static_cast<BYTE>(std::clamp(v+.5,0.,255.));}
+Pixel rgb(double r,double g,double b) {return 0xff000000u|(Pixel(tone(r))<<16)|(Pixel(tone(g))<<8)|tone(b);}
+bool preference(const wchar_t* field) {
+    DWORD value=1,size=sizeof(value);
+    RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                 field,RRF_RT_REG_DWORD,nullptr,&value,&size);
+    return value!=0;
+}
+const GlassBand* find(const DockPalette& palette,POINT pt) {
+    for (const auto& b:palette.bands)
+        if (PtInRect(&b.monitor,pt) && b.step>0 && b.rows>0 && b.columns>0 &&
+            b.pixels.size()==size_t(b.rows)*b.columns) return &b;
+    return nullptr;
+}
+Pixel sample(const GlassBand* b,int x,int y) {
+    if (!b) return 0xff6685a0;
+    const int xx=std::clamp<int>((x-b->monitor.left)*256/b->step-128,0,(b->columns-1)*256);
+    const int yy=std::clamp<int>((y-b->monitor.bottom+b->rows*b->step)*256/b->step-128,0,(b->rows-1)*256);
+    const int i=xx>>8,j=yy>>8;
+    auto a=b->pixels.data()+j*b->columns;
+    auto d=a+(j+1<b->rows?b->columns:0);
+    const int k=std::min(b->columns-1,i+1);
+    return mix(mix(a[i],a[k],xx&255),mix(d[i],d[k],xx&255),yy&255);
+}
+Pixel tint(Pixel base,bool transparent,bool dark,double gleam,int noise) {
+    if (!transparent) return dark?0xff20242a:0xffe6ebf2;
+    double r=base>>16&255,g=base>>8&255,b=base&255;
+    double avg=(r+2*g+b)*.25;
+    // 略去灰雾，保留背景的饱和色。在极亮背景上收住白色，保留图标轮廓。
+    const double frost=(dark?.30:.34)+gleam;
+    const double contrast=(1.-frost)*1.19;
+    const double toneBase=avg*(1.-frost-contrast)+noise;
+    const auto color=rgb(r*contrast+toneBase+(dark?22:239)*frost,
+                         g*contrast+toneBase+(dark?28:245)*frost,
+                         b*contrast+toneBase+(dark?42:252)*frost);
+    return faded(color,231);
+}
+
+#if defined(_M_X64)
+// 横向两像素共用一组插值和透明度计算。只使用 64 位系统必备的指令集。
+inline __m128i unpack(const Pixel* p) {
+    return _mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p)),_mm_setzero_si128());
+}
+inline __m128i interpolate(__m128i a,__m128i b,__m128i weight) {
+    return _mm_srli_epi16(_mm_add_epi16(_mm_slli_epi16(a,8),_mm_mullo_epi16(_mm_sub_epi16(b,a),weight)),8);
+}
+inline void composePair(Pixel* out,__m128i pixels) {
+    auto a=_mm_shufflehi_epi16(_mm_shufflelo_epi16(pixels,255),255);
+    auto inverse=_mm_sub_epi16(_mm_set1_epi16(256),a);
+    auto result=_mm_add_epi16(pixels,_mm_srli_epi16(_mm_mullo_epi16(unpack(out),inverse),8));
+    _mm_storel_epi64(reinterpret_cast<__m128i*>(out),_mm_packus_epi16(result,result));
+}
+#endif
+
+struct BlurLine {
+    double lift{};
+    double shade{};
+};
+BlurLine finish(double y) {
+    return {.105*std::exp(-y*12.)+.052*std::exp((y-1.)*16.),
+            .038*std::sin(y*3.14159265)};
+}
+
+} // namespace
+
+bool DockPalette::ReadSettings() {
+    HIGHCONTRASTW hc{sizeof(hc)};
+    const bool highContrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
+    const bool allow=!highContrast && !GetSystemMetrics(SM_REMOTESESSION) && preference(L"EnableTransparency");
+    const bool useDark=highContrast?GetRValue(GetSysColor(COLOR_WINDOW))<128:!preference(L"AppsUseLightTheme");
+    if (allow==transparent && useDark==dark) return false;
+    transparent=allow;
+    dark=useDark;
+    ++revision;
+    if (!allow) bands.clear();
+    return true;
+}
+
+PixelSurface::~PixelSurface() { Reset(); }
+void PixelSurface::Reset() {
+    if (previous_) SelectObject(dc_,previous_);
+    if (bitmap_) DeleteObject(bitmap_);
+    if (dc_) DeleteDC(dc_);
+    dc_=nullptr; previous_=nullptr; bitmap_=nullptr; canvas_=nullptr;
+    stride_=capacity_=w_=h_=0;
+}
+size_t DockGlass::BufferBytes() const {
+    return (size_t(stride_)*capacity_+plate_.capacity())*sizeof(Pixel)+ (previousGlyphs_.capacity()+glyphs_.capacity())*sizeof(Glyph)
+            +weights_.capacity()*sizeof(unsigned);
+}
+
+bool PixelSurface::Buffer(int width,int height,int dpi,int extraWidth) {
+    if (width<=0 || height<=0 || width>32768 || height>4096) return false;
+    w_=width;
+    h_=height;
+    left_=0;
+    right_=w_;
+    if (bitmap_ && stride_>=w_ && capacity_>=h_) return true;
+    // 首帧预留一整个波峰的空间，在往返放大时不重建位图。
+    const int stride=std::max(stride_,(w_+MulDiv(extraWidth,dpi,96)+15)&~15);
+    const int capacity=std::max({capacity_,h_,MulDiv(112,dpi,96)});
+    if (!dc_) dc_=CreateCompatibleDC(nullptr);
+    if (!dc_) return false;
+    BITMAPINFO info{};
+    info.bmiHeader={sizeof(BITMAPINFOHEADER),stride,-capacity,1,32,BI_RGB};
+    void* pixels{};
+    auto bitmap=CreateDIBSection(dc_,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+    if (!bitmap) return false;
+    auto old=SelectObject(dc_,bitmap);
+    if (!old || old==HGDI_ERROR) {DeleteObject(bitmap);return false;}
+    if (!previous_) previous_=old;
+    if (bitmap_) DeleteObject(bitmap_);
+    bitmap_=bitmap;
+    canvas_=static_cast<Pixel*>(pixels);
+    stride_=stride;
+    capacity_=capacity;
+    weights_.resize(capacity_+16);
+    return true;
+}
+
+bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette) {
+    const int height=rect.bottom-rect.top,width=rect.right-rect.left;
+    if (generation_==palette.revision && scale_==dpi && rect.left==plateX_ && rect.top==plateY_ &&
+        width==plateW_ && height==plateH_) return false;
+    generation_=palette.revision;
+    scale_=dpi;
+    plateX_=rect.left;
+    plateY_=rect.top;
+    plateH_=height;
+    plateW_=width;
+    plate_.resize(size_t(width)*height);
+    const double s=dpi/96.;
+    const double radius=std::min(21.5*s,height*.365);
+    const auto* band=find(palette,{(rect.left+rect.right)/2,(rect.top+rect.bottom)/2});
+    unsigned long long luminance=0;
+    for (int y=0;y<height;++y) {
+        const double ratio=(y+.5)/height;
+        const auto light=finish(ratio);
+        const double dy=std::max(0.,radius-std::min(y+.5-s,height-2*s-y-.5));
+        const double vertical=1.-ratio*2.;
+        for (int x=0;x<width;++x) {
+            const double dx=std::max(0.,radius+2*s-std::min(x+.5,width-x-.5));
+            const double distance=std::sqrt(dx*dx+dy*dy)-radius;
+            const double inward=-distance/s;
+            const double rim=std::clamp(1.-std::abs(inward-.63)/1.16,0.,1.);
+            const double glow=std::clamp(1.-std::abs(inward-1.92)/1.53,0.,1.);
+            const auto cover=tone(255*(.50-distance));
+            const auto shade=tone((32.-vertical*19.)*std::clamp(1.+inward/2.45,0.,1.));
+            const auto shadow=Pixel(shade)<<24;
+            auto& pixel=plate_[y*width+x];
+            if (!cover) {pixel=shadow;continue;}
+            // 只有背景、缩放、位置或应用数量变化才重建底板。边缘轻微折射，颗粒固定在屏幕。
+            unsigned hash=unsigned(plateX_+x)*0x6c8e9cf5u+unsigned(plateY_+y)*0x9e3779b9u;
+            hash=(hash^(hash>>15))*0x85ebca6bu;
+            const int noise=int((hash>>29)&3)-int((hash>>25)&3);
+            const double bend=std::clamp(1.-inward/6.,0.,1.)*s*.52;
+            const int sx=plateX_+x+int(bend*dx*(x*2<width?1.:-1.)/s);
+            const int sy=plateY_+y+int(bend*dy*vertical/s);
+            auto c=tint(sample(band,sx,sy),palette.transparent,palette.dark,
+                        (palette.dark?-1.:1.)*(light.lift-light.shade),noise);
+            if (rim>0.) c=mix(c,0xffffffff,tone(rim*(122+vertical*58)));
+            if (glow>0.) c=mix(c,0xff1d2638,tone(glow*(21-vertical*12)));
+            pixel=cover==255?c:mix(shadow,c,cover);
+            if (y==height/2) luminance+=(c>>16&255)*3+(c>>8&255)*6+(c&255);
+        }
+    }
+    bright_=luminance>=static_cast<unsigned long long>(width)*1070;
+    return true;
+}
+void DockGlass::Frost(RECT plate) {
+    const int x0=std::max<int>(left_,plate.left),x1=std::min<int>(right_,plate.right);
+    if (x0>=x1) return;
+    for (int y=0;y<plateH_;++y) {
+        auto src=plate_.data()+y*plateW_+(x0-plate.left);
+        auto dest=canvas_+(plate.top+y)*stride_+x0;
+        std::memcpy(dest,src,size_t(x1-x0)*sizeof(Pixel));
+    }
+}
+
+void PixelSurface::Stamp(const DockTile& tile,Face face,bool pressed) {
+    if (face.side<=0) return;
+    if (pressed) {
+        const int press=face.side/24;
+        face.x+=press;
+        face.y+=3*press/2;
+        face.side-=press*2;
+    }
+    // 只对目标像素的范围取整。主体与阴影的采样位置保持连续，不在边距变化时跳级。
+    const double body=face.side/64.;
+    const double startX=face.x/64.-body*.125,startY=face.y/64.-body*.125;
+    const double span=body*1.25;
+    const int left=static_cast<int>(std::floor(startX)),top=static_cast<int>(std::floor(startY));
+    const int width=static_cast<int>(std::ceil(startX+span))-left;
+    const int height=static_cast<int>(std::ceil(startY+span))-top;
+    const int begin=std::max(0,left_-left),end=std::min(width,right_-left);
+    if (end<=begin) return;
+    const bool small=span*2<=tile.size;
+    const auto* src=small?tile.half.data():tile.full.data();
+    const int n=small?tile.size/2:tile.size;
+    if (weights_.size()<size_t(width)) weights_.resize(width);
+    const int step=static_cast<int>(std::lround(n*65536./span));
+    const int x0=static_cast<int>(std::lround((left+.5-startX)*step))-32768;
+    const int y0=static_cast<int>(std::lround((top+.5-startY)*step))-32768;
+    const int limit=(n-1)*256-1;
+    for (int x=begin;x<end;++x) weights_[x]=std::clamp((x0+step*x)>>8,0,limit);
+    for (int y=std::max(-top,0);y<std::min(height,h_-top);++y) {
+        const unsigned v=std::clamp((y0+step*y)>>8,0,limit);
+        auto a=src+(v>>8)*n;
+        auto b=a+n;
+        auto row=canvas_+(y+top)*stride_;
+        int x=begin;
+#if defined(_M_X64)
+        if (!pressed) {
+            const auto fy=_mm_set1_epi16(static_cast<short>(v&255));
+            for (;x+1<end;x+=2) {
+                const auto u=weights_[x],w=weights_[x+1];
+                const auto i=u>>8,j=w>>8;
+                const auto first=interpolate(unpack(a+i),unpack(b+i),fy);
+                const auto second=interpolate(unpack(a+j),unpack(b+j),fy);
+                const auto fx=_mm_set_epi64x((w&255)*0x1000100010001LL,(u&255)*0x1000100010001LL);
+                composePair(row+(left+x),interpolate(_mm_unpacklo_epi64(first,second),
+                                                  _mm_unpackhi_epi64(first,second),fx));
+            }
+        }
+#endif
+        for (;x<end;++x) {
+            auto u=weights_[x];
+            auto j=u>>8;
+            auto c=mix(mix(a[j],b[j],v&255),mix(a[j+1],b[j+1],v&255),u&255);
+            if (pressed) c=(c&0xff000000)|(faded(c,201)&0xffffff);
+            row[left+x]=over(row[left+x],c);
+        }
+    }
+}
+
+bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,PointerState state,DockPalette& palette,bool full,int footer) {
+    const auto rect=l.bounds.pixels(dpi);
+    full|=w_!=rect.right-rect.left || h_!=rect.bottom-rect.top+footer;
+    if (dpi<48 || !l.viewport.h || !Buffer(rect.right-rect.left,rect.bottom-rect.top+footer,dpi,80)) return false;
+    auto px=[&](Box b) {
+        b.x+=l.bounds.x;
+        b.y+=l.bounds.y;
+        auto r=b.pixels(dpi);
+        OffsetRect(&r,-rect.left,-rect.top);
+        return r;
+    };
+    const auto plate=px(l.viewport);
+    if (plate.top<0 || plate.left<0 || plate.right>w_ || plate.bottom>h_ ||
+        plate.right<=plate.left || plate.bottom<=plate.top) return false;
+    RECT absolute=plate;
+    OffsetRect(&absolute,origin.x,origin.y);
+    full|=Prepare(absolute,dpi,palette);
+    full|=previousGlyphs_.size()!=l.buttons.size();
+    // 上一帧和本帧变化区域的并集包括图标外的阴影、指示点及分隔线。
+    left_=full?0:w_;
+    right_=full?w_:0;
+    const int margin=MulDiv(15,dpi,96);
+    auto dirty=[&](const Glyph& g) {
+        left_=std::min(left_,std::max(0,g.hit.x-margin));
+        right_=std::max(right_,std::min(w_,g.hit.right()+margin));
+    };
+    if (glyphs_.capacity()<l.buttons.size()) glyphs_.reserve(l.buttons.size());
+    glyphs_.clear();
+    int previous=-1;
+    for (int i=0;i<static_cast<int>(l.buttons.size());++i) {
+        const auto& b=l.buttons[i];
+        const auto hit=px(b.box);
+        auto& g=glyphs_.emplace_back();
+        g.hit={hit.left,hit.top,hit.right-hit.left,hit.bottom-hit.top};
+        if (previous>=0 && hit.left-previous>=MulDiv(9,dpi,96)) g.divider=(hit.left+previous)/2;
+        previous=hit.right;
+        g.action=b.action;
+        g.down=i==state.pressed;
+        g.active=(b.action==Action::Board && m.overlay)||(b.action==Action::Rail && state.rail);
+        if (g.action==Action::Switch) {
+            if (b.index<0 || size_t(b.index)>=m.windows.size()) return false;
+            g.active=m.windows[b.index].isActive;
+            if (b.index==m.explorer) g.action=Action::Directory;
+            else g.image=m.windows[b.index].icon;
+        }
+        g.mark=b.action==Action::Switch || g.active;
+        auto glyph=b.icon;
+        if (glyph.w<=0) {
+            int size=i==state.hot?17:14;
+            glyph={b.box.x+(b.box.w-size)/2,b.box.y+(b.box.h-size)/2,size,size};
+        }
+        g.icon={MulDiv((glyph.x+l.bounds.x)*64+b.fine.x,dpi,96)-rect.left*64,
+                MulDiv((glyph.y+l.bounds.y)*64+b.fine.y,dpi,96)-rect.top*64,
+                MulDiv(glyph.w*64+b.fine.size,dpi,96)};
+        if (!full && previousGlyphs_[i]!=g) {dirty(g);dirty(previousGlyphs_[i]);}
+    }
+    previousGlyphs_.swap(glyphs_);
+    if (left_>=right_) return true;
+    for (int y=0;y<h_;++y) {
+        auto row=canvas_+y*stride_;
+        std::fill(row+left_,row+right_,0u);
+        // 延伸到屏幕最下沿。微小的垂直抖动不会触发收放，也不用精确瞄准最后一行。
+        if (y>=plate.bottom) {
+            const auto a=std::max<int>(left_,plate.left),b=std::min<int>(right_,plate.right);
+            if (a<b) std::fill(row+a,row+b,0x01000000u);
+        }
+    }
+    Frost(plate);
+    auto line=[&](int x) {
+        auto color=bright_?0xff151a27:0xffffffff;
+        const int d=std::max(1,MulDiv(1,dpi,96));
+        const int margin=std::max(3L,(plate.bottom-plate.top)/5);
+        for (int y=plate.top+margin;y<plate.bottom-margin;++y) {
+            auto row=canvas_+y*stride_;
+            for (int j=0;j<d && x+j>=left_ && x+j<right_;++j) row[x+j]=mix(row[x+j],color,71);
+            if (x+d>=left_ && x+d<right_) row[x+d]=mix(row[x+d],0xffffffff,38);
+        }
+    };
+    auto indicator=[&](int cx,bool active) {
+        const double radius=(active?2.30:2.02)*dpi/96.;
+        const int distance=static_cast<int>(std::ceil(radius+1));
+        const int cy=plate.bottom-MulDiv(l.viewport.h<60?5:6,dpi,96);
+        const auto ink=bright_?0xff17202a:0xfff9fcff;
+        for (int y=std::max(0,cy-distance);y<std::min(h_,cy+distance);++y)
+            for (int x=std::max(left_,cx-distance);x<std::min(right_,cx+distance);++x) {
+                const double a=x+.5-cx,b=y+.5-cy;
+                const auto alpha=tone((active?237:194)*std::clamp(radius+.5-std::sqrt(a*a+b*b),0.,1.));
+                auto& p=canvas_[y*stride_+x];
+                p=mix(p,ink,alpha);
+            }
+    };
+    // 先铺连续的透明命中区，再绘制图标，避免在间隙处反复触发鼠标离开。
+    int prev=-1,top=plate.top;
+    for (const auto& g:previousGlyphs_) {
+        const auto& hit=g.hit;
+        const int x0=std::max(left_,prev>=0?std::min(prev,hit.x):hit.x);
+        const int x1=std::min(right_,hit.right());
+        if (x1>x0) for (int y=std::max(0,hit.y);y<plate.top;++y) {
+            auto row=canvas_+y*stride_;
+            const int start=y<top?std::max(x0,hit.x):x0;
+            if (x1>start) std::fill(row+start,row+x1,0x01000000u);
+        }
+        prev=hit.right();
+        top=hit.y;
+    }
+    for (const auto& g:previousGlyphs_) {
+        if (g.divider>=0) line(g.divider);
+        const auto& icon=g.icon;
+        if (icon.x>=(right_+margin)*64 || icon.x+icon.side<=(left_-margin)*64) continue;
+        Stamp(palette.art.Get(g.action,g.image,dpi),icon,g.down);
+        if (g.mark) indicator((icon.x+icon.side/2+32)/64,g.active);
+    }
+    return true;
+}
+
+bool DockGlass::Present(HWND hwnd,POINT origin,int dpi,const Model& m,const Layout& l,PointerState pointer,DockPalette& palette,int footer) {
+    const bool full=!submitted_ || lastWindow_!=hwnd || lastAt_.x!=origin.x || lastAt_.y!=origin.y;
+    if (!Compose(origin,dpi,m,l,pointer,palette,full,footer)) {submitted_=false;return false;}
+    if (left_>=right_) return true;
+    lastAt_=origin;
+    lastWindow_=hwnd;
+    RECT clip{left_,0,right_,h_};
+    submitted_=Submit(hwnd,origin,left_==0 && right_==w_?nullptr:&clip);
+    return submitted_;
+}
+bool PixelSurface::Submit(HWND hwnd,POINT origin,const RECT* dirty) {
+    SIZE size{w_,h_};
+    POINT source{};
+    BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    if (dirty) {
+        UPDATELAYEREDWINDOWINFO info{sizeof(info),nullptr,&origin,&size,dc_,&source,0,&blend,ULW_ALPHA,dirty};
+        if (UpdateLayeredWindowIndirect(hwnd,&info)) return true;
+    }
+    return !!UpdateLayeredWindow(hwnd,nullptr,&origin,&size,dc_,&source,0,&blend,ULW_ALPHA);
+}
+bool DockGlass::DrawTo(HDC target,POINT origin,int dpi,const Model& m,const Layout& l,PointerState pointer,DockPalette& palette) {
+    const bool full=!submitted_ || lastWindow_ || lastAt_.x!=origin.x || lastAt_.y!=origin.y;
+    submitted_=Compose(origin,dpi,m,l,pointer,palette,full);
+    lastWindow_=nullptr;
+    lastAt_=origin;
+    return submitted_ && CopyTo(target,origin);
+}
+bool PixelSurface::CopyTo(HDC target,POINT origin) {
+    const BLENDFUNCTION blend{AC_SRC_OVER,0,255,AC_SRC_ALPHA};
+    return !!AlphaBlend(target,origin.x,origin.y,w_,h_,dc_,0,0,w_,h_,blend);
+}
+} // namespace lume

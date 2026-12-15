@@ -1,0 +1,36 @@
+#pragma code_page(65001)
+#include <windows.h>
+1 RT_MANIFEST "Lume.manifest"
+1 ICON "Lume.ico"
+1 VERSIONINFO
+FILEVERSION 0,5,0,0
+PRODUCTVERSION 0,5,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+ BLOCK "StringFileInfo"
+ BEGIN
+  BLOCK "040904b0"
+  BEGIN
+   VALUE "FileDescription", "Lume Desktop"
+   VALUE "FileVersion", "0.5.0"
+   VALUE "ProductName", "Lume"
+   VALUE "ProductVersion", "0.5.0"
+  END
+ END
+ BLOCK "VarFileInfo"
+ BEGIN
+  VALUE "Translation", 0x409, 1200
+ END
+END
+
+101 DIALOGEX 0, 0, 228, 78
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "新建分区"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+ LTEXT "分区名称", -1, 11, 9, 205, 11
+ EDITTEXT 102, 11, 23, 206, 17, ES_AUTOHSCROLL | WS_TABSTOP
+ DEFPUSHBUTTON "确定", IDOK, 111, 51, 50, 18
+ PUSHBUTTON "取消", IDCANCEL, 167, 51, 50, 18
+END

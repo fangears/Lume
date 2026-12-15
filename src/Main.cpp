@@ -1,0 +1,93 @@
+#include "App.h"
+#include <objidl.h>
+#include <gdiplus.h>
+#include <commctrl.h>
+#include <shellapi.h>
+#include <cwchar>
+#include <imm.h>
+#pragma comment(lib,"imm32.lib")
+
+int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
+    using namespace lume;
+    auto started = Clock::now();
+    const std::wstring_view option(args);
+    if (option.starts_with(L"--shell-guard=")) return ShellVisibility::Guard(option);
+    // 一次性找回指定进程唯一的离屏窗口，不改变焦点或启动第二个常驻实例。
+    constexpr std::wstring_view recover = L"--recover-pid=";
+    if (option.starts_with(recover)) {
+        const auto digits = option.substr(recover.size());
+        if (digits.empty() || digits.find_first_not_of(L"0123456789") != digits.npos) return 4;
+        const auto pid = std::wcstoull(digits.data(), nullptr, 10);
+        if (!pid || pid > MAXDWORD) return 4;
+        struct ComScope {
+            HRESULT result=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+            ~ComScope() {if (SUCCEEDED(result)) CoUninitialize();}
+        } comScope;
+        WindowService windows;
+        HWND target{};
+        for (const auto& item : windows.Snapshot()) {
+            if (item.processId != pid) continue;
+            if (target) return 5;
+            target = item.handle;
+        }
+        if (!target) return 5;
+        return windows.Recover(target) ? 0 : 6;
+    }
+    // 主屏为 1，后续屏幕采用当前枚举顺序。仅切换指定屏幕的台前调度。
+    const bool requestRail=option==L"--rail" || option.starts_with(L"--rail=");
+    constexpr std::wstring_view reservePrefix=L"--reserve=";
+    const bool requestSpace=option.starts_with(reservePrefix);
+    bool reserve=false;
+    unsigned display=0;
+    if (requestSpace) {
+        const auto spec=option.substr(reservePrefix.size());
+        const auto comma=spec.find(L',');
+        if (!comma || comma>3 || spec.substr(0,comma).find_first_not_of(L"0123456789")!=spec.npos) return 4;
+        const auto setting=spec.substr(comma+1);
+        if (setting!=L"on" && setting!=L"off") return 4;
+        reserve=setting==L"on";
+        display=wcstoul(spec.data(),nullptr,10);
+        if (!display) return 4;
+    }
+    if (option.starts_with(L"--rail=")) {
+        const auto digits=option.substr(7);
+        if (digits.empty() || digits.size()>3 || digits.find_first_not_of(L"0123456789")!=digits.npos) return 4;
+        display=wcstoul(digits.data(),nullptr,10);
+        if (!display) return 4;
+    }
+    HANDLE lock = CreateMutexW(nullptr,FALSE,L"Local\\Lume.Desktop.SingleInstance.1");
+    if (!lock) return 1;
+    if (GetLastError()==ERROR_ALREADY_EXISTS || requestSpace || option==L"--quit" || option==L"--status") {
+        HWND wnd = FindWindowW(mainClass,nullptr);
+        if (wnd && option!=L"--quiet") {
+            DWORD pid{};
+            GetWindowThreadProcessId(wnd,&pid);
+            if (option!=L"--status" && !requestSpace) AllowSetForegroundWindow(pid);
+            if (requestSpace) {
+                const bool sent=!!PostMessageW(wnd,setReserve,display,reserve);
+                CloseHandle(lock);
+                return sent?0:5;
+            }
+            PostMessageW(wnd,option==L"--quit" ? quit : requestRail ? openRail : option==L"--status"?diagnose:openBoard,display,0);
+        }
+        CloseHandle(lock);
+        return requestSpace?5:0;
+    }
+    // 常驻窗口只接收鼠标与快捷键。名称输入由按需启动的独立对话框线程处理。
+    ImmDisableIME(GetCurrentThreadId());
+    INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_WIN95_CLASSES|ICC_DATE_CLASSES};
+    InitCommonControlsEx(&controls);
+    const auto com = OleInitialize(nullptr);
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR token{};
+    if (Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return 2;
+    int code;
+    {
+        App app;
+        code = app.Run(option==L"--quiet",option==L"--profile",started);
+    }
+    Gdiplus::GdiplusShutdown(token);
+    if (SUCCEEDED(com)) OleUninitialize();
+    CloseHandle(lock);
+    return code;
+}

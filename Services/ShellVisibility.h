@@ -1,0 +1,51 @@
+#pragma once
+
+#include <windows.h>
+#include <string_view>
+#include <vector>
+
+namespace lume {
+
+// 所有调用均在主线程。只接管原本可见的外壳窗口，临时工作区变更在退出时交还。
+class ShellVisibility {
+public:
+    ShellVisibility() = default;
+    ~ShellVisibility();
+    ShellVisibility(const ShellVisibility&) = delete;
+    ShellVisibility& operator=(const ShellVisibility&) = delete;
+
+    bool Apply(bool hideTaskbar, bool hideIcons);
+    bool Refresh();
+    void Restore();
+    bool TaskbarHidden() const;
+    bool PeekPrimary(bool show);
+    bool Peeking() const {return peeking_;}
+    bool IconsHidden() const;
+    struct DisplayBand {
+        HMONITOR screen{};
+        RECT bounds{};
+        int dpi{};
+    };
+    void SyncWorkArea() const;
+    // 只有已被本实例和保护进程共同接管的任务栏才能保存临时左侧预留。
+    HWND Anchor(HMONITOR screen) const;
+    static bool Inset(HWND bar,HMONITOR screen,LONG pixels);
+
+    // 工作区重新协商时，外壳可能短暂显示任务栏。仅重新隐藏已接管的窗口。
+    bool RehideBar(HWND window) const;
+    bool Interested(HWND window) const;
+
+    // 仅在单实例检查前处理 --shell-guard= 参数，守护进程无界面、无轮询。
+    static int Guard(std::wstring_view args);
+
+private:
+    HWND taskbar_{}, icons_{};
+    std::vector<HWND> secondary_;
+    HANDLE guard_{}, stop_{};
+    bool hideTaskbar_{}, hideIcons_{}, peeking_{};
+
+    bool EnsureGuard();
+    void StopGuard();
+};
+
+} // namespace lume

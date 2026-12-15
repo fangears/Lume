@@ -1,0 +1,78 @@
+#pragma once
+#include "DockGlass.h"
+#include "Motion.h"
+
+namespace lume {
+
+// 每块屏幕都有独立的预览源、展开进度和滚动位置。
+// 系统负责合成应用客户区。透明的附属窗口只画边线、阴影和应用图标。
+class StageView final:private PixelSurface {
+public:
+    bool open{},pinned{true};
+    int offset{};
+    Motion slide;
+    Transition transition;
+    ~StageView();
+    void Clear();
+    void Sync(HWND hwnd,const Layout& layout,const Model& model,int dpi,PointerState pointer,DockPalette& palette,POINT destination={},bool animate=false);
+    void Repaint(PointerState pointer,DockPalette& palette);
+    void Place(HWND hwnd,POINT at,int skip);
+    void Tick(HWND host,Clock::time_point now);
+    void Advance(HWND host,Clock::time_point now);
+    // 预览与运动中的窗口共享同一份可见度，交接期间保持原来的布局和缩略图注册。
+    void Handoff(HWND outgoing={},BYTE departure=0,HWND incoming={},BYTE arrival=0);
+    void Handoff(const Transition::Blend&);
+    void AlignCards();
+    bool Moving() const {return flow_.duration!=0;}
+    int Hit(POINT client) const;
+    unsigned Count() const;
+    RECT Origin(HWND source) const;
+    RECT LaunchPoint(HWND source,RECT fallback) const {
+        if (visible_ && !collapsed_ && Visibility(source)>36) return Origin(source);
+        return fallback;
+    }
+    HWND Overlay() const { return overlay_; }
+    // 离屏示例与真实界面使用相同的合成和角标布局。
+    void DrawTo(HDC target,POINT at,const Layout& layout,const Model& model,int dpi,PointerState pointer,DockPalette& palette);
+    bool CopyOverlay(HDC target) {return canvas_ && CopyTo(target,position_);}
+    BYTE Visibility(HWND source) const {
+        for (const auto& card:cards_) if (card.source==source) return Opacity(card);
+        return 0;
+    }
+private:
+    struct Card {
+        HWND source{};
+        DWORD pid{};
+        HTHUMBNAIL thumb{};
+        RECT frame{},badge{};
+        HICON icon{};
+        bool explorer{},active{},wasIconic{};
+        int top{},bottom{},firstShift{},shift{};
+        int submittedAlpha{-1},submittedShift{};
+        double velocity{},initialVelocity{};
+        BYTE firstAlpha{255},alpha{255};
+    };
+    Transition::Blend transfer_;
+    BYTE Opacity(const Card& c) const {
+        return static_cast<BYTE>(((255-transfer_.Opacity(c.source))*c.alpha+127)/255);
+    }
+    Motion flow_;
+    std::vector<Pixel> rows_;
+    HWND overlay_{},host_{};
+    std::vector<Card> cards_;
+    int dpi_{96},skip_{-1},overlaySkip_{};
+    POINT position_{};
+    RECT placed_{};
+    bool visible_{},collapsed_{};
+    int lastHot_{-1},lastPress_{-1};
+    void Compose(PointerState pointer,DockPalette& palette,bool sample);
+    void Build(HWND host,const Layout& layout,const Model& m,int dpi,int newY=0,bool animate=false);
+    void Update(Card& card);
+    bool Mix(const Transition::Blend& next,bool& shape);
+    void MoveRows(HWND host,Clock::time_point now,bool changed,bool shape);
+    void Flush(bool shape);
+    void PaintRows();
+    void Mask(HWND host,int skip);
+};
+
+} // namespace lume

@@ -1,0 +1,236 @@
+#include "Model.h"
+#include <algorithm>
+#include <cstdio>
+#include <cwchar>
+#include <set>
+
+namespace lume {
+namespace {
+constexpr int header=50, row=82, foot=14, gap=14;
+int columns(int width) { return std::max(1,(width-20)/88); }
+
+int category(const DesktopItem& file) {
+    for (int id=1;id<firstCustom;++id)
+        if (categories[id]==file.category) return id;
+    return firstCustom-1;
+}
+
+bool validName(const std::wstring& text) {
+    return !text.empty() && text.size()<=36 && text.find_first_not_of(L" \t")!=text.npos &&
+        text.find_first_of(L"\r\n\t")==text.npos;
+}
+
+bool overlaps(Box a,Box b,int padding=0) {
+    return a.x<b.right()+padding && b.x<a.right()+padding &&
+        a.y<b.bottom()+padding && b.y<a.bottom()+padding;
+}
+} // namespace
+
+Model::Model() {
+    for (int id=1;id<firstCustom;++id)
+        zones.emplace(id,Zone{id,std::wstring(categories[id])});
+}
+
+bool Zone::Browse(int step) {
+    if (!folded || files.empty() || !step) return false;
+    const int count=static_cast<int>(files.size());
+    if (browse<0) browse=step>0?0:count-1;
+    else browse=((browse+step%count)%count+count)%count;
+    return true;
+}
+
+void Model::Classify() {
+    for (auto& [id,zone]:zones) {zone.files.clear();zone.browse=-1;}
+    for (int i=0;i<static_cast<int>(files.size());++i) {
+        const auto it=assigned.find(files[i].path);
+        int id=it!=assigned.end() && zones.contains(it->second)?it->second:category(files[i]);
+        zones.at(id).files.push_back(i);
+    }
+}
+
+int Model::AddZone(std::wstring name) {
+    if (!validName(name) || zones.size()>=64) return 0;
+    int id=firstCustom;
+    while (zones.contains(id)) ++id;
+    zones.emplace(id,Zone{id,std::move(name)});
+    return id;
+}
+bool Model::RemoveZone(int id) {
+    if (id<firstCustom || !zones.erase(id)) return false;
+    std::erase_if(assigned,[=](const auto& pair){return pair.second==id;});
+    Classify();
+    return true;
+}
+bool Model::Assign(const std::wstring& path,int target) {
+    auto it=std::find_if(files.begin(),files.end(),[&](const auto& f){return f.path==path;});
+    if (it==files.end() || (target && !zones.contains(target))) return false;
+    if (!target || category(*it)==target) assigned.erase(path);
+    else assigned.insert_or_assign(path,target);
+    if (target) zones.at(target).folded=false;
+    Classify();
+    return true;
+}
+void Model::Arrange() {
+    for (auto& [id,zone]:zones) zone.placement={};
+}
+
+Box Model::ClampZone(Box rect) const {
+    const int w=std::max(1,width-24);
+    const int h=std::max(1,height-80-(dockBottom>height?12:74));
+    rect.w=std::clamp(rect.w,std::min(w,224),w);
+    rect.h=std::clamp(rect.h,std::min(h,header+row+foot),h);
+    rect.x=std::clamp(rect.x,12,12+w-rect.w);
+    rect.y=std::clamp(rect.y,80,80+h-rect.h);
+    return rect;
+}
+
+Layout Model::ZoneView(Zone& zone,Box rect) const {
+    Layout out;
+    const int id=out.zone=zone.id;
+    out.bounds=rect;
+    out.count=static_cast<int>(zone.files.size());
+    out.collapsed=zone.folded;
+    if (out.collapsed) out.bounds.h=header;
+    const int w=rect.w,h=rect.h;
+    out.buttons.push_back({{w-42,8,34,34},Action::Fold,id,zone.folded?L"展开分区":L"折叠分区"});
+    out.buttons.push_back({{w-78,8,34,34},Action::Menu,id,L"分区操作"});
+    out.buttons.push_back({{0,0,w-78,header},Action::Move,id,
+        zone.folded?L"滚动浏览叠放，单击展开":L"拖动标题移动分区，双击折叠"});
+    if (zone.folded) return out;
+    out.buttons.push_back({{w-15,h-15,15,15},Action::Resize,id,L"拖动调整大小"});
+    out.viewport={10,header,w-20,h-header-foot};
+    const int cols=out.columns=columns(w);
+    const int cell=out.viewport.w/cols;
+    const int left=(w-cols*cell)/2;
+    const int rows=(out.count+cols-1)/cols;
+    if (zone.browse>=0 && zone.browse<out.count) {
+        zone.offset=(zone.browse/cols)*row;
+        zone.browse=-1;
+    }
+    out.maxOffset=std::max(0,rows*row-out.viewport.h);
+    out.offset=zone.offset=std::clamp(zone.offset,0,out.maxOffset);
+    const int first=(zone.offset/row)*cols;
+    const int end=std::min(out.count,((zone.offset+out.viewport.h+row-1)/row)*cols);
+    for (int n=first;n<end;++n) {
+        int i=zone.files[n];
+        Box b{left+n%cols*cell,header+(n/cols)*row-zone.offset,cell-1,row-1};
+        out.buttons.push_back({b,Action::File,i,files[i].name});
+    }
+    return out;
+}
+
+std::vector<Layout> Model::Zones() {
+    std::vector<Layout> result;
+    std::vector<Box> used;
+    std::vector<Zone*> automatic;
+    auto place=[&](Zone& zone, Box rect) {
+        result.push_back(ZoneView(zone,rect));
+        used.push_back(result.back().bounds);
+    };
+    for (auto& [id,zone]:zones) {
+        if (id<firstCustom && zone.files.empty() && !(files.empty() && id==1)) continue;
+        if (zone.placement.w) {
+            place(zone,ClampZone(zone.placement));
+            used.back().x=width-used.back().right();
+        }
+        else automatic.push_back(&zone);
+    }
+    const int left=width>840?30:12;
+    const int bottom=height-(dockBottom>height?16:76);
+    const int available=std::max(1,bottom-80);
+    const int maxWidth=width-left*2;
+    const int n=static_cast<int>(automatic.size());
+    const int lanes=std::max(1,std::min({n,(maxWidth+gap)/(224+gap),
+        (n+std::max(1,(available+gap)/(header+row+foot+gap))-1)/std::max(1,(available+gap)/(header+row+foot+gap))}));
+    const int w=std::min(472,(maxWidth+gap)/lanes-gap);
+    const int cols=columns(w);
+    int stride=0;
+    for (auto* zone:automatic) {
+        const int rows=std::clamp((static_cast<int>(zone->files.size())+cols-1)/cols,1,5);
+        const int pref=std::min(available,header+foot+rows*row);
+        std::set<int> xs{left},ys{80};
+        for (auto b:used) {
+            xs.insert(b.right()+gap);
+            ys.insert(b.bottom()+gap);
+        }
+        Box best{};
+        int bestScore=-1;
+        for (auto x:xs) for (auto y:ys) {
+            if (x+224>width-12 || y+(zone->folded?header:header+row+foot)>bottom) continue;
+            Box rect{x,y,std::min(w,width-x-12),std::min(pref,bottom-y)};
+            for (auto b:used) {
+                if (b.y>y && overlaps(rect,b,gap)) rect.h=std::min(rect.h,b.y-y-gap);
+            }
+            if (!zone->folded && rect.h<header+foot+row) continue;
+            if (zone->folded) rect.h=header;
+            if (std::any_of(used.begin(),used.end(),[&](Box b){return overlaps(rect,b,gap);})) continue;
+            const int score=(zone->folded?pref:rect.h)*rect.w;
+            if (score>bestScore) {best=rect; bestScore=score;}
+        }
+        if (bestScore<0) {
+            // 极窄屏或大量分区时错开标题，仍能拖出或从菜单定位。
+            best=ClampZone({left+stride,80+stride,w,std::min(pref,header+foot+row*2)});
+            stride+=36;
+        }
+        auto mirrored=best;
+        mirrored.x=width-best.right();
+        place(*zone,mirrored);
+        used.back()=best;
+    }
+    return result;
+}
+
+// 保存的是逻辑分区和主动分配过的路径。启动时不会修改桌面文件或系统桌面坐标。
+bool Model::Save(const std::wstring& path) const {
+    if (path.empty()) return false;
+    std::wstring temp=path+L".tmp";
+    FILE* f{};
+    if (_wfopen_s(&f,temp.c_str(),L"wt, ccs=UTF-8") || !f) return false;
+    fwprintf(f,L"Lume-2 %d %d %d\n",hideTaskbar,showZones,stageMode);
+    for (const auto display:useFullWidth) fwprintf(f,L"W\t%016llX\n",display);
+    for (const auto& [id,z]:zones) {
+        auto b=z.placement;
+        fwprintf(f,L"Z %d %d %d %d %d %d\t%ls\n",id,z.folded,b.x,b.y,b.w,b.h,z.title.c_str());
+    }
+    for (const auto& [key,id]:assigned) fwprintf(f,L"F %d\t%ls\n",id,key.c_str());
+    const bool ok=!ferror(f);
+    if (fclose(f) || !ok || !MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(temp.c_str());
+        return false;
+    }
+    return true;
+}
+bool Model::Load(const std::wstring& path) {
+    FILE* f{};
+    if (path.empty() || _wfopen_s(&f,path.c_str(),L"rt, ccs=UTF-8") || !f) return false;
+    wchar_t text[4096]{};
+    int hide{},show{},stage{};
+    if (!fgetws(text,4096,f) || swscanf_s(text,L"Lume-2 %d %d %d",&hide,&show,&stage)<2) {
+        fclose(f);
+        return false;
+    }
+    hideTaskbar=hide!=0;
+    showZones=show!=0;
+    stageMode=stage==1;
+    useFullWidth.clear();
+    while (fgetws(text,4096,f)) {
+        auto start=wcschr(text,L'\t');
+        if (!start) continue;
+        *start++=0;
+        start[wcscspn(start,L"\r\n")]=0;
+        int id{},folded{};
+        Box b;
+        if (!wcscmp(text,L"W") && wcslen(start)==16 && wcsspn(start,L"0123456789abcdefABCDEF")==16) {
+            const auto key=wcstoull(start,nullptr,16);
+            if (key && useFullWidth.size()<128) useFullWidth.insert(key);
+        } else if (swscanf_s(text,L"Z %d %d %d %d %d %d",&id,&folded,&b.x,&b.y,&b.w,&b.h)==6 &&
+            id>0 && id<=64 && validName(start)) {
+            zones[id]=Zone{id,start,b,folded!=0};
+        } else if (swscanf_s(text,L"F %d",&id)==1 && zones.contains(id) &&
+                   *start && assigned.size()<65536) assigned[start]=id;
+    }
+    fclose(f);
+    Classify();
+    return true;
+}
+} // namespace lume

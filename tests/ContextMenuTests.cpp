@@ -1,0 +1,181 @@
+#include "src/ContextMenu.h"
+#include <algorithm>
+#include <set>
+#include <stdexcept>
+#include <source_location>
+
+namespace {
+using namespace lume;
+using C=menu::Command;
+void expectMenu(bool yes,std::source_location line=std::source_location::current()) {
+    if (!yes) throw std::runtime_error("上下文菜单或顶栏测试失败，第 "+std::to_string(line.line())+" 行");
+}
+void valid(const std::vector<menu::Entry>& popup) {
+    std::set<std::pair<C,int>> seen;
+    bool gap=true;
+    for (auto& e:popup) {
+        if (e.command==C::Separator) {expectMenu(!gap);gap=true;continue;}
+        expectMenu(!e.label.empty() && seen.emplace(e.command,e.index).second);
+        if (!e.children.empty()) valid(e.children);
+        gap=false;
+    }
+    expectMenu(!gap || popup.empty());
+}
+}
+void TestContextMenus() {
+    Model model;
+    const auto primary=reinterpret_cast<HMONITOR>(UINT_PTR{1}),side=reinterpret_cast<HMONITOR>(UINT_PTR{2});
+    model.displays={primary,side};
+    auto mock=[&](UINT_PTR n,std::wstring name,HMONITOR monitor) {
+        return WindowItem{reinterpret_cast<HWND>(n),static_cast<DWORD>(n),L"文档",name,name,nullptr,false,false,monitor};
+    };
+    auto lead=mock(1,L"甲",primary);
+    lead.isActive=true;
+    model.SetWindows({lead,mock(2,L"甲",primary),mock(3,L"甲",side),mock(4,L"乙",primary)});
+    expectMenu(!model.ApplicationsChanged({mock(1,L"甲",side),mock(4,L"乙",primary)}));
+    expectMenu(!model.ApplicationsChanged({mock(4,L"乙",primary),mock(5,L"甲",side),lead}));
+    expectMenu(model.ApplicationsChanged({lead}));
+    expectMenu(model.ApplicationsChanged({lead,mock(4,L"乙",primary),mock(5,L"丙",primary)}));
+    model.files.push_back({L"资料",L"资料",L"文件夹",{}});
+    model.downloads=model.files;
+    model.Classify();
+    model.systemHidden=true;
+    for (int i=0;i<12;++i) {
+        TrayItem item;
+        item.icon=reinterpret_cast<HICON>(UINT_PTR{7});
+        item.tooltip=L"后台应用";
+        item.canInvoke=true;
+        item.id=i+1;
+        item.overflow=i==10;
+        if (i==10) item.canInvoke=false;
+        if (i==2) {item.canInvoke=false;item.exePath=L"甲";}
+        model.trayItems.push_back(std::move(item));
+    }
+    int previous=0;
+    for (int width=181;width<=2560;++width) {
+        model.width=width;
+        auto bar=model.MenuBar();
+        expectMenu(bar.buttons.front().action==Action::Windows && bar.buttons.front().index==0);
+        int edge=0,trays=0;
+        for (auto& b:bar.buttons) {
+            expectMenu(b.action==Action::TrayMore || b.action==Action::Control || b.action==Action::Clock ||
+                       b.action==Action::Tray || b.action==Action::Windows);
+            expectMenu(b.box.x>=edge && b.box.right()<=width);
+            edge=b.box.right();
+            if (b.action==Action::Tray) {
+                expectMenu(model.TrayIcon(b.index)!=nullptr);
+                ++trays;
+            }
+        }
+        const int capacity=(width-8-60-36-53)/24;
+        expectMenu(trays==(capacity>=12?12:capacity-1));
+        expectMenu(trays>=previous && bar.count==12 && bar.maxOffset==12-trays);
+        previous=trays;
+        expectMenu(std::ranges::count(bar.buttons,Action::TrayMore,&Button::action)==(capacity<12?1:0));
+        const auto panel=model.TrayPanel();
+        expectMenu(panel.count==bar.maxOffset && panel.bounds.right()<=width);
+        std::set<int> slots;
+        for (const auto& b:bar.buttons) if (b.action==Action::Tray) slots.insert(b.index);
+        for (const auto& b:panel.buttons) {
+            expectMenu(b.action==Action::Tray && slots.insert(b.index).second);
+            expectMenu(b.box.x>=0 && b.box.right()<=panel.bounds.w && b.box.bottom()<=panel.bounds.h);
+        }
+        expectMenu(slots.size()==12);
+    }
+    // 窄屏暂时折叠，恢复宽度后自动归位。图标缺失时不为首字图占位。
+    model.trayItems[1].icon=nullptr;
+    model.trayItems[2].icon=nullptr;
+    model.windows[0].icon=reinterpret_cast<HICON>(UINT_PTR{21});
+    expectMenu(!model.TrayIcon(1) && model.TrayIcon(2)==model.windows[0].icon);
+    model.windows[0].genericIcon=true;
+    expectMenu(!model.TrayIcon(2));
+    model.windows[0].genericIcon=false;
+    expectMenu(model.MenuBar().count==11 && !model.TrayIcon(-1));
+    model.trayItems[1].icon=model.trayItems[0].icon;
+    {
+        auto many=model;
+        many.trayItems.resize(112,model.trayItems.front());
+        many.width=3440;
+        expectMenu(std::ranges::count(many.MenuBar().buttons,Action::Tray,&Button::action)==112);
+        many.width=260;
+        many.height=144;
+        const auto first=many.TrayPanel(-10),last=many.TrayPanel(1000);
+        expectMenu(first.offset==0 && last.offset==first.maxOffset && last.offset>0);
+        expectMenu(first.buttons.size()==18 && last.buttons.back().index==10);
+        many.trayItems.clear();
+        expectMenu(many.MenuBar().buttons.size()==3);
+    }
+    expectMenu(model.TrayWindow(2)==0 && model.TrayWindow(-1)==-1 && model.TrayWindow(3)==-1);
+    auto check=[&](View view,Action action,int index,int zone,std::initializer_list<C> want) {
+        menu::Selection q{view,{{},action,index},zone};
+        auto rows=menu::Build(model,q);
+        valid(rows);
+        std::vector<C> actual;
+        for (const auto& e:rows) if (e.command!=C::Separator) actual.push_back(e.command);
+        expectMenu(std::ranges::equal(actual,want));
+    };
+    check(View::Dock,Action::Switch,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
+    check(View::Rail,Action::Switch,3,0,{C::Window,C::Minimize,C::Reveal});
+    check(View::MenuBar,Action::Windows,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
+    check(View::MenuBar,Action::Clock,0,0,{C::Clock,C::DateSettings});
+    check(View::Calendar,Action::CalendarDay,20261213,0,{C::Today,C::DateSettings});
+    check(View::MenuBar,Action::None,0,0,{});
+    check(View::MenuBar,Action::Tray,1,0,{});
+    check(View::MenuBar,Action::Tray,2,0,{});
+    check(View::MenuBar,Action::Tray,-1,0,{});
+    {
+        model.width=373;
+        const auto items=menu::Build(model,{View::MenuBar,{{},Action::TrayMore},0,false,false,false,false,true});
+        valid(items);
+        expectMenu(items.empty());
+        std::vector<int> extra;
+        for (const auto& e:model.TrayPanel().buttons) extra.push_back(e.index);
+        expectMenu(extra==std::vector<int>{8,9,11,10});
+        model.width=2560;
+    }
+    check(View::Control,Action::SystemBar,0,0,{C::RefreshTray,C::NativeTray,C::TaskbarSettings});
+    check(View::Rail,Action::None,0,0,{C::ToggleRail,C::ToggleStage});
+    model.stageDisplays={{primary,23,L"主屏"},{side,25,L"屏幕 2"}};
+    model.stageMode=true;
+    expectMenu(model.ToggleReserve(1));
+    const auto direct=menu::Build(model,{View::Control,{{},Action::StageDisplays}});
+    valid(direct);
+    expectMenu(direct.size()==4 && direct[0].command==C::ReserveMenu && !direct[0].enabled &&
+        direct[2].checked && !direct[3].checked && direct[3].index==1 && direct[3].command==C::ReserveScreen);
+    for (const auto source:{View::Control,View::Dock}) {
+        const auto action=source==View::Dock?Action::Rail:Action::Stage;
+        auto rows=menu::Build(model,{source,{{},action}});
+        valid(rows);
+        const auto& row=rows.back();
+        expectMenu(row.command==C::ReserveMenu && row.children.size()==2);
+        expectMenu(row.children[0].checked && !row.children[1].checked);
+        expectMenu(row.children[1].command==C::ReserveScreen && row.children[1].index==1);
+    }
+    menu::Selection local{View::Rail,{{},Action::Switch,3}};
+    local.screen=1;
+    auto options=menu::Build(model,local);
+    valid(options);
+    expectMenu(options.back().command==C::ReserveScreen && options.back().index==1 && !options.back().checked);
+    model.stageDisplays.clear();
+    check(View::Downloads,Action::RecentFile,0,0,{C::Open,C::Reveal});
+    check(View::Dock,Action::Downloads,0,0,{C::Recent,C::Downloads});
+    check(View::Dock,Action::Trash,0,0,{C::Trash});
+    check(View::Zone,Action::Move,0,1,{C::Fold,C::Rename});
+    check(View::Zone,Action::File,0,1,{C::Open,C::Reveal,C::ZoneTo,C::Automatic});
+    check(View::Board,Action::Menu,0,0,{C::Add,C::Locate,C::Arrange,C::FoldAll,C::UnfoldAll,C::Stacks,C::OpenDesktop});
+    menu::Selection rail{View::Rail,{{},Action::Switch,3}};
+    rail.canGroup=true;
+    for (auto grouped:{false,true}) {
+        rail.together=grouped;
+        auto rows=menu::Build(model,rail);
+        valid(rows);
+        expectMenu(std::ranges::count(rows,grouped?C::Separate:C::Group,&menu::Entry::command)==1);
+        expectMenu(std::ranges::count(rows,grouped?C::Group:C::Separate,&menu::Entry::command)==0);
+    }
+    model.overlay=true;
+    expectMenu(model.MenuBar().buttons.front().index==-1);
+    model.SetWindows({});
+    model.overlay=false;
+    expectMenu(model.MenuBar().buttons.front().index==-1);
+    check(View::MenuBar,Action::Windows,-1,0,{C::Control,C::Exit});
+}

@@ -1,0 +1,193 @@
+// 离屏绘制样例。仅显式指定 6 时使用系统托盘原图标，不截屏、不保存标题、不操作应用。
+#include "src/Paint.h"
+#include "src/TopPanels.h"
+#include "src/DockGlass.h"
+#include "src/StageView.h"
+#include "SampleScene.h"
+#include <objidl.h>
+#include <gdiplus.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <algorithm>
+#include <memory>
+#include <filesystem>
+#include <cstdio>
+using namespace lume;
+namespace {
+using Icon=std::shared_ptr<HICON__>;
+Icon stock(SHSTOCKICONID type) {
+    SHSTOCKICONINFO info{sizeof(info)};
+    SHGetStockIconInfo(type,SHGSI_ICON|SHGSI_LARGEICON,&info);
+    return Icon(info.hIcon,DestroyIcon);
+}
+Icon local(const wchar_t* path) {
+    HICON image{};
+    if (PrivateExtractIconsW(path,0,64,64,&image,nullptr,1,0)==1 && image)
+        return Icon(image,DestroyIcon);
+    return stock(SIID_APPLICATION);
+}
+std::vector<TrayItem> currentIcons() {
+    std::vector<TrayItem> items;
+    auto target=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,nullptr,nullptr);
+    if (!target) return {};
+    TrayService tray;
+    constexpr UINT done=WM_APP+91;
+    if (tray.Start(target,done)) {
+        const auto end=GetTickCount64()+3000;
+        MSG msg{};
+        while (GetTickCount64()<end) {
+            if (PeekMessageW(&msg,target,done,done,PM_REMOVE)) {
+                items=tray.Snapshot();
+                break;
+            }
+            MsgWaitForMultipleObjectsEx(0,nullptr,80,QS_POSTMESSAGE,0);
+        }
+        tray.Stop();
+    }
+    DestroyWindow(target);
+    return items;
+}
+int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
+    const bool control=panel==1;
+    Model m;
+    m.width=narrow?900:1440;
+    m.height=narrow?624:804;
+    m.dockBottom=m.height+68;
+    m.desktopName=L"桌面 1 / 2";
+    m.desktopReady=m.shortcut=m.systemHidden=true;
+    m.overlay=panel==0;
+    auto logo=local(L"src\\Lume.ico");
+    auto folder=stock(SIID_FOLDER);
+    auto note=stock(SIID_DOCASSOC);
+    auto photos=stock(SIID_IMAGEFILES);
+    auto player=stock(SIID_MEDIACDAUDIO);
+    Icon chart(sample::AppIcon(0),DestroyIcon),notes(sample::AppIcon(1),DestroyIcon),picture(sample::AppIcon(2),DestroyIcon);
+    auto add=[&](std::wstring name,int type,Icon icon) {
+        m.files.push_back({name,name,std::wstring(categories[type]),icon});
+    };
+    for (auto s:{L"项目资料",L"设计稿",L"活动照片",L"旅行计划",L"归档",L"图片整理",L"会议记录"})
+        add(s,1,folder);
+    for (auto s:{L"设计说明.md",L"待办事项.txt",L"周报.docx",L"参考清单.csv"})
+        add(s,3,note);
+    for (auto s:{L"海边.jpg",L"雪山.jpg",L"湖畔.jpg"}) add(s,4,photos);
+    m.zones.at(4).folded=true;
+    m.Classify();
+    if (panel && !narrow) {
+        m.zones.at(1).placement={350,80,472,228};
+        m.zones.at(3).placement={350,322,472,146};
+        m.zones.at(4).placement={350,482,472,146};
+    }
+    if (control) m.zones.at(4).Browse(-1);
+    auto main=reinterpret_cast<HMONITOR>(UINT_PTR{1});
+    auto side=reinterpret_cast<HMONITOR>(UINT_PTR{2});
+    m.displays={main,side};
+    std::vector<WindowItem> apps;
+    auto app=[&](const wchar_t* name,Icon icon,HMONITOR screen) {
+        auto n=apps.size()+1;
+        apps.push_back({reinterpret_cast<HWND>(n),static_cast<DWORD>(n),name,name,name,icon.get(),false,false,screen});
+    };
+    app(L"概览",chart,main);
+    app(L"备忘录",notes,main);
+    app(L"照片",picture,main);
+    app(L"音乐",player,side);
+    if (panel==4 || panel==1 || panel==5) {
+        apps[0].isActive=true;
+        // 示例项目使用自己的绘制资源，实际程序只展示系统报告的后台应用。
+        for (auto& icon:{chart,notes,picture}) {
+            TrayItem item{};
+            item.icon=icon.get();
+            item.canInvoke=true;
+            m.trayItems.push_back(std::move(item));
+        }
+    }
+    m.SetWindows(std::move(apps));
+    m.stageMode=true;
+    m.stageDisplays={{nullptr,1,L"主屏"},{nullptr,2,L"屏幕 2"}};
+    if (panel==6) {
+        m.trayItems=currentIcons();
+        if (m.trayItems.empty()) return 77;
+        m.width=narrow?283:621;
+    }
+    int w=MulDiv(m.width,dpi,96),h=MulDiv(panel==6?28:m.height+96,dpi,96);
+    BITMAPINFO info{};
+    info.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
+    void* bits{};
+    HDC dc=CreateCompatibleDC(nullptr);
+    HBITMAP image=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&bits,nullptr,0);
+    if (!dc || !image || !bits) return 1;
+    auto old=SelectObject(dc,image);
+    FontCache fonts;
+    sample::Background(dc,w,h);
+    GdiFlush();
+    DockGlass glass;
+    StageView stage;
+    DockPalette palette;
+    const int step=MulDiv(7,dpi,96),rows=panel==6?0:32,columns=(w+step-1)/step;
+    std::vector<Pixel> colors;
+    for (int y=0;y<rows;++y) for(int x=0;x<columns;++x) {
+        const int cy=h-step*rows+step*y+step/2,cx=std::min(w-1,step*x+step/2);
+        colors.push_back(static_cast<const Pixel*>(bits)[cy*w+cx]|0xff000000);
+    }
+    if (rows) palette.bands.push_back(GlassSource::Blur({0,0,w,h},step,rows,columns,std::move(colors)));
+    auto draw=[&](View view,Layout layout,int hot=-1) {
+        auto r=layout.bounds.pixels(dpi);
+        if (view==View::Dock) {
+            glass.DrawTo(dc,{r.left,r.top+MulDiv(28,dpi,96)},dpi,m,layout,{hot,-1,false,true},palette);
+            return;
+        }
+        if (view==View::Rail) {
+            POINT at{r.left,r.top+MulDiv(28,dpi,96)};
+            for (auto& b:layout.buttons) {
+                auto preview=PreviewArea(b.box).pixels(dpi);
+                OffsetRect(&preview,at.x,at.y);
+                sample::Miniature(dc,preview,b.index);
+            }
+            stage.DrawTo(dc,at,layout,m,dpi,{hot},palette);
+            return;
+        }
+        int state=SaveDC(dc);
+        SetViewportOrgEx(dc,r.left,r.top+MulDiv(28,dpi,96),nullptr);
+        IntersectClipRect(dc,0,0,r.right-r.left,r.bottom-r.top);
+        PaintContent(dc,dpi,view,m,layout,{hot},logo.get(),fonts);
+        RestoreDC(dc,state);
+    };
+    draw(View::MenuBar,m.MenuBar());
+    if (!panel) draw(View::Board,m.Board());
+    if (panel!=6) {
+        for (auto& zone:m.Zones()) draw(View::Zone,zone);
+        draw(View::Rail,m.Rail(true,main,m.height));
+    }
+    const int target=panel==2?static_cast<int>(m.dockApps.size())+4:3;
+    const bool hover=!panel || panel==2;
+    if (panel!=6) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
+    if (control) draw(View::Control,m.Control());
+    if (panel==4) draw(View::Calendar,CalendarPanel(m));
+    if (panel==2) {
+        m.downloads.assign(m.files.end()-5,m.files.end());
+        draw(View::Downloads,m.Downloads(m.width/2+215));
+    }
+    GdiFlush();
+    int result=0;
+    {
+        Gdiplus::Bitmap bitmap(w,h,w*4,PixelFormat32bppRGB,static_cast<BYTE*>(bits));
+        constexpr CLSID png{0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
+        if (bitmap.Save(output.c_str(),&png)!=Gdiplus::Ok) result=2;
+    }
+    SelectObject(dc,old);
+    DeleteObject(image);
+    DeleteDC(dc);
+    return result;
+}
+} // namespace
+int wmain(int argc,wchar_t** argv) {
+    if (argc<2 || argc>5 || std::filesystem::exists(argv[1])) return 3;
+    CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR token{};
+    if (Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return 4;
+    int dpi=argc>=3?std::clamp(_wtoi(argv[2]),96,240):96;
+    auto code=render(dpi,argc>=4 && _wtoi(argv[3]),argc>=5?_wtoi(argv[4]):0,argv[1]);
+    Gdiplus::GdiplusShutdown(token);
+    CoUninitialize();
+    return code;
+}

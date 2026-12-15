@@ -1,0 +1,225 @@
+#pragma once
+#include "Paint.h"
+#include "Motion.h"
+#include "DockMotion.h"
+#include "DockGlass.h"
+#include "FrameClock.h"
+#include "StageView.h"
+#include "Services/StageManager.h"
+#include "Services/ShellVisibility.h"
+#include "Services/BarSpace.h"
+#include <thread>
+#include <atomic>
+#include <commctrl.h>
+
+namespace lume {
+inline constexpr wchar_t mainClass[]=L"Lume.Desktop.Board.1";
+inline constexpr UINT openBoard=WM_APP+1,quit=WM_APP+2,openRail=WM_APP+3,diagnose=WM_APP+10,trayChanged=WM_APP+15;
+inline constexpr UINT setReserve=WM_APP+17;
+
+class App;
+struct Surface {
+    App* app{};
+    View view{};
+    HWND hwnd{};
+    Layout layout;
+    DockMotion motion;
+    DockGlass glass;
+    StageView strip;
+    Motion appear;
+    POINT resting{};
+    PointerState pointer;
+    bool tracking{},neighborLeft{};
+    int wheel{};
+    ShellVisibility::DisplayBand band{};
+    int Scale(int primary) const { return band.dpi?band.dpi:primary; }
+    explicit Surface(App* owner,View type):app(owner),view(type) {}
+};
+
+class App {
+#ifdef LUME_PANEL_TEST
+    friend struct PanelTest;
+#endif
+public:
+    int Run(bool quiet,bool profile,Clock::time_point started);
+    ~App();
+
+private:
+    enum TimerId: UINT_PTR {
+        WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
+        GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
+        TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled
+    };
+    HINSTANCE instance_{GetModuleHandleW(nullptr)};
+    HICON logo_{};
+    Surface board_{this,View::Board},dock_{this,View::Dock},rail_{this,View::Rail},bar_{this,View::MenuBar};
+    Surface control_{this,View::Control},calendar_{this,View::Calendar},downloads_{this,View::Downloads};
+    Surface trayPanel_{this,View::TrayPanel};
+    std::map<int,std::unique_ptr<Surface>> zones_;
+    std::map<HMONITOR,std::unique_ptr<Surface>> sideRails_;
+    HMONITOR fullScreenMonitor_{};
+    bool fullScreenFitted_{};
+    struct DesktopTap {
+        HWND shell{};
+        HMONITOR screen{};
+        DWORD time{};
+        static bool Recent(DWORD now,DWORD eventTime,SHORT primary,bool other,
+                           bool inputKnown,DWORD lastInput);
+        HMONITOR Match(HWND foreground,DWORD now) const {
+            return shell && foreground==shell && now-time<=250?screen:nullptr;
+        }
+    } desktopTap_;
+    unsigned desktopTaps_{},desktopParks_{};
+    StageManager::DesktopResults parkResults_;
+    HWND tip_{};
+    std::wstring tipText_,settings_;
+    UINT taskbarCreated_{};
+    std::vector<HWINEVENTHOOK> hooks_;
+    HWINEVENTHOOK resizeHook_{};
+    DWORD foregroundThread_{};
+    HWND restoring_{};
+    DWORD restorePid_{};
+    Model model_;
+    DesktopService desktop_;
+    WindowService windows_;
+    StageManager stage_;
+    DesktopReveal reveal_;
+    VirtualDesktopInfo space_;
+    ShellVisibility shell_;
+    TrayService trayService_;
+    bool trayPending_{};
+    ULONGLONG trayRead_{};
+    unsigned trayReloads_{};
+    std::uint64_t lastTrayId_{},rightTrayId_{};
+    bool trayDouble_{};
+    unsigned trayClicks_{},trayDoubles_{},trayContexts_{},trayMisses_{};
+    BarSpace bars_;
+    StageSpace stageSpace_;
+    FontCache fonts_;
+    DockPalette palette_;
+    std::thread glassWorker_;
+    std::vector<GlassBand> pendingBands_,pendingStage_,stageBackgrounds_;
+    bool refreshGlass_{},dockDirty_{true};
+    std::thread worker_;
+    std::vector<DesktopItem> pendingFiles_;
+    std::vector<DesktopItem> pendingDownloads_;
+    std::thread downloadWorker_;
+    int stackCenter_{};
+    int dpi_{96};
+    RECT work_{},menuBounds_{},dockBounds_{};
+    bool active_{},desktopFront_{},zonesFront_{},fullScreen_{},menuOpen_{},reserved_{},dirty_{};
+    bool scanAgain_{},inLayout_{},closing_{},switchingSpace_{};
+    bool previewsDirty_{};
+    bool refreshQueued_{},railKey_{},profile_{},animations_{true},filesWaiting_{};
+    Clock::time_point started_;
+    double firstPaint_{},initMs_{},shellMs_{},renderMs_{},readyMs_{};
+    unsigned events_{},snapshots_{},paints_{},renders_{},areas_{},scans_{},spaceReads_{},barSignals_{};
+    unsigned names_{},shows_{},moves_{},focuses_{},cloaks_{};
+    double hideMs_{},reservedMs_{};
+    struct NameInput {
+        std::wstring text;
+        std::atomic<HWND> dialog{};
+        std::atomic<bool> canceled{};
+        std::thread worker;
+        int id{};
+    } input_;
+    FrameClock clock_;
+    HWND framedWindow_{};
+    DWORD framedPid_{};
+    RECT lastFrame_{};
+    HMONITOR frameScreen_{};
+    int presents_{},presentFailures_{},pairs_{};
+    double frameTimeMs_{},frameWorstMs_{};
+    int slides_{},switches_{},backed_{},frameCount_{},redirected_{};
+    struct Drag {
+        Surface* source{};
+        Button button;
+        Box initial,placement;
+        POINT point{};
+        bool moved{};
+        int target{};
+        std::wstring path;
+        HIMAGELIST icon{};
+    } drag_;
+
+    static LRESULT CALLBACK Procedure(HWND,UINT,WPARAM,LPARAM);
+    static void CALLBACK OnEvent(HWINEVENTHOOK,DWORD,HWND,LONG,LONG,DWORD,DWORD);
+    LRESULT Dispatch(Surface&,UINT,WPARAM,LPARAM);
+    bool Create(Surface&,LPCWSTR,LPCWSTR);
+    void AddTrayIcon();
+    void UpdateTray();
+    void ScheduleTray();
+    void UseTray(int index,TrayGesture gesture=TrayGesture::Click);
+    void TrayPanel(bool show,int offset=0);
+    void ShowNativeTray();
+    void Menu(POINT at,Surface* source=nullptr,int index=-1);
+    void WorkArea(bool provisional=false);
+    void UpdateStageSpace();
+    void ToggleReserve(size_t index);
+    void ApplyShell();
+    void Position(Surface&,Layout,bool force=false);
+    void Render(bool layoutBoard=true);
+    void RenderZones();
+    void RefreshWindows(bool force=true);
+    void QueueRefresh(bool immediate=false);
+    void RememberDesktopTap(DWORD eventTime);
+    void WatchForeground();
+    void ChangeSpace();
+    void ScanFiles();
+    void Board(bool show);
+    void Rail(bool show,bool hover=false);
+    void ToggleRail(Surface&);
+    bool AnyRail() const;
+    void ArmRail(Surface&,bool show,bool hover=false);
+    void AutoRails();
+    void CreateRails();
+    void RenderRail(Surface&,bool force);
+    void MoveRail(Surface&,Clock::time_point);
+    void RailTimer(Surface&,UINT_PTR);
+    bool OverlapsStage(const Surface&) const;
+    Surface* RailFor(HMONITOR screen);
+    template<class F> void EachRail(F f) {
+        f(rail_);
+        for (auto& [screen,s]:sideRails_) f(*s);
+    }
+    void Timer(UINT_PTR timer);
+    void Fire(Surface&,Button button);
+    void SwitchTo(Surface&,int index,Box source,bool join=false,bool exact=false);
+    void AnimateStageChange(HWND previous,RECT previousFrame,RECT arrival,bool wasMinimized);
+    RECT CardFor(const WindowItem&,HWND target=nullptr);
+    RECT DockOrigin(const Surface&,const WindowItem&,Box fallback={}) const;
+    void TransitionTo(const WindowItem* old,RECT from,const WindowItem* next,RECT to,RECT previousFrame={});
+    void StopTransition(HMONITOR screen=nullptr);
+    void SetHot(Surface&,int index);
+    void Move(Surface&,POINT);
+    void Scroll(Surface&,int step);
+    void Press(Surface&,POINT);
+    void Release(Surface&,POINT);
+    void DragMotion(POINT);
+    void EndDrag(bool cancel=false);
+    int IndexAt(const Surface&,POINT) const;
+    void ClearPreviews();
+    void Frame();
+    void RefreshGlass();
+    void PresentDock(Surface&);
+    void AdvancePanel(Surface&,Clock::time_point);
+    void PlaceDock(Surface&,Layout,bool force=false);
+    void HideDock(Surface&);
+    void AimDock(Surface&,const POINT* client=nullptr);
+    void AdvanceDock(Surface&,Clock::time_point);
+    bool Animating() const;
+    void Flyout();
+    void Calendar(bool show);
+    void MoveMonth(int step);
+    void Control(bool show);
+    void StackDownloads(bool show);
+    void DownloadsReady();
+    void ZoneName(int id=0);
+    void AcceptZoneName();
+    static INT_PTR CALLBACK NameDialog(HWND,UINT,WPARAM,LPARAM);
+    void Changed(bool layout=true);
+    void Save();
+    void ClockTick();
+    void Benchmark(bool status=false);
+};
+} // namespace lume

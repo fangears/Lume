@@ -1,0 +1,315 @@
+#include "src/Model.h"
+#include "src/Motion.h"
+#include "Services/StageManager.h"
+#include "Services/ShellVisibility.h"
+#include <objbase.h>
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+
+using namespace lume;
+#define CHECK(condition) do { if (!(condition)) throw std::runtime_error(#condition); } while (false)
+
+void Validate(const Model& model,const Layout& layout) {
+    CHECK(layout.bounds.x>=0 && layout.bounds.y>=0);
+    CHECK(layout.bounds.right()<=model.width && layout.bounds.bottom()<=model.height);
+    CHECK(layout.offset>=0 && layout.maxOffset>=layout.offset);
+    for (const auto& b : layout.buttons) {
+        CHECK(b.box.x>=0 && b.box.w>0 && b.box.h>0 && b.box.right()<=layout.bounds.w);
+        int y=b.box.y+b.box.h/2;
+        if (b.action==Action::File && !layout.viewport.contains(b.box.x,y)) continue;
+        CHECK(b.box.y>=0 && y<layout.bounds.h);
+        CHECK(layout.Hit(b.box.x+b.box.w/2,y)==&b-layout.buttons.data());
+    }
+}
+WindowItem Window(size_t n) {
+    WindowItem w;
+    w.handle=reinterpret_cast<HWND>(n);
+    w.title=std::to_wstring(n);
+    w.processId=static_cast<DWORD>(n);
+    w.monitor=reinterpret_cast<HMONITOR>(UINT_PTR{1});
+    return w;
+}
+
+void TestVirtualDesktops();
+void TestStageManager();
+
+void Layouts() {
+    Model m;
+    m.desktopReady=true;
+    for (int w:{400,480,600,768,940,950,1024,1280,1920,2560}) {
+        for (int h:{400,600,720,1032,1440}) {
+            m.width=w;
+            m.height=h;
+            Validate(m,m.Board());
+            Validate(m,m.Dock());
+            Validate(m,m.Rail(true,nullptr,m.height));
+            Validate(m,m.Rail(false,nullptr,m.height));
+            Validate(m,m.Control());
+            Validate(m,m.Downloads(0));
+            m.downloads.resize(8);
+            Validate(m,m.Downloads(w));
+            auto bar=m.MenuBar();
+            bar.bounds.y=0;
+            Validate(m,bar);
+        }
+    }
+    for (int i=0;i<173;++i) m.files.push_back({std::to_wstring(i),L"file",std::wstring(categories[1+i%5]),{}});
+    m.Classify();
+    std::vector<WindowItem> windows;
+    for (size_t i=1;i<=90;++i) windows.push_back(Window(i));
+    m.SetWindows(windows);
+    CHECK(m.dockApps.size()==windows.size());
+    for (int w:{400,480,720,948,950,1024,1366,2560}) {
+        for (int h:{400,600,1032}) {
+            m.width=w; m.height=h;
+            std::set<int> seen;
+            auto zones=m.Zones();
+            CHECK(zones.size()==5);
+            for (auto layout:zones) {
+                auto& z=m.zones.at(layout.zone);
+                z.offset=0;
+                for (;;) {
+                    layout=m.ZoneView(z,layout.bounds);
+                    Validate(m,layout);
+                    for (const auto& b:layout.buttons) if (b.action==Action::File) {
+                        CHECK(m.files[b.index].category==categories[layout.zone]);
+                        if (layout.viewport.contains(b.box.x,b.box.y+b.box.h/2)) seen.insert(b.index);
+                    }
+                    if (layout.offset==layout.maxOffset) break;
+                    z.offset+=82;
+                }
+                z.folded=true;
+                auto folded=m.ZoneView(z,layout.bounds);
+                Validate(m,folded);
+                CHECK(folded.collapsed && folded.bounds.h==50 && folded.buttons.size()==3);
+                CHECK(z.Browse(-1) && z.browse==folded.count-1);
+                CHECK(z.Browse(1) && z.browse==0);
+                CHECK(z.Browse(-1));
+                z.folded=false;
+                auto opened=m.ZoneView(z,layout.bounds);
+                CHECK(z.browse==-1 && opened.offset==opened.maxOffset && !z.Browse(1));
+            }
+            CHECK(seen.size()==m.files.size());
+            for (int i=-1;i<93;++i) {
+                m.firstDock=i;
+                Validate(m,m.Dock());
+                Validate(m,m.Dock(1,3));
+                Validate(m,m.Rail(true,nullptr,m.height,i));
+            }
+            auto box=m.ClampZone({-800,-500,6000,6000});
+            CHECK(box.x>=0 && box.y>=0 && box.right()<=w && box.bottom()<=h);
+        }
+    }
+    m.files.clear();
+    m.Classify();
+    CHECK(m.Zones().size()==1);
+    m.SetWindows({Window(3),Window(1),Window(2)});
+    CHECK(m.order[0]==Window(1).handle && m.order[2]==Window(3).handle);
+    m.SetWindows({Window(4),Window(2)});
+    CHECK(m.order.size()==2 && m.order.front()==Window(2).handle && m.windows.front().handle==Window(4).handle);
+    auto first=Window(2);
+    first.isActive=true;
+    m.SetWindows({first,Window(4)});
+    first.isActive=false;
+    first.isMinimized=true;
+    m.SetWindows({Window(4),first});
+    auto mru=m.Rail(true,nullptr,m.height);
+    CHECK(mru.buttons.front().index==1 && mru.buttons.front().action==Action::Switch);
+    auto a=Window(1),b=Window(2),c=Window(3);
+    b.processId=a.processId;
+    c.monitor=reinterpret_cast<HMONITOR>(UINT_PTR{2});
+    c.processId=a.processId;
+    m.displays={a.monitor,c.monitor};
+    m.SetWindows({a,b,c});
+    auto main=m.Rail(true,a.monitor,m.height);
+    CHECK(m.dockApps.size()==1 && main.count==1 && main.buttons.size()==1);
+    CHECK(main.buttons.front().action==Action::Switch && main.buttons.front().tip.empty());
+    auto d=Window(4),e=Window(5);
+    m.SetWindows({a,b,c,d,e});
+    CHECK(m.Rail(true,a.monitor,m.height).count==3);
+    m.SetWindows({a,b,c});
+    auto secondary=m.Rail(true,c.monitor,m.height);
+    CHECK(secondary.count==1 && secondary.buttons.back().index==2);
+    a.isActive=true;
+    m.SetWindows({a,b,c});
+    CHECK(!m.Rail(true,a.monitor,m.height).count);
+    m.stageMode=true;
+    CHECK(!m.Rail(true,a.monitor,m.height).count && m.Rail(true,c.monitor,m.height).count==1);
+    m.SetWindows({});
+    CHECK(m.order.empty() && m.dockApps.empty());
+}
+
+void ZoneSettings() {
+    namespace fs=std::filesystem;
+    Model model;
+    model.files={{L"样品 1.txt",L"样品",L"文档",{}},{L"测试",L"测试",L"文件夹",{}}};
+    model.Classify();
+    CHECK(!model.Assign(L"不存在",1));
+    CHECK(!model.AddZone(L"\t"));
+    auto id=model.AddZone(L"项目 A & B");
+    CHECK(id>=firstCustom && model.Assign(model.files[0].path,id));
+    CHECK(model.zones.at(id).files.size()==1 && model.zones.at(3).files.empty());
+    CHECK(model.Assign(model.files[1].path,3));
+    CHECK(model.zones.at(3).files.size()==1);
+    model.zones.at(id).folded=true;
+    model.zones.at(id).placement={110,125,405,318};
+    model.hideTaskbar=false;
+    model.stageMode=true;
+    model.stageDisplays={{nullptr,0x3131,L"主屏"},{nullptr,0xf52f71afc533827dULL,L"屏幕 2"}};
+    CHECK(model.ReserveStage(0) && model.ReserveStage(1) && !model.ReserveStage(2));
+    CHECK(model.ToggleReserve(1) && !model.ReserveStage(1) && !model.ToggleReserve(2));
+    auto path=fs::current_path()/(L"zones-"+std::to_wstring(GetCurrentProcessId())+L".layout");
+    CHECK(!fs::exists(path));
+    CHECK(model.Save(path.wstring()));
+    Model copy;
+    copy.files=model.files;
+    CHECK(copy.Load(path.wstring()));
+    copy.stageDisplays={model.stageDisplays[1],model.stageDisplays[0]};
+    CHECK(!copy.ReserveStage(0) && copy.ReserveStage(1) && copy.useFullWidth==model.useFullWidth);
+    CHECK(copy.ToggleReserve(0) && copy.useFullWidth.empty());
+    CHECK(copy.zones.at(id).folded && copy.zones.at(id).placement==model.zones.at(id).placement);
+    CHECK(copy.zones.at(id).title==model.zones.at(id).title && !copy.hideTaskbar && copy.stageMode);
+    CHECK(copy.assigned==model.assigned && copy.zones.at(id).files.size()==1);
+    copy.Arrange();
+    CHECK(copy.zones.at(id).placement==Box{} && copy.zones.at(id).folded);
+    CHECK(copy.RemoveZone(id) && !copy.RemoveZone(1));
+    CHECK(copy.assigned.size()==1 && copy.zones.at(3).files.size()==2);
+    CHECK(copy.Assign(model.files[1].path,0));
+    CHECK(copy.assigned.empty() && copy.zones.at(3).files.size()==1);
+    CHECK(copy.Save(path.wstring()));
+    CHECK(fs::remove(path));
+}
+
+void MotionTests() {
+    Motion m;
+    m.Begin(0.,1.,180);
+    CHECK(m.Value(m.began)==0.);
+    CHECK(m.Value(m.began+std::chrono::milliseconds(90))>.8);
+    CHECK(m.Value(m.began+std::chrono::milliseconds(181))==1.);
+    m.Begin(1,0,0);
+    CHECK(m.Value(m.began)==0.);
+    CHECK(ShellVisibility::Guard(L"--shell-guard=-1")==4);
+    CHECK(ShellVisibility::Guard(L"--shell-guard=0")==4);
+}
+
+void WindowRecovery() {
+    const RECT primary{0,0,1920,1040};
+    const RECT secondary{-1600,40,0,1000};
+    CHECK(!RecoveryRect({100,60,900,660},primary));
+    CHECK(!RecoveryRect({-1200,80,-400,680},secondary));
+    CHECK(!RecoveryRect({-200,100,600,700},primary));
+    CHECK(!RecoveryRect({2200,80,2200,680},primary));
+    CHECK(!RecoveryRect({2200,80,3000,680},{}));
+
+    const auto check=[](RECT window,RECT work,RECT expected) {
+        const auto result=RecoveryRect(window,work);
+        CHECK(result && EqualRect(&*result,&expected));
+        CHECK(!RecoveryRect(*result,work));
+    };
+    const RECT centered{560,220,1360,820};
+    check({2200,80,3000,680},primary,centered);
+    check({1918,1038,2718,1638},primary,centered);
+    check({100,-200,900,400},primary,centered);
+    check({-3000,80,-2200,680},secondary,{-1200,220,-400,820});
+    check({2300,80,4860,1520},primary,primary);
+}
+
+void Services() {
+    WindowService w;
+    CHECK(!w.Activate(nullptr));
+    w.Minimize(nullptr);
+    auto apps=w.Snapshot();
+    for (auto& a : apps) {
+        CHECK(a.processId && a.processId!=GetCurrentProcessId() && a.handle && !a.title.empty());
+    }
+    DesktopService d;
+    auto items=d.Snapshot();
+    for (const auto& item : items) {
+        CHECK(!item.name.empty() && !item.path.empty());
+        CHECK(std::find(categories.begin()+1,categories.end(),item.category)!=categories.end());
+    }
+    for (int i=0;i<10;++i) {
+        d.Watch(nullptr,0);
+        d.Snapshot();
+        w.Snapshot();
+    }
+    DWORD before=GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS);
+    for (int i=0;i<100;++i) { d.Snapshot(); w.Snapshot(); }
+    CHECK(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=before+30);
+    std::cout<<"Desktop items "<<items.size()<<", windows "<<apps.size()<<"\n";
+}
+
+void DirectoryChanges() {
+    namespace fs=std::filesystem;
+    const fs::path root=fs::current_path()/(L"lume-test-"+std::to_wstring(GetCurrentProcessId()));
+    CHECK(fs::create_directory(root));
+    const auto file=root/L"笔记.md";
+    const auto image=root/L"封面.PNG";
+    const auto link=root/L"链接.url";
+    const auto hidden=root/L"下载.tmp";
+    const auto folder=root/L"资料";
+    HWND target=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,nullptr,nullptr);
+    CHECK(target);
+    constexpr UINT notify=WM_APP+64;
+    {
+        DesktopService d({root.wstring()});
+        CHECK(d.Snapshot().empty());
+        d.Watch(target,notify);
+        CHECK(fs::create_directory(folder));
+        CHECK(std::ofstream(file).good());
+        CHECK(std::ofstream(image).good());
+        CHECK(std::ofstream(link).good());
+        CHECK(std::ofstream(hidden).good());
+        MSG msg{};
+        const auto deadline=GetTickCount64()+2000;
+        bool received=false;
+        do {
+            if (PeekMessageW(&msg,target,notify,notify,PM_REMOVE)) { received=true; break; }
+            MsgWaitForMultipleObjects(0,nullptr,FALSE,50,QS_POSTMESSAGE);
+        } while (GetTickCount64()<deadline);
+        CHECK(received);
+        auto files=d.Snapshot();
+        CHECK(files.size()==4);
+        CHECK(files[0].category==L"文件夹" && files[0].name==L"资料");
+        CHECK(files[1].category==L"应用" && files[1].name==L"链接");
+        CHECK(files[2].category==L"文档" && files[2].name==L"笔记.md");
+        CHECK(files[3].category==L"图片" && files[3].name==L"封面.PNG");
+        CHECK(DesktopService::RecentDownloads(root.wstring()).size()==4);
+        for (int i=1;i<=10;++i) {
+            auto path=root/(L"recent-"+std::to_wstring(i)+L".txt");
+            CHECK(std::ofstream(path).good());
+            fs::last_write_time(path,fs::file_time_type::clock::now()+std::chrono::hours(i));
+        }
+        auto newest=DesktopService::RecentDownloads(root.wstring());
+        CHECK(newest.size()==8 && newest.front().name==L"recent-10.txt" && newest.back().name==L"recent-3.txt");
+        for (int i=1;i<=10;++i) CHECK(fs::remove(root/(L"recent-"+std::to_wstring(i)+L".txt")));
+        d.Watch(nullptr,0);
+        while (PeekMessageW(&msg,target,notify,notify,PM_REMOVE)) {}
+        for (const auto& entry : {file,image,link,hidden,folder}) CHECK(fs::remove(entry));
+        CHECK(d.Snapshot().empty());
+        CHECK(!PeekMessageW(&msg,target,notify,notify,PM_REMOVE));
+    }
+    CHECK(fs::remove(root));
+    DestroyWindow(target);
+}
+void TestDockMotion();
+void TestTransition();
+void TestGlassSource();
+void TestDockGlass();
+void TestFrameClock();
+void TestScreenLayout();
+void TestStageView();
+void TestTopPanels();
+void TestTrayService();
+void TestContextMenus();
+int main() {
+    const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    try { Layouts(); ZoneSettings(); MotionTests(); TestDockMotion(); TestTransition(); TestGlassSource(); TestDockGlass(); TestScreenLayout(); TestStageView(); TestTopPanels(); TestTrayService(); TestContextMenus(); TestFrameClock(); WindowRecovery(); DirectoryChanges(); Services(); TestVirtualDesktops(); TestStageManager(); }
+    catch (const std::exception& e) { std::cerr<<e.what()<<"\n"; return 1; }
+    if (SUCCEEDED(hr)) CoUninitialize();
+    std::cout<<"Passed\n";
+}

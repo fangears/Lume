@@ -1,0 +1,146 @@
+#include "StageSpace.h"
+#include <dwmapi.h>
+#include <shellapi.h>
+#include <algorithm>
+#include <string_view>
+
+namespace lume {
+namespace {
+bool equal(const RECT& a,const RECT& b) {
+    return EqualRect(&a,&b)!=FALSE;
+}
+bool apply(HWND window,RECT r) {
+    return SetWindowPos(window,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,
+        SWP_ASYNCWINDOWPOS|SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOOWNERZORDER)!=FALSE;
+}
+constexpr LONG_PTR frameStyle=WS_CAPTION|WS_THICKFRAME|WS_POPUP|WS_MAXIMIZE;
+bool eligible(HWND window) {
+    const auto style=GetWindowLongPtrW(window,GWL_STYLE),extra=GetWindowLongPtrW(window,GWL_EXSTYLE);
+    if (style&(WS_CHILD|WS_DISABLED) || (extra&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_DLGMODALFRAME)) ||
+        GetWindow(window,GW_OWNER) || IsHungAppWindow(window) ||
+        (IsZoomed(window) && (style&WS_CAPTION)==WS_CAPTION)) return false;
+    wchar_t name[80]{};
+    if (!GetClassNameW(window,name,80)) return false;
+    for (auto special:{L"Progman",L"WorkerW",L"Shell_TrayWnd",L"Shell_SecondaryTrayWnd",L"#32770"})
+        if (std::wstring_view(name)==special) return false;
+    QUERY_USER_NOTIFICATION_STATE mode{};
+    return FAILED(SHQueryUserNotificationState(&mode)) || mode!=QUNS_RUNNING_D3D_FULL_SCREEN;
+}
+} // namespace
+
+StageDisplay StageDisplay::Describe(HMONITOR screen,int index) {
+    MONITORINFOEXW info{};
+    info.cbSize=sizeof(info);
+    if (!GetMonitorInfoW(screen,&info)) return {};
+    DISPLAY_DEVICEW device{};
+    device.cb=sizeof(device);
+    const bool found=EnumDisplayDevicesW(info.szDevice,0,&device,EDD_GET_DEVICE_INTERFACE_NAME)!=FALSE;
+    const std::wstring_view id=found && device.DeviceID[0]?device.DeviceID:info.szDevice;
+    std::uint64_t key=14695981039346656037ULL;
+    for (auto c:id) {
+        if (c>=L'a' && c<=L'z') c-=L'a'-L'A';
+        key=(key^static_cast<unsigned>(c))*1099511628211ULL;
+    }
+    auto name=index==0?std::wstring(L"主屏"):L"屏幕 "+std::to_wstring(index+1);
+    const auto r=info.rcMonitor;
+    name+=L"  ·  "+std::to_wstring(r.right-r.left)+L" × "+std::to_wstring(r.bottom-r.top);
+    return {screen,key,std::move(name)};
+}
+
+RECT StageSpace::Frame(RECT screen,RECT reserved,RECT bounds,RECT visible) {
+    if (IsRectEmpty(&screen) || IsRectEmpty(&reserved) || IsRectEmpty(&bounds) || IsRectEmpty(&visible) ||
+        reserved.left<screen.left || reserved.right>screen.right || reserved.bottom<=screen.top ||
+        reserved.top>=screen.bottom || screen.right-reserved.right<320) return {};
+    // 拒绝跨屏铺开、贴靠、原本只是很大的普通窗口。允许数像素不可见边框。
+    auto covered=[](RECT r,RECT s) {
+        return r.left<=s.left && r.top<=s.top && r.right>=s.right && r.bottom>=s.bottom &&
+               s.left-r.left<=24 && s.top-r.top<=24 && r.right-s.right<=24 && r.bottom-s.bottom<=24;
+    };
+    if (!covered(visible,screen) || !covered(bounds,screen) || bounds.left>visible.left) return {};
+    bounds.left+=reserved.right-visible.left;
+    return bounds;
+}
+
+bool StageSpace::Record::Matches() const {
+    DWORD owner{};
+    MONITORINFO info{sizeof(info)};
+    return GetWindowThreadProcessId(window,&owner)==thread && owner==pid &&
+        MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST)==screen &&
+        GetMonitorInfoW(screen,&info) && equal(monitor,info.rcMonitor);
+}
+void StageSpace::Record::Release() const {
+    // 只撤销本程序确实做过、且未被用户或应用再次改变的尺寸。切换屏幕、退出全屏后不改动。
+    RECT bounds{};
+    if (result==Result::Rejected || !Matches() || !IsWindowVisible(window) || IsIconic(window) ||
+        (GetWindowLongPtrW(window,GWL_STYLE)&frameStyle)!=style || !GetWindowRect(window,&bounds)) return;
+    if (equal(bounds,fitted) || (result==Result::Pending && equal(bounds,original))) apply(window,original);
+}
+void StageSpace::Restore() {
+    for (const auto& record:managed_) record.Release();
+    managed_.clear();
+}
+void StageSpace::Forget(HWND window) {
+    std::erase_if(managed_,[&](const auto& record){return record.window==window;});
+}
+UINT StageSpace::RecheckDelay(HWND window) const {
+    const auto it=std::ranges::find(managed_,window,&Record::window);
+    if (it==managed_.end() || it->result!=Result::Pending) return 0;
+    // 先在一帧后核实，只有窗口还未响应时才等到观察期结束。不轮询、不重发。
+    const auto age=GetTickCount64()-it->sent;
+    return age<15 || age>=240 ? 16u : static_cast<UINT>(256-age);
+}
+void StageSpace::Reconcile(const BarSpace& bars) {
+    std::erase_if(managed_,[&](const auto& record) {
+        if (!record.Matches()) return true;
+        const auto left=bars.Left(record.screen);
+        if (!IsRectEmpty(&left) && record.reserved.right==left.right) return false;
+        record.Release();
+        return true;
+    });
+}
+
+StageSpace::Result StageSpace::Fit(HWND window,DWORD pid,HMONITOR screen,RECT reserved,bool fullscreen) {
+    DWORD owner{};
+    const auto thread=GetWindowThreadProcessId(window,&owner);
+    if (!window || !pid || !thread || owner!=pid || !screen || IsRectEmpty(&reserved) ||
+        !IsWindowVisible(window) || IsIconic(window) ||
+        MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST)!=screen) return Result::Native;
+    MONITORINFO monitor{sizeof(monitor)};
+    RECT bounds{};
+    if (!GetMonitorInfoW(screen,&monitor) || !GetWindowRect(window,&bounds)) return Result::Native;
+    const auto style=GetWindowLongPtrW(window,GWL_STYLE)&frameStyle;
+    const auto it=std::ranges::find(managed_,window,&Record::window);
+    if (it!=managed_.end()) {
+        if (it->pid==pid && it->thread==thread && it->screen==screen && it->style==style &&
+            equal(it->monitor,monitor.rcMonitor) && it->reserved.right==reserved.right) {
+            if (equal(it->fitted,bounds)) return it->result=Result::Fitted;
+            if (fullscreen && equal(it->original,bounds)) {
+                if (it->result==Result::Pending && GetTickCount64()-it->sent<240) return Result::Pending;
+                // 自绘窗口会主动把自己铺回整屏。不能与它互相抢尺寸、反复触发位置事件。
+                if (it->result!=Result::Rejected) ++rejections_;
+                return it->result=Result::Rejected;
+            }
+        }
+        managed_.erase(it);
+    }
+    if (!fullscreen || !eligible(window)) return Result::Native;
+    RECT visible{};
+    if (FAILED(DwmGetWindowAttribute(window,DWMWA_EXTENDED_FRAME_BOUNDS,&visible,sizeof(visible))))
+        visible=bounds;
+    const auto target=Frame(monitor.rcMonitor,reserved,bounds,visible);
+    if (IsRectEmpty(&target) || GetWindowThreadProcessId(window,&owner)!=thread || owner!=pid)
+        return Result::Native;
+    std::erase_if(managed_,[](const auto& r){return !r.Matches();});
+    if (managed_.size()>=64) return Result::Native;
+    Record rec{window,pid,thread,screen,monitor.rcMonitor,reserved,bounds,target,style,GetTickCount64()};
+    if (!apply(window,target)) {
+        ++rejections_;
+        rec.result=Result::Rejected;
+    } else {
+        ++changes_;
+        if (GetWindowRect(window,&bounds) && equal(target,bounds)) rec.result=Result::Fitted;
+    }
+    managed_.push_back(rec);
+    return rec.result;
+}
+} // namespace lume

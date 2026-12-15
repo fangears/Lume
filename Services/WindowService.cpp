@@ -1,0 +1,416 @@
+#include "WindowService.h"
+#include "SettingsWatch.h"
+
+#include <dwmapi.h>
+#include <shobjidl.h>
+#include <oleacc.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cwchar>
+#include <iterator>
+#include <string_view>
+
+#pragma comment(lib, "dwmapi.lib")
+#pragma comment(lib, "version.lib")
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "uuid.lib")
+
+namespace lume {
+
+VirtualDesktopInfo VirtualDesktopInfo::FromIds(std::span<const GUID> ids, const GUID& current) {
+    if (ids.empty() || ids.size() > 4096 || std::ranges::find(ids, GUID{}) != ids.end()) return {};
+    const GUID id = current == GUID{} && ids.size() == 1 ? ids.front() : current;
+    const auto it = std::ranges::find(ids, id);
+    if (it == ids.end()) return {}; // 切换或删除桌面时，两次系统写入可能尚未同步。
+    return {id, static_cast<int>(it - ids.begin()) + 1, static_cast<int>(ids.size()), {}};
+}
+
+std::wstring VirtualDesktopInfo::Label() const {
+    if (index <= 0 || index > count) return L"当前桌面";
+    return (name.empty() ? L"桌面" : name) + L" " + std::to_wstring(index) +
+           L" / " + std::to_wstring(count);
+}
+
+std::optional<RECT> RecoveryRect(const RECT& window, const RECT& work) {
+    if (IsRectEmpty(&window) || IsRectEmpty(&work)) return {};
+    const LONG width = std::min(window.right-window.left, work.right-work.left);
+    const LONG height = std::min(window.bottom-window.top, work.bottom-work.top);
+    // 留出可拖动的标题区。允许贴边窗口的透明边框越过屏幕。
+    RECT title = window, visible{};
+    title.bottom = title.top + std::min(40L, height);
+    if (IntersectRect(&visible, &title, &work) &&
+        visible.right-visible.left >= std::min(96L, width) &&
+        visible.bottom-visible.top >= std::min(16L, height)) return {};
+    const LONG x = work.left + (work.right-work.left-width)/2;
+    const LONG y = work.top + (work.bottom-work.top-height)/2;
+    return RECT{x,y,x+width,y+height};
+}
+
+namespace {
+
+constexpr wchar_t desktopKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops";
+
+// 旧版系统将当前桌面保存在登录会话下，而顺序、名称仍在公共位置。
+std::wstring SessionKey() {
+    DWORD session{};
+    if (!ProcessIdToSessionId(GetCurrentProcessId(), &session)) return {};
+    return L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SessionInfo\\" +
+           std::to_wstring(session) + L"\\VirtualDesktops";
+}
+
+GUID ReadCurrentId(const wchar_t* key) {
+    GUID id{};
+    DWORD bytes = sizeof(id);
+    if (*key && RegGetValueW(HKEY_CURRENT_USER, key, L"CurrentVirtualDesktop",
+                             RRF_RT_REG_BINARY, nullptr, &id, &bytes) == ERROR_SUCCESS &&
+        bytes == sizeof(id)) return id;
+    return {};
+}
+
+BOOL CALLBACK CheckTitle(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
+    MONITORINFO info{sizeof(info)};
+    const auto& bounds = *reinterpret_cast<const RECT*>(data);
+    // 只要任一屏幕能操作标题栏，就保留原位置。
+    return GetMonitorInfoW(monitor, &info) && RecoveryRect(bounds, info.rcWork).has_value();
+}
+
+std::optional<RECT> Destination(HWND handle) {
+    RECT bounds{};
+    if (IsIconic(handle) || !GetWindowRect(handle, &bounds) || IsRectEmpty(&bounds)) return {};
+    MONITORINFO info{sizeof(info)};
+    if (!GetMonitorInfoW(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST), &info)) return {};
+    auto target = RecoveryRect(bounds, info.rcWork);
+    if (!target) return {};
+    if ((IsZoomed(handle) && MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL)) ||
+        EqualRect(&bounds, &info.rcMonitor)) return {};
+    if (!EnumDisplayMonitors(nullptr, &bounds, CheckTitle, reinterpret_cast<LPARAM>(&bounds))) return {};
+    return target;
+}
+
+DWORD ProcessId(HWND window) {
+    DWORD pid{};
+    GetWindowThreadProcessId(window, &pid);
+    return pid;
+}
+
+bool OnDesktop(IVirtualDesktopManager* manager, HWND window) {
+    DWORD cloaked{};
+    DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+    if (cloaked && (cloaked != DWM_CLOAKED_SHELL || !IsIconic(window))) return false;
+    // 最小化的异桌面窗口不一定被系统隐藏。以系统的成员判断为准，
+    // 不比较两个桌面编号，避免漏掉固定在所有桌面上的窗口。
+    BOOL current{};
+    if (!manager || FAILED(manager->IsWindowOnCurrentVirtualDesktop(window, &current)))
+        return !cloaked;
+    if (!current) return false;
+    if (!cloaked) return true;
+    GUID id{};
+    return SUCCEEDED(manager->GetWindowDesktopId(window, &id)) && id != GUID{};
+}
+
+bool DesktopClass(std::wstring_view name) {
+    return name == L"Progman" || name == L"WorkerW";
+}
+
+bool ShellClass(std::wstring_view name) {
+    return DesktopClass(name) || name == L"Shell_TrayWnd" ||
+           name == L"Shell_SecondaryTrayWnd" || name == L"DV2ControlHost";
+}
+
+std::wstring ImagePath(DWORD pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return {};
+    wchar_t path[1024];
+    DWORD length = static_cast<DWORD>(std::size(path));
+    const BOOL ok = QueryFullProcessImageNameW(process, 0, path, &length);
+    CloseHandle(process);
+    return ok ? std::wstring(path, length) : std::wstring{};
+}
+
+// 部分商店应用的顶层窗口由系统代理，真正的应用在子窗口中。
+BOOL CALLBACK FindHostedApp(HWND child, LPARAM data) {
+    wchar_t name[64];
+    if (GetClassNameW(child, name, static_cast<int>(std::size(name))) &&
+        std::wstring_view(name) == L"Windows.UI.Core.CoreWindow") {
+        *reinterpret_cast<DWORD*>(data) = ProcessId(child);
+        return FALSE;
+    }
+    return TRUE;
+}
+
+bool LocalImage(const std::wstring& path) {
+    if (path.size() < 3 || path[1] != L':') return false;
+    const wchar_t root[] = {path[0], L':', L'\\', 0};
+    return GetDriveTypeW(root) == DRIVE_FIXED;
+}
+
+std::wstring Description(const wchar_t* path) {
+    DWORD unused{};
+    const DWORD size = GetFileVersionInfoSizeW(path, &unused);
+    if (!size || size > 1024 * 1024) return {};
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(path, 0, size, data.data())) return {};
+    struct Translation { WORD language, page; };
+    void* table{};
+    UINT length{};
+    if (!VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation", &table, &length) ||
+        length < sizeof(Translation)) return {};
+    const auto& lang = *static_cast<Translation*>(table);
+    wchar_t query[64];
+    swprintf_s(query, L"\\StringFileInfo\\%04x%04x\\FileDescription", lang.language, lang.page);
+    void* text{};
+    if (VerQueryValueW(data.data(), query, &text, &length) && length > 1)
+        return static_cast<const wchar_t*>(text);
+    return {};
+}
+
+HICON ReadIcon(HWND window, const std::wstring& path, bool local) {
+    // 不向应用发送同步消息，即使目标无响应也不会拖住桌面。
+    const auto shared = reinterpret_cast<HICON>(GetClassLongPtrW(window, GCLP_HICON));
+    // 程序坞悬停时会放大，优先从本地应用取一次高分辨率图标。
+    HICON icon{};
+    if (local && PrivateExtractIconsW(path.c_str(), 0, 96, 96, &icon, nullptr, 1, 0) == 1 && icon)
+        return icon;
+    if (shared) {
+        if (HICON copy = CopyIcon(shared)) return copy;
+    }
+    return nullptr;
+}
+
+struct Enumeration {
+    HWND active;
+    IVirtualDesktopManager* manager;
+    std::vector<WindowItem> items;
+};
+
+BOOL CALLBACK Collect(HWND window, LPARAM data) {
+    if (!IsWindowVisible(window)) return TRUE;
+    const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if (style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return TRUE;
+    if (!(style & WS_EX_APPWINDOW) && GetWindow(window, GW_OWNER)) return TRUE;
+    const DWORD pid = ProcessId(window);
+    if (!pid || pid == GetCurrentProcessId()) return TRUE;
+
+    auto& state = *reinterpret_cast<Enumeration*>(data);
+    wchar_t title[1024], name[128];
+    if (!GetWindowTextW(window, title, static_cast<int>(std::size(title))) ||
+        !GetClassNameW(window, name, static_cast<int>(std::size(name))) ||
+        ShellClass(name) || !OnDesktop(state.manager, window)) return TRUE;
+
+    auto& item = state.items.emplace_back();
+    item.handle = window;
+    item.processId = pid;
+    item.title = title;
+    item.isActive = window == state.active;
+    item.isMinimized = IsIconic(window) != FALSE;
+    item.monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+    return TRUE;
+}
+
+} // namespace
+
+struct WindowService::VirtualDesktops {
+    Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
+    std::unique_ptr<SettingsWatch> main, session;
+};
+
+WindowService::WindowService() : desktops_(std::make_unique<VirtualDesktops>()) {
+    CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
+                     IID_PPV_ARGS(desktops_->manager.GetAddressOf()));
+}
+
+WindowService::~WindowService() = default;
+
+VirtualDesktopInfo WindowService::CurrentDesktop() const {
+    DWORD bytes{};
+    auto read = [&](GUID* ids) {
+        return RegGetValueW(HKEY_CURRENT_USER, desktopKey, L"VirtualDesktopIDs",
+                            RRF_RT_REG_BINARY, nullptr, ids, &bytes) == ERROR_SUCCESS;
+    };
+    if (!read(nullptr) || !bytes || bytes % sizeof(GUID) || bytes > 4096 * sizeof(GUID)) return {};
+    std::vector<GUID> ids(bytes / sizeof(GUID));
+    if (!read(ids.data()) || bytes % sizeof(GUID)) return {};
+    ids.resize(bytes / sizeof(GUID));
+    auto info = VirtualDesktopInfo::FromIds(ids, ReadCurrentId(desktopKey));
+    if (!info.index) info = VirtualDesktopInfo::FromIds(ids, ReadCurrentId(SessionKey().c_str()));
+    if (!info.index) return {};
+
+    wchar_t guid[39], name[256];
+    if (!StringFromGUID2(info.id, guid, static_cast<int>(std::size(guid)))) return info;
+    const auto key = std::wstring(desktopKey) + L"\\Desktops\\" + guid;
+    bytes = sizeof(name);
+    if (RegGetValueW(HKEY_CURRENT_USER, key.c_str(), L"Name", RRF_RT_REG_SZ,
+                     nullptr, name, &bytes) == ERROR_SUCCESS && bytes >= sizeof(wchar_t))
+        info.name = name;
+    return info;
+}
+
+bool WindowService::WatchDesktops(HWND target, UINT message) {
+    desktops_->main.reset();
+    desktops_->session.reset();
+    if (!target) return !message;
+    if (!message || ProcessId(target) != GetCurrentProcessId()) return false;
+    auto main = std::make_unique<SettingsWatch>();
+    if (!main->Start(desktopKey, target, message)) return false;
+    desktops_->main = std::move(main);
+    if (ReadCurrentId(desktopKey) == GUID{}) {
+        auto session = std::make_unique<SettingsWatch>();
+        if (session->Start(SessionKey().c_str(), target, message))
+            desktops_->session = std::move(session);
+    }
+    return true;
+}
+
+bool WindowService::EnsureCurrentDesktop(HWND ownWindow, const VirtualDesktopInfo& desktop) {
+    auto* manager = desktops_->manager.Get();
+    if (!manager || !ownWindow || ProcessId(ownWindow) != GetCurrentProcessId() ||
+        GetAncestor(ownWindow, GA_PARENT) != GetDesktopWindow())
+        return false;
+    BOOL current{};
+    if (FAILED(manager->IsWindowOnCurrentVirtualDesktop(ownWindow, &current))) return false;
+    if (current) return true;
+    // 仅移动自己的顶层窗口，切换过程中拒绝已过期的目标。
+    if (desktop.id == GUID{} || desktop.id != CurrentDesktop().id ||
+        ProcessId(ownWindow) != GetCurrentProcessId()) return false;
+    return SUCCEEDED(manager->MoveWindowToDesktop(ownWindow, desktop.id));
+}
+
+std::vector<WindowItem> WindowService::Snapshot() {
+    HWND active = GetForegroundWindow();
+    if (active && !(GetWindowLongPtrW(active, GWL_EXSTYLE) & WS_EX_APPWINDOW))
+        active = GetAncestor(active, GA_ROOTOWNER);
+    Enumeration state{active, desktops_->manager.Get(), {}};
+    state.items.reserve(cache_.size() + 4);
+    EnumWindows(Collect, reinterpret_cast<LPARAM>(&state));
+
+    for (auto& [handle, meta] : cache_) meta.seen = false;
+    for (auto& item : state.items) {
+        auto it = cache_.find(item.handle);
+        if (it != cache_.end() && it->second.processId != item.processId)
+            cache_.erase(it);
+        auto& meta = cache_[item.handle];
+        if (!meta.processId) {
+            meta.processId = item.processId;
+            DWORD appPid = item.processId;
+            wchar_t name[64]{};
+            GetClassNameW(item.handle, name, static_cast<int>(std::size(name)));
+            if (std::wstring_view(name) == L"ApplicationFrameWindow")
+                EnumChildWindows(item.handle, FindHostedApp, reinterpret_cast<LPARAM>(&appPid));
+            meta.exePath = ImagePath(appPid);
+            const bool local = LocalImage(meta.exePath);
+            if (local) meta.appName = Description(meta.exePath.c_str());
+            if (meta.appName.empty() && !meta.exePath.empty()) {
+                meta.appName = meta.exePath.substr(meta.exePath.find_last_of(L"\\/") + 1);
+                const auto dot = meta.appName.find_last_of(L'.');
+                if (dot != std::wstring::npos) meta.appName.resize(dot);
+            }
+            meta.icon = ReadIcon(item.handle, meta.exePath, local);
+            meta.genericIcon=!meta.icon;
+            if (meta.genericIcon) meta.icon=CopyIcon(LoadIconW(nullptr, IDI_APPLICATION));
+        }
+        meta.seen = true;
+        item.appName = meta.appName.empty() ? item.title : meta.appName;
+        item.exePath = meta.exePath;
+        item.icon = meta.icon;
+        item.genericIcon=meta.genericIcon;
+    }
+    std::erase_if(cache_, [](const auto& entry) { return !entry.second.seen; });
+    return std::move(state.items);
+}
+
+bool WindowService::IsCurrent(HWND handle) const {
+    // 窗口可能在两次事件之间关闭，句柄也可能被其他进程复用。
+    const auto it = cache_.find(handle);
+    return it != cache_.end() && ProcessId(handle) == it->second.processId &&
+           IsWindowVisible(handle) && OnDesktop(desktops_->manager.Get(), handle);
+}
+
+static bool Reposition(HWND handle, const RECT& r) {
+    return SetWindowPos(handle, nullptr, r.left, r.top, r.right-r.left, r.bottom-r.top,
+                        SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS) != FALSE;
+}
+
+bool WindowService::Recover(HWND handle) {
+    if (!IsCurrent(handle)) return false;
+    const auto r = Destination(handle);
+    return r && Reposition(handle, *r);
+}
+
+bool WindowService::Activate(HWND handle, bool toggle) {
+    if (!IsCurrent(handle)) return false;
+    bool restoring=false;
+    if (IsIconic(handle)) restoring=!!ShowWindowAsync(handle, SW_RESTORE);
+    else if (auto r = Destination(handle)) Reposition(handle, *r);
+    else if (toggle && GetForegroundWindow() == handle && IsWindowEnabled(handle)) {
+        Minimize(handle);
+        return true;
+    }
+    if (!IsWindowEnabled(handle)) {
+        HWND popup = GetLastActivePopup(handle);
+        if (popup && popup != handle && IsWindowVisible(popup) &&
+            OnDesktop(desktops_->manager.Get(), popup)) {
+            if (ProcessId(popup) == ProcessId(handle)) {
+                if (auto r = Destination(popup)) Reposition(popup, *r);
+            }
+            handle = popup;
+        }
+    }
+    return SetForegroundWindow(handle) != FALSE || restoring;
+}
+
+void WindowService::Minimize(HWND handle) {
+    if (IsCurrent(handle) && !IsIconic(handle)) ShowWindowAsync(handle, SW_MINIMIZE);
+}
+
+bool WindowService::IsDesktopForeground(HWND window) {
+    wchar_t name[64];
+    return window && GetClassNameW(window, name, static_cast<int>(std::size(name))) &&
+           DesktopClass(name) && ProcessId(window)==ProcessId(GetShellWindow());
+}
+
+HMONITOR WindowService::DesktopPoint(POINT point) {
+    const auto hit=WindowFromPoint(point);
+    const auto root=GetAncestor(hit,GA_ROOT);
+    const auto shell=ProcessId(GetShellWindow());
+    wchar_t host[64],part[64];
+    if (!shell || ProcessId(root)!=shell || ProcessId(hit)!=shell ||
+        !GetClassNameW(root,host,64) || !DesktopClass(host) || !GetClassNameW(hit,part,64)) return {};
+    const std::wstring_view child=part;
+    if (child==L"SysListView32") {
+        // 系统图标可见时，只接受列表空白。无法确认命中的位置就保留现有窗口。
+        Microsoft::WRL::ComPtr<IAccessible> object;
+        VARIANT id{},role{};
+        const bool blank=SUCCEEDED(AccessibleObjectFromPoint(point,&object,&id)) && object &&
+            id.vt==VT_I4 && id.lVal==CHILDID_SELF && SUCCEEDED(object->get_accRole(id,&role)) &&
+            role.vt==VT_I4 && role.lVal==ROLE_SYSTEM_LIST;
+        VariantClear(&role);
+        VariantClear(&id);
+        if (!blank) return {};
+    } else if (hit!=root && child!=L"SHELLDLL_DefView") return {};
+    return MonitorFromPoint(point,MONITOR_DEFAULTTONULL);
+}
+
+bool WindowService::IsFullScreen() {
+    HWND window = GetForegroundWindow();
+    if (!window || IsIconic(window) || ProcessId(window) == GetCurrentProcessId()) return false;
+    wchar_t name[64];
+    if (!GetClassNameW(window, name, static_cast<int>(std::size(name))) || ShellClass(name))
+        return false;
+    if (IsZoomed(window) && (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) == WS_CAPTION)
+        return false;
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    RECT bounds{};
+    if (!GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor))
+        return false;
+    if (FAILED(DwmGetWindowAttribute(window, DWMWA_EXTENDED_FRAME_BOUNDS,
+                                     &bounds, sizeof(bounds))) &&
+        !GetWindowRect(window, &bounds)) return false;
+    const RECT& screen = monitor.rcMonitor;
+    return bounds.left <= screen.left && bounds.top <= screen.top &&
+           bounds.right >= screen.right && bounds.bottom >= screen.bottom;
+}
+
+} // namespace lume
