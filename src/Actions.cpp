@@ -9,7 +9,7 @@
 
 namespace lume {
 namespace {
-constexpr UINT filesReady=WM_APP+5;
+constexpr UINT filesReady=WM_APP+5,showNameInput=WM_APP+21;
 
 void launch(HWND hwnd, const std::wstring& path) {
     SHELLEXECUTEINFOW info{};
@@ -56,19 +56,36 @@ INT_PTR CALLBACK App::NameDialog(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
         auto input=GetDlgItem(dialog,102);
         SendMessageW(input,EM_SETLIMITTEXT,36,0);
         SetWindowTextW(input,text->empty()?L"新建分区":text->c_str());
-        SetFocus(input);
         SendMessageW(input,EM_SETSEL,0,-1);
-        SetForegroundWindow(dialog);
-        return FALSE;
+        // 静默启动可能把首次 ShowWindow 改为隐藏。在初始化时用掉这次显示状态，
+        // 再由输入线程显式显示，避免对话框管理器在消息队列空闲后又把它隐藏。
+        ShowWindow(dialog,SW_SHOW);
+        PostMessageW(dialog,showNameInput,inputState->aboveBoard,0);
+        return TRUE;
     }
-    if (msg==WM_COMMAND && LOWORD(w)==IDOK) {
+    if (msg==showNameInput) {
+        const auto edit=GetDlgItem(dialog,102);
+        const auto selection=SendMessageW(edit,EM_GETSEL,0,0);
+        if (IsIconic(dialog)) ShowWindow(dialog,SW_RESTORE);
+        SetWindowPos(dialog,w?HWND_TOPMOST:HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
+        SetForegroundWindow(dialog);
+        if (GetFocus()!=edit) SetFocus(edit);
+        if (selection!=SendMessageW(edit,EM_GETSEL,0,0))
+            SendMessageW(edit,EM_SETSEL,LOWORD(selection),HIWORD(selection));
+        return TRUE;
+    }
+    if (msg==WM_COMMAND && (LOWORD(w)==IDOK || (LOWORD(w)==102 && HIWORD(w)==EN_CHANGE))) {
         wchar_t buffer[37]{};
         GetDlgItemTextW(dialog,102,buffer,37);
-        std::wstring name=buffer;
-        const auto first=name.find_first_not_of(L" \t");
-        if (first==name.npos) return TRUE;
+        std::wstring_view name=buffer;
+        constexpr auto spaces=L" \t\r\n\u00a0\u3000";
+        const auto first=name.find_first_not_of(spaces);
+        if (first!=name.npos) name=name.substr(first,name.find_last_not_of(spaces)-first+1);
+        const bool valid=first!=name.npos && name.find_first_of(L"\t\r\n")==name.npos;
+        EnableWindow(GetDlgItem(dialog,IDOK),valid);
+        if (LOWORD(w)!=IDOK || !valid) return TRUE;
         auto text=&reinterpret_cast<NameInput*>(GetWindowLongPtrW(dialog,DWLP_USER))->text;
-        *text=name.substr(first,name.find_last_not_of(L" \t")-first+1);
+        *text=name;
         EndDialog(dialog,IDOK);
         return TRUE;
     }
@@ -175,12 +192,18 @@ void App::MoveMonth(int step) {
 }
 
 void App::ZoneName(int id) {
+    if (closing_) return;
+    const bool aboveBoard=active_ || zonesFront_;
     if (input_.worker.joinable()) {
-        if (input_.dialog) SetForegroundWindow(input_.dialog);
+        if (auto dialog=input_.dialog.load()) {
+            windows_.EnsureCurrentDesktop(dialog,space_);
+            PostMessageW(dialog,showNameInput,aboveBoard,0);
+        }
         return;
     }
     if (id && !model_.zones.contains(id)) return;
     input_.id=id;
+    input_.aboveBoard=aboveBoard;
     input_.text=id?model_.zones.at(id).title:L"";
     input_.canceled=false;
     input_.worker=std::thread([this] {

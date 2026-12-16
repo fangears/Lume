@@ -1,4 +1,4 @@
-// 只在独立桌面测试程序坞与台前调度窗口。子进程只发出启动成功的信号，不打开其他应用。
+// 程序坞、台前调度与分区命名框只在独立桌面测试，不切换用户桌面。
 #include "src/App.h"
 #include <imm.h>
 #include <objidl.h>
@@ -30,6 +30,26 @@ struct PrivateSettings {
     PrivateSettings() {verify(!std::filesystem::exists(path));}
     ~PrivateSettings() {std::error_code ec;std::filesystem::remove(path,ec);}
 };
+// 输入线程默认使用进程的启动桌面。为整个测试子进程指定隔离桌面，并复现静默启动。
+bool checkHiddenStartup(std::wstring desktop) {
+    wchar_t path[2049]{},cmd[]=L"LumeDockCheck --zone-name";
+    if (!GetModuleFileNameW(nullptr,path,2049)) return false;
+    STARTUPINFOW si{sizeof(si)};
+    si.lpDesktop=desktop.data();
+    si.dwFlags=STARTF_USESHOWWINDOW|STARTF_USESTDHANDLES;
+    si.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput=GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError=GetStdHandle(STD_ERROR_HANDLE);
+    si.wShowWindow=SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(path,cmd,nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&si,&pi)) return false;
+    CloseHandle(pi.hThread);
+    DWORD code{};
+    const bool ok=WaitForSingleObject(pi.hProcess,15000)==WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess,&code) && !code;
+    if (!ok) std::fprintf(stderr,"zone-name test process failed, exit %lu\n",code);
+    CloseHandle(pi.hProcess);
+    return ok;
+}
 void enumerate(Model& m) {
     EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR screen,HDC,LPRECT,LPARAM data)->BOOL {
         auto& screens=*reinterpret_cast<std::vector<HMONITOR>*>(data);
@@ -103,6 +123,122 @@ struct PanelTest {
     Surface& dock=app.dock_;
     Model& m=app.model_;
     std::wstring self;
+    void zoneName() {
+        app.settings_=settings.path.wstring();
+        app.work_={0,0,980,740};
+        m.width=980;m.height=740;m.desktopReady=true;
+        app.palette_.transparent=false;
+        app.animations_=false;
+        verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
+        verify(app.Create(dock,L"Lume.DockCheck.Dock",L""));
+        verify(app.Create(app.bar_,L"Lume.DockCheck.Bar",L""));
+        verify(app.Create(app.rail_,L"Lume.DockCheck.Rail",L""));
+        const auto count=m.zones.size();
+        auto wait=[&](auto done,std::source_location loc=std::source_location::current()) {
+            const auto deadline=GetTickCount64()+2500;
+            while (!done()) {
+                if (GetTickCount64()>=deadline) {
+                    auto h=app.input_.dialog.load();
+                    std::fprintf(stderr,"name=%p edit=%p visible=%d iconic=%d\n",h,GetDlgItem(h,102),IsWindowVisible(h),IsIconic(h));
+                    verify(false,loc);
+                }
+                MSG msg{};
+                while (PeekMessageW(&msg,app.board_.hwnd,WM_APP+11,WM_APP+11,PM_REMOVE)) DispatchMessageW(&msg);
+                Sleep(5);
+            }
+        };
+        auto exposed=[](HWND h) {
+            RECT r{};
+            return IsWindowVisible(h) && GetWindowRect(h,&r) &&
+                WindowFromPoint({(r.left+r.right)/2,(r.top+r.bottom)/2})==h;
+        };
+        auto shown=[&](std::source_location loc=std::source_location::current()) {
+            HWND dialog{};
+            wait([&] {
+                dialog=app.input_.dialog.load();
+                if (!dialog || IsIconic(dialog)) return false;
+                const auto edit=GetDlgItem(dialog,102);
+                GUITHREADINFO info{sizeof(info)};
+                const auto thread=GetWindowThreadProcessId(dialog,nullptr);
+                return thread!=GetCurrentThreadId() && GetGUIThreadInfo(thread,&info) &&
+                       info.hwndFocus==edit && exposed(edit);
+            },loc);
+            return dialog;
+        };
+        auto finish=[&](HWND dialog,int command) {
+            verify(PostMessageW(dialog,WM_COMMAND,command,0)!=FALSE);
+            wait([&]{return !app.input_.worker.joinable();});
+            verify(!IsWindow(dialog) && !app.input_.dialog);
+        };
+        app.OpenSettings();
+        verify(app.preferences_ && IsWindowVisible(app.settingsWindow_));
+        auto& view=*app.preferences_;
+        view.page=SettingsView::Page::Zones;
+        app.RefreshSettings();
+        auto row=std::ranges::find(view.rows,SettingsView::Option::NewZone,&SettingsView::Row::option);
+        verify(row!=view.rows.end() && row->enabled);
+        view.Scroll(view.limit);
+        const auto dpi=GetDpiForWindow(app.settingsWindow_);
+        const auto pt=at(row->area,dpi);
+        const auto point=MAKELPARAM(pt.x,pt.y-MulDiv(view.scroll,dpi,96));
+        SendMessageW(app.settingsWindow_,WM_LBUTTONDOWN,MK_LBUTTON,point);
+        SendMessageW(app.settingsWindow_,WM_LBUTTONUP,0,point);
+        verify(app.input_.worker.joinable());
+        auto dialog=shown();
+        const auto edit=GetDlgItem(dialog,102);
+        // 消息队列空闲后系统仍可能执行第一次显示，不能只检测到一帧可见。
+        Sleep(80);
+        verify(exposed(edit) && SendMessageW(edit,EM_GETSEL,0,0)==MAKELONG(0,4));
+        for (auto c:std::wstring_view(L"  测分区  ")) SendMessageW(edit,WM_CHAR,c,1);
+        SendMessageW(edit,EM_SETSEL,3,3);
+        ShowWindow(dialog,SW_HIDE);
+        verify(!IsWindowVisible(dialog));
+        app.ZoneName();
+        verify(shown()==dialog);
+        verify(SendMessageW(edit,EM_GETSEL,0,0)==MAKELONG(3,3));
+        ShowWindow(dialog,SW_SHOWMINNOACTIVE);
+        verify(IsIconic(dialog)!=FALSE);
+        app.ZoneName();
+        verify(shown()==dialog);
+        // 按队列顺序，在所有重复打开请求之后，从原光标位置继续输入。
+        for (int i=0;i<5;++i) app.ZoneName();
+        verify(PostMessageW(edit,WM_CHAR,L'试',1)!=FALSE);
+        finish(dialog,IDOK);
+        verify(m.zones.size()==count+1 && m.zones.at(firstCustom).title==L"测试分区");
+        const auto zone=app.zones_.at(firstCustom)->hwnd;
+        verify(app.active_ && exposed(zone));
+        app.ZoneName(firstCustom);
+        dialog=shown();
+        wchar_t text[64]{};
+        GetWindowTextW(dialog,text,64);
+        verify(std::wstring_view(text)==L"重命名分区");
+        GetDlgItemTextW(dialog,102,text,64);
+        verify(std::wstring_view(text)==L"测试分区");
+        verify(SetDlgItemTextW(dialog,102,L"最新分区")!=FALSE);
+        finish(dialog,IDOK);
+        verify(m.zones.size()==count+1 && m.zones.at(firstCustom).title==L"最新分区" && IsWindowVisible(zone));
+        app.Fire(app.board_,{{},Action::NewZone});
+        dialog=shown();
+        for (auto blank:{L"",L"   ",L" \u3000\u00a0 "}) {
+            verify(SetDlgItemTextW(dialog,102,blank)!=FALSE);
+            verify(!IsWindowEnabled(GetDlgItem(dialog,IDOK)));
+            SendMessageW(dialog,WM_COMMAND,IDOK,0);
+            verify(IsWindowVisible(dialog)!=FALSE);
+        }
+        verify(SetDlgItemTextW(dialog,102,L"有效名称") && IsWindowEnabled(GetDlgItem(dialog,IDOK)));
+        finish(dialog,IDCANCEL);
+        verify(m.zones.size()==count+1);
+        app.ZoneName(firstCustom);
+        dialog=shown();
+        verify(SetDlgItemTextW(dialog,102,L"取消重命名")!=FALSE);
+        verify(PostMessageW(dialog,WM_CLOSE,0,0)!=FALSE);
+        wait([&]{return !app.input_.worker.joinable();});
+        verify(!IsWindow(dialog) && m.zones.at(firstCustom).title==L"最新分区");
+        app.Save();
+        Model saved;
+        verify(saved.Load(app.settings_) && saved.zones.at(firstCustom).title==L"最新分区");
+        std::puts("hidden startup: zone created, refocused, renamed and cancelled");
+    }
     void screenEdges() {
         enumerate(m);
         verify(!m.displays.empty());
@@ -340,7 +476,7 @@ struct PanelTest {
 };
 } // namespace lume
 
-int wmain() {
+int wmain(int argc,wchar_t** argv) {
     using namespace lume;
     wchar_t name[100]{};
     if (GetEnvironmentVariableW(signalName,name,100)) {
@@ -353,8 +489,20 @@ int wmain() {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto original=GetThreadDesktop(GetCurrentThreadId());
     const auto id=L"Lume.DockCheck."+std::to_wstring(GetCurrentProcessId());
-    const auto desktop=CreateDesktopW(id.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
-    if (!desktop || !SetThreadDesktop(desktop)) return 77;
+    const bool names=argc==2 && std::wstring_view(argv[1])==L"--zone-name";
+    HDESK desktop{};
+    if (names) {
+        STARTUPINFOW si{sizeof(si)};
+        GetStartupInfoW(&si);
+        DWORD bytes{};
+        if (!(si.dwFlags&STARTF_USESHOWWINDOW) || si.wShowWindow!=SW_HIDE || !si.lpDesktop ||
+            !GetUserObjectInformationW(original,UOI_NAME,name,sizeof(name),&bytes) ||
+            !std::wstring_view(name).starts_with(L"Lume.DockCheck.") || std::wstring_view(name)!=si.lpDesktop) return 5;
+    } else {
+        desktop=CreateDesktopW(id.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+        if (!desktop || !SetThreadDesktop(desktop)) return 77;
+        if (!checkHiddenStartup(id)) return 6;
+    }
     // 本线程不需要文字输入，隔离输入法按需加载的异步窗口和图形资源。
     ImmDisableIME(GetCurrentThreadId());
     if (FAILED(OleInitialize(nullptr))) return 2;
@@ -366,16 +514,21 @@ int wmain() {
     if (!event || !SetEnvironmentVariableW(signalName,signal.c_str())) return 4;
     int code=0;
     try {
-        PanelTest{}.firstOpen();
-        checkMonitorFocus();
-        PanelTest{}.screenEdges();
-        for (int dpi:{96,120,144,192}) PanelTest{}.run(dpi,event);
+        if (names) PanelTest{}.zoneName();
+        else {
+            PanelTest{}.firstOpen();
+            checkMonitorFocus();
+            PanelTest{}.screenEdges();
+            for (int dpi:{96,120,144,192}) PanelTest{}.run(dpi,event);
+        }
     } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetEnvironmentVariableW(signalName,nullptr);
     CloseHandle(event);
     Gdiplus::GdiplusShutdown(token);
     OleUninitialize();
-    SetThreadDesktop(original);
-    CloseDesktop(desktop);
+    if (desktop) {
+        SetThreadDesktop(original);
+        CloseDesktop(desktop);
+    }
     return code;
 }

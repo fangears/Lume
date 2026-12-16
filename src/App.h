@@ -138,6 +138,7 @@ private:
         std::atomic<bool> canceled{};
         std::thread worker;
         int id{};
+        bool aboveBoard{};
     } input_;
     FrameClock clock_;
     HWND framedWindow_{};
