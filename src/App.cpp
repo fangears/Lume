@@ -196,6 +196,9 @@ void App::AddTrayIcon() {
 
 void App::ReleaseShell() {
     // 先交还桌面，再等待图标、文件、托盘等后台任务。
+    for (auto* s:{&board_,&overviewEdge_,&leftEdge_,&rightEdge_,&dock_,&bar_,&control_,&trayPanel_,&downloads_,&calendar_})
+        if (s->hwnd && IsWindowVisible(s->hwnd)) ShowWindow(s->hwnd,SW_HIDE);
+    for (auto& [id,zone]:zones_) if (zone->hwnd) ShowWindow(zone->hwnd,SW_HIDE);
     StopTransition();
     ClearPreviews();
     stageSpace_.Restore();

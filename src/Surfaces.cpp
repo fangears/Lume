@@ -73,7 +73,7 @@ void App::SetZoneStyle(ZoneStyle style) {
 }
 
 void App::RenderZones(const Surface* adjusted) {
-    if (drag_.source) return;
+    if (closing_ || preparing_!=Preparing::Ready || drag_.source) return;
     for (auto it=zones_.begin();it!=zones_.end();) {
         if (model_.zones.contains(it->first)) {++it; continue;}
         DestroyWindow(it->second->hwnd);
