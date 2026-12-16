@@ -119,6 +119,11 @@ struct MissionControl::Session {
         }
         if (moving) spread.Begin(0.,1.,226);
     }
+    void Settle() {
+        if (!spread.duration) return;
+        spread.duration=0;
+        for (auto& s:screens) s->Update(1.);
+    }
     void Prune() {
         bool changed=false;
         for (size_t i=0;i<items.size();++i) if (items[i].handle && !identities[i].Valid()) {
@@ -155,6 +160,8 @@ bool MissionControl::Session::Screen::Create(HMONITOR display,const DockPalette&
 }
 
 void MissionControl::Session::Screen::Arrange(int page) {
+    // 在按住期间关闭源窗口或切换页面，松手不能误选重排后的其他窗口或退出。
+    if (GetCapture()==window) ReleaseCapture();
     Clear();
     pressed=L::Empty;
     view.scope=session.scope;
@@ -346,10 +353,11 @@ LRESULT MissionControl::Session::Screen::Dispatch(HWND h,UINT msg,WPARAM w,LPARA
         break;
     case WM_MOUSELEAVE: tracking=false;Highlight(L::Empty);return 0;
     case WM_MOUSEWHEEL:
+        session.Settle();
         wheel+=GET_WHEEL_DELTA_WPARAM(w);
         if (std::abs(wheel)>=WHEEL_DELTA) {Page(wheel>0?-1:1);wheel%=WHEEL_DELTA;}
         return 0;
-    case WM_LBUTTONDOWN: pressed=hit();SetCapture(h);return 0;
+    case WM_LBUTTONDOWN: session.Settle();pressed=hit();SetCapture(h);return 0;
     case WM_LBUTTONUP: {
         if (GetCapture()!=h) return 0;
         const auto old=pressed;
@@ -358,7 +366,7 @@ LRESULT MissionControl::Session::Screen::Dispatch(HWND h,UINT msg,WPARAM w,LPARA
         return 0;
     }
     case WM_CAPTURECHANGED: pressed=L::Empty;return 0;
-    case WM_KEYDOWN: Key(UINT(w));return 0;
+    case WM_KEYDOWN: session.Settle();Key(UINT(w));return 0;
     case WM_RBUTTONUP: case WM_CLOSE: session.Finish();return 0;
     case WM_ACTIVATE:
         if (LOWORD(w)==WA_INACTIVE && !session.Owns(reinterpret_cast<HWND>(l))) session.Finish(-1,false);
@@ -414,7 +422,11 @@ bool MissionControl::Show(HWND owner,const Model& model,const DockPalette& palet
         UpdateWindow(h);
     }
     const HWND focus=(s.focused?s.focused:s.screens.front().get())->window;
-    SetForegroundWindow(focus);
+    if (!SetForegroundWindow(focus)) {
+        // 系统拒绝焦点时不能用全屏预览层遮住还在接收键盘输入的外部窗口。
+        const auto foreground=GetForegroundWindow();
+        if (foreground && !s.Owns(foreground)) {Close();return false;}
+    }
     if (s.spread.duration) s.spread.began=Clock::now();
     return true;
 }

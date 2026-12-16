@@ -133,6 +133,19 @@ private:
     DockPreview dockPreview_;
     Genie genie_;
     MissionControl mission_;
+    // 预览返回的窗口可能异步恢复。只合并这一个窗口的首次前台通知。
+    struct MissionReturn {
+        HWND handle{};
+        DWORD pid{},at{};
+        bool Consume(const WindowItem* foreground,DWORD now) {
+            if (!handle) return false;
+            if (now-at>800) {handle=nullptr;return false;}
+            if (!foreground || foreground->handle!=handle || foreground->processId!=pid) return false;
+            handle=nullptr;
+            return true;
+        }
+    } missionReturn_;
+    bool refreshAfterMission_{};
     std::array<int,2> missionHotkeys_{};
     bool BindMissionKey(int index,MissionKey key);
     void RecordMissionKey(MissionKey key);

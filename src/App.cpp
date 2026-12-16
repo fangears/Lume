@@ -645,7 +645,7 @@ bool App::DesktopTap::Recent(DWORD now,DWORD eventTime,SHORT primary,bool other,
 
 void App::RememberDesktopTap(DWORD eventTime) {
     // 只在外壳获得前台或鼠标捕获时查询一次。菜单、键盘切换和程序失焦不构成桌面点击。
-    if (!stage_.Enabled() || !model_.parkOnDesktop || switchingSpace_ || menuOpen_ || drag_.source || closing_) return;
+    if (!stage_.Enabled() || !model_.parkOnDesktop || switchingSpace_ || menuOpen_ || drag_.source || mission_.Active() || closing_) return;
     const bool swapped=GetSystemMetrics(SM_SWAPBUTTON)!=0;
     const auto button=GetAsyncKeyState(swapped?VK_RBUTTON:VK_LBUTTON);
     const bool other=(GetAsyncKeyState(swapped?VK_LBUTTON:VK_RBUTTON)&0x8000) ||
@@ -714,6 +714,8 @@ void App::RefreshWindows(bool force) {
     refreshQueued_=false;
     if (preparing_!=Preparing::Ready || drag_.source || menuOpen_) return;
     if (mission_.Active()) {mission_.CheckSources();return;}
+    // 预览层在前台时推迟了分区、程序坞和状态栏的重绘，取消预览时也要补一次。
+    if (refreshAfterMission_) {force=true;refreshAfterMission_=false;}
     const auto fg=GetForegroundWindow();
     const bool keepDesktop=desktopFront_ && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd ||
         fg==bar_.hwnd || fg==trayPanel_.hwnd || fg==dock_.hwnd ||
@@ -782,6 +784,7 @@ void App::RefreshWindows(bool force) {
             lastFrame_=bounds;
         }
     }
+    const bool returning=missionReturn_.Consume(focus!=next.end()?&*focus:nullptr,GetTickCount());
     const bool localChanged=model_.windows!=next;
     const bool remoteChanged=model_.otherWindows!=others;
     if (!force && !surfaceChange && !clicked && !localChanged && !remoteChanged) return;
@@ -795,7 +798,7 @@ void App::RefreshWindows(bool force) {
     RECT previousFrame{},arrival{};
     bool wasMinimized=false;
     const auto target=focus==next.end()?nullptr:focus->handle;
-    if (stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_ && (!screen || fitted) && !active_) {
+    if (!returning && stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_ && (!screen || fitted) && !active_) {
         const auto local=clicked?clicked:target?focus->monitor:nullptr;
         for (const auto& item:model_.windows) {
             if ((item.isActive || (clicked && item.stillOnStage && item.handle==priorWindow)) &&
@@ -805,7 +808,7 @@ void App::RefreshWindows(bool force) {
             }
             if (item.handle==target && !item.isActive) {
                 wasMinimized=item.isMinimized;
-                arrival=CardFor(item);
+                arrival=item.isMinimized && !item.stageParked?MinimizedIcon(item.handle):CardFor(item);
             }
         }
         if (local && stage_.Enabled()) {

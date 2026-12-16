@@ -49,6 +49,7 @@ void App::ShowMission(MissionScope scope) {
         else mission_.SetScope(scope);
         return;
     }
+    missionReturn_={};
     taskMenu_.canceled=true;
     if (active_) Board(false);
     Calendar(false);
@@ -73,12 +74,15 @@ void App::ShowMission(MissionScope scope) {
 void App::FinishMission(bool restore) {
     const auto result=mission_.Close(restore);
     if (closing_) return;
+    refreshAfterMission_=true;
     if (!switchingSpace_ && result.Valid() && space_.id==windows_.CurrentDesktop().id) {
         if (result.selected) {
             const auto& apps=model_.windows;
             const auto item=std::ranges::find(apps,result.window,&WindowItem::handle);
-            if (item!=apps.end() && item->processId==result.pid && result.Valid())
+            if (item!=apps.end() && item->processId==result.pid && result.Valid()) {
+                missionReturn_={item->handle,item->processId,GetTickCount()};
                 SwitchTo(dock_,int(item-apps.begin()),{},false,true,true);
+            }
         } else if (!IsIconic(result.window)) {
             // 取消时只归还焦点，避免改变手动移动过的窗口位置或展开最小化窗口。
             SetForegroundWindow(result.window);

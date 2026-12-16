@@ -163,10 +163,16 @@ void test() {
         SendMessageW(h,WM_KEYDOWN,VK_RETURN,0);
         close(items[4].handle);
     }
-    h=open(MissionScope::All,true);
+    check(preview.Show(owner,m,palette,MissionScope::All,true));
+    h=host(primary);
+    check(preview.Moving());
+    SendMessageW(h,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(1,1));
+    check(!preview.Moving() && GetCapture()==h);
     check(DestroyWindow(items[1].handle)!=FALSE);
     items[1].handle=nullptr;
     preview.CheckSources();
+    SendMessageW(h,WM_LBUTTONUP,0,MAKELPARAM(1,1));
+    check(!GetCapture() && preview.Active());
     SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
     SendMessageW(h,WM_KEYDOWN,VK_RETURN,0);
     close(items[2].handle);
