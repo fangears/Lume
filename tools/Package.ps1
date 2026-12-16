@@ -2,13 +2,15 @@
 param(
     [string]$MakeNsis,
     [string]$OutputDirectory,
-    [switch]$Verify
+    [switch]$Verify,
+    [string]$PayloadPath
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$payload = Join-Path $root 'dist\Lume.exe'
-if (!(Test-Path -LiteralPath $payload -PathType Leaf)) { throw '请先运行项目根目录的 build.ps1。' }
+if (!$PayloadPath) { $PayloadPath = Join-Path $root 'dist\Lume.exe' }
+if (!(Test-Path -LiteralPath $PayloadPath -PathType Leaf)) { throw '未找到待打包的主程序，请先构建。' }
+$payload = (Get-Item -LiteralPath $PayloadPath).FullName
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'dist\release' }
 $output = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
 $packaging = Join-Path $root 'packaging'

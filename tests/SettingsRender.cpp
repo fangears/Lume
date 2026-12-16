@@ -54,7 +54,7 @@ bool updates(const std::filesystem::path& out,const Model& m) {
     u.checked=L"今天  10:36";
     u.installed=true;
     if (!sample(L"updates-current.png",Current)) return false;
-    u.version=L"0.13.0";
+    u.version=L"0.14.0";
     u.progress=64;
     if (!sample(L"updates.png",Available) || !sample(L"updates-night.png",Available,824,610,192,true) ||
         !sample(L"updates-compact.png",Available,480,370,120,false,true) ||
@@ -83,6 +83,8 @@ bool taskMenu(const std::filesystem::path& path,int dpi,bool dark) {
     window.isActive=false;
     window.handle=reinterpret_cast<HWND>(UINT_PTR{2});
     window.title=L"项目排期与活动准备资料（示例网页） - Google Chrome";
+    model.systemHidden=true;
+    if (!model.AddPin(DockTarget::From(app))) return false;
     model.SetWindows({app,window});
     const auto layout=model.Dock();
     auto b=std::ranges::find(layout.buttons,0,&Button::dockSlot);
