@@ -392,6 +392,7 @@ void DirectoryChanges() {
 void TestDockMotion();
 void TestTransition();
 void GenieTests();
+void MissionTests();
 void TestGlassSource();
 void TestDockGlass();
 void TestFrameClock();
@@ -405,7 +406,7 @@ void TestDockTargets();
 void TestDockReorder();
 int main() {
     const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    try { Layouts(); ZoneSettings(); MotionTests(); TestDockMotion(); TestTransition(); GenieTests(); TestGlassSource(); TestDockGlass(); TestScreenLayout(); TestStageView(); TestTopPanels(); TestUpdateView(); TestTrayService(); TestContextMenus(); TestDockTargets(); TestDockReorder(); TestFrameClock(); WindowRecovery(); DirectoryChanges(); Services(); TestVirtualDesktops(); TestStageManager(); }
+    try { Layouts(); ZoneSettings(); MotionTests(); TestDockMotion(); TestTransition(); GenieTests(); MissionTests(); TestGlassSource(); TestDockGlass(); TestScreenLayout(); TestStageView(); TestTopPanels(); TestUpdateView(); TestTrayService(); TestContextMenus(); TestDockTargets(); TestDockReorder(); TestFrameClock(); WindowRecovery(); DirectoryChanges(); Services(); TestVirtualDesktops(); TestStageManager(); }
     catch (const std::exception& e) { std::cerr<<e.what()<<"\n"; return 1; }
     if (SUCCEEDED(hr)) CoUninitialize();
     std::cout<<"Passed\n";
