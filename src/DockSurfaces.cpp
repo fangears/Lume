@@ -143,6 +143,7 @@ void App::DockEdges(bool show) {
 }
 
 void App::HideDock(Surface& s) {
+    dockPreview_.Hide();
     DockEdges(false);
     if (s.pointer.hot>=0) SetHot(s,-1);
     s.motion.Clear();

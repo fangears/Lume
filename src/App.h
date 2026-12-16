@@ -3,6 +3,7 @@
 #include "TaskMenu.h"
 #include "Motion.h"
 #include "DockMotion.h"
+#include "DockPreview.h"
 #include "DockReorder.h"
 #include "DockGlass.h"
 #include "SettingsView.h"
@@ -126,6 +127,7 @@ private:
     BarSpace bars_;
     StageSpace stageSpace_;
     FontCache fonts_;
+    DockPreview dockPreview_;
     DockPalette palette_;
     std::thread glassWorker_;
     std::thread iconWorker_;

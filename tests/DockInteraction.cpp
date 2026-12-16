@@ -675,6 +675,40 @@ struct PanelTest {
                !IsWindowVisible(app.overviewEdge_.hwnd));
         app.PlaceDock(dock,m.Dock(),true);
     }
+    void minimizedPreview() {
+        setup(144);
+        WindowItem src;
+        src.title=L"窗口预览测试";
+        src.handle=CreateWindowExW(0,L"STATIC",src.title.c_str(),WS_OVERLAPPEDWINDOW,
+                                    120,100,640,480,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        verify(src.handle!=nullptr);
+        GetWindowThreadProcessId(src.handle,&src.processId);
+        ShowWindow(src.handle,SW_SHOWMINNOACTIVE);
+        src.isMinimized=true;
+        auto& p=app.dockPreview_;
+        for (int scale:{96,120,144,192}) {
+            for (int x:{0,640,1280}) {
+                const auto fg=GetForegroundWindow();
+                verify(p.Show(dock.hwnd,src,{x,675},{0,0,1280,720},scale,x==0,app.fonts_));
+                RECT r{};
+                verify(GetWindowRect(p.Window(),&r) && IsWindowVisible(p.Window()) &&
+                       r.left>=0 && r.right<=1280 && r.top>=0 && r.bottom<675 && r.right>r.left);
+                verify(IsIconic(src.handle) && GetForegroundWindow()==fg);
+                const auto old=p.Window();
+                p.Hide();
+                verify(!p.Window() && !IsWindow(old));
+            }
+        }
+        ++src.processId;
+        verify(!p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        --src.processId;
+        src.stageParked=true;
+        verify(!p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        src.stageParked=false;
+        ShowWindow(src.handle,SW_SHOWNOACTIVATE);
+        verify(!p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        DestroyWindow(src.handle);
+    }
     void appMenu() {
         setup(120);
         WindowItem w;
@@ -873,6 +907,7 @@ int wmain(int argc,wchar_t** argv) {
             PanelTest{}.firstOpen();
             PanelTest{}.startupChecks();
             PanelTest{}.appMenu();
+            PanelTest{}.minimizedPreview();
             checkMonitorFocus();
             PanelTest{}.screenEdges();
             for (int dpi:{96,120,144,192}) PanelTest{}.zoneDrag(dpi);

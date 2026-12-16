@@ -194,6 +194,7 @@ void App::AddTrayIcon() {
 
 void App::ReleaseShell() {
     // 先交还桌面，再等待图标、文件、托盘等后台任务。
+    dockPreview_.Hide();
     for (auto* s:{&board_,&overviewEdge_,&leftEdge_,&rightEdge_,&dock_,&bar_,&control_,&trayPanel_,&downloads_,&calendar_})
         if (s->hwnd && IsWindowVisible(s->hwnd)) ShowWindow(s->hwnd,SW_HIDE);
     for (auto& [id,zone]:zones_) if (zone->hwnd) ShowWindow(zone->hwnd,SW_HIDE);
@@ -822,6 +823,7 @@ int App::IndexAt(const Surface& s,POINT p) const {
 }
 void App::SetHot(Surface& s,int index) {
     if (s.pointer.hot==index) return;
+    if (&s==&dock_) dockPreview_.Hide();
     auto t=tooltip(board_.hwnd);
     SendMessageW(tip_,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&t));
     KillTimer(board_.hwnd,TipDelay);
@@ -1143,6 +1145,11 @@ void App::Timer(UINT_PTR timer) {
             auto pos=(b.icon.w?b.icon:b.box).pixels(s.Scale(dpi_));
             POINT pt{pos.left,pos.top};
             ClientToScreen(s.hwnd,&pt);
+            if (&s==&dock_ && b.action==Action::RestoreWindow && s.pointer.pressed<0) {
+                const auto* item=model_.DockItem(b.index);
+                POINT anchor{pt.x+(pos.right-pos.left)/2,std::min(pt.y,dockBounds_.top)};
+                if (item && dockPreview_.Show(s.hwnd,*item,anchor,work_,dpi_,palette_.dark,fonts_)) return true;
+            }
             if (TraySurface(s.view) || s.view==View::Board) pt.y+=pos.bottom-pos.top+6;
             else pt.y-=MulDiv(36,s.Scale(dpi_),96);
             SendMessageW(tip_,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&t));
@@ -1369,6 +1376,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         break;
     case WM_LBUTTONDOWN:
         taskMenu_.canceled=true;
+        dockPreview_.Hide();
         if (TraySurface(s.view)) {trayDouble_=false;lastTrayId_=0;}
         Press(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
         return 0;
@@ -1417,6 +1425,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         break;
     case WM_RBUTTONDOWN:case WM_RBUTTONDBLCLK: {
         taskMenu_.canceled=true;
+        dockPreview_.Hide();
         if (!TraySurface(s.view)) break;
         lastTrayId_=0;
         rightPress_={&s};
