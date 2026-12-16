@@ -1,4 +1,4 @@
-#include "Model.h"
+#include "ZoneSnap.h"
 #include <shlwapi.h>
 #include <algorithm>
 #include <cstdio>
@@ -18,6 +18,34 @@ constexpr Preference preferences[]{
     {L"autoUpdate",&Model::autoUpdate}
 };
 int columns(int width) { return std::max(1,(width-20)/88); }
+
+int zoneTop(const Model& m) {
+    // 仅在用户打开管理工具栏时临时让位，普通桌面不预留工具栏高度。
+    return m.overlay?m.BoardBounds().bottom()+gap:ZoneTopInset(m.width);
+}
+
+void makeRoomForToolbar(const Model& m,std::vector<Layout>& layouts) {
+    // 手动排好的整列临时下移时，不能让第一行盖住下一行的标题。
+    // 只推开原来上下分离的分区，不改变用户主动重叠的其他位置和保存顺序。
+    struct Entry {int top;Box* box;};
+    std::vector<Entry> rows;
+    rows.reserve(layouts.size());
+    const int top=ZoneTopInset(m.width);
+    const int bottom=m.ClampZone({0,0,m.width,m.height}).bottom();
+    for (auto& l:layouts)
+        rows.push_back({std::clamp(m.zones.at(l.zone).placement.y,top,l.bounds.y),&l.bounds});
+    std::ranges::sort(rows,{},&Entry::top);
+    for (size_t i=0;i<rows.size();++i) {
+        const auto [old,a]=rows[i];
+        if (a->y==old) continue;
+        for (size_t j=i+1;j<rows.size();++j) {
+            const auto [next,b]=rows[j];
+            const int distance=next-old-a->h;
+            if (distance<0 || b->x>=a->right() || b->right()<=a->x) continue;
+            b->y=std::max(b->y,std::min(bottom-b->h,a->bottom()+std::min(gap,distance)));
+        }
+    }
+}
 
 int category(const DesktopItem& file) {
     for (int id=1;id<firstCustom;++id)
@@ -156,12 +184,13 @@ void Model::Arrange() {
 
 Box Model::ClampZone(Box rect,bool folded) const {
     const int w=std::max(1,width-24);
-    const int h=std::max(1,height-80-(!showDock || dockBottom>height?12:74));
+    const int top=zoneTop(*this);
+    const int h=std::max(1,height-top-(!showDock || dockBottom>height?12:74));
     rect.w=std::clamp(rect.w,std::min(w,224),w);
     rect.h=std::clamp(rect.h,std::min(h,header+row+foot),h);
     rect.x=std::clamp(rect.x,12,12+w-rect.w);
     // 叠放时只需让标题留在工作区内。保留完整高度，展开时重新约束位置。
-    rect.y=std::clamp(rect.y,80,80+h-(folded?std::min(h,header):rect.h));
+    rect.y=std::clamp(rect.y,top,top+h-(folded?std::min(h,header):rect.h));
     return rect;
 }
 
@@ -218,7 +247,9 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
             layout.collapsed=zone.folded;
             if (zone.folded) layout.bounds.h=header;
         } else result.push_back(ZoneView(zone,rect));
-        auto taken=result.back().bounds;
+        return result.back().bounds;
+    };
+    auto occupy=[&](Box taken) {
         if (mirror) taken.x=width-taken.right();
         used.insert(std::ranges::lower_bound(used,taken.y,{},&Box::y),taken);
         return taken;
@@ -229,10 +260,12 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
         if (zone.placement.w) place(zone,ClampZone(zone.placement,zone.folded));
         else automatic.push_back(&zone);
     }
+    if (overlay && result.size()>1) makeRoomForToolbar(*this,result);
     if (automatic.empty()) return result;
-    const int left=width>840?30:12;
+    for (const auto& l:result) occupy(l.bounds);
+    const int left=ZoneSideInset(width),top=zoneTop(*this);
     const int bottom=height-(!showDock || dockBottom>height?16:76);
-    const int available=std::max(1,bottom-80);
+    const int available=std::max(1,bottom-top);
     const int maxWidth=width-left*2;
     const int n=static_cast<int>(automatic.size());
     const int lanes=std::max(1,std::min({n,(maxWidth+gap)/(224+gap),
@@ -265,7 +298,7 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
         for (auto x:xs) {
             const int span=std::min(w,width-x-12);
             if (span<224 || bestScore>=span*pref) break;
-            int y=80;
+            int y=top;
             auto consider=[&](int end) {
                 if (end-y<minimum) return;
                 const int h=zone->folded?header:std::min(pref,end-y);
@@ -282,12 +315,13 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
         }
         if (bestScore<0) {
             // 极窄屏或大量分区时错开标题，仍能拖出或从菜单定位。
-            best=ClampZone({left+stride,80+stride,w,std::min(pref,header+foot+row*2)});
+            best=ClampZone({left+stride,top+stride,w,std::min(pref,header+foot+row*2)});
             stride+=36;
         }
         auto mirrored=best;
         if (mirror) mirrored.x=width-best.right();
-        beside(place(*zone,mirrored));
+        const auto bounds=place(*zone,mirrored);
+        beside(occupy(bounds));
     }
     return result;
 }

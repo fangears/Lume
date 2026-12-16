@@ -3,6 +3,13 @@
 
 namespace lume {
 
+// 坐标原点已在状态栏下方。普通桌面的顶边与分区间距一致，窄屏沿用较小的侧边距。
+constexpr int ZoneSideInset(int width) {return width>840?30:12;}
+constexpr int ZoneTopInset(int width) {
+    const int side=ZoneSideInset(width);
+    return side<zoneGap?side:zoneGap;
+}
+
 // 一次分区拖动只读取一次邻居的可见矩形。预览用逻辑坐标，松手前不改变布局设置。
 class ZoneSnap final {
 public:

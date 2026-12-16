@@ -43,7 +43,7 @@ void edges() {
     expect(to(608,145)==Box{600,136,300,200});
     expect(to(687,600)==Box{680,604,300,200});
     expect(to(291,700)==Box{291,700,300,200}); // 远处分区不干扰。
-    expect(to(-500,-500)==Box{12,80,300,200});
+    expect(to(-500,-500)==Box{12,zoneGap,300,200});
     expect(to(5000,5000)==Box{1288,726,300,200});
     expect(source.placement==start);
     expect(!drag.Finish(m,true) && source.placement==start);
@@ -161,6 +161,95 @@ void keepAdaptive() {
     expect(m.zones.at(anchor).placement==find(before,anchor).bounds);
     expect(!m.zones.at(last).placement.w && find(m.Zones(),last).bounds==find(before,last).bounds);
 }
+void topInset() {
+    for (const int width:{2560,1280,841,840,420,240}) for (const bool right:{false,true}) {
+        Model m;
+        m.width=width;
+        m.height=900;
+        m.stageMode=true;
+        m.stageDisplays={{nullptr,123,L"主屏"}};
+        m.SetStagePosition(0,right?StageSide::Right:StageSide::Left);
+        const int id=m.AddZone(L"示例");
+        const int side=width>840?30:12,top=width>840?zoneGap:12;
+        const auto first=find(m.Zones(),id).bounds;
+        expect(first.y==top && (right?first.x:width-first.right())==side);
+        expect(m.ClampZone({}).y==top && m.ClampZone({0,0,width,m.height}).bottom()==m.height-74);
+        m.showMenuBar=m.showDock=false;
+        expect(find(m.Zones(true),id).bounds==first);
+        expect(m.ClampZone({0,0,width,m.height}).bottom()==m.height-12);
+        for (int dpi:{96,120,144,168,192,240})
+            expect(first.pixels(dpi).top==MulDiv(top,dpi,96));
+
+        auto& z=m.zones.at(id);
+        z.placement={first.x,300,first.w,first.h};
+        auto drag=begin(m,id);
+        expect(drag.Preview(0,top+6-300)==first);
+        expect(drag.Preview(0,top+13-300)==first);
+        expect(drag.Preview(0,top+20-300).y==top+20);
+        expect(drag.Preview(0,-900)==first && drag.Finish(m,false));
+        expect(z.placement==first && find(m.Zones(),id).bounds==first);
+        z.folded=true;
+        expect(find(m.Zones(),id).bounds.y==top);
+        m.overlay=true;
+        const int panelTop=m.Board().bounds.bottom()+zoneGap;
+        expect(find(m.Zones(),id).bounds.y==panelTop && z.placement==first);
+        m.overlay=false;
+        expect(find(m.Zones(),id).bounds.y==top && z.placement==first);
+    }
+}
+void manageZones() {
+    Model m;
+    m.width=1600;
+    m.height=900;
+    const int fixed=m.AddZone(L"自定"),moving=m.AddZone(L"移动"),automatic=m.AddZone(L"自动");
+    auto& a=m.zones.at(fixed);
+    auto& b=m.zones.at(moving);
+    const auto original=a.placement=Box{620,40,320,160};
+    b.placement={80,330,300,146};
+    const auto before=m.Zones(true);
+    m.overlay=true;
+    const int top=m.Board().bounds.bottom()+zoneGap;
+    for (const auto& l:m.Zones()) expect(l.bounds.y>=top);
+    expect(a.placement==original && !m.zones.at(automatic).placement.w);
+    m.overlay=false;
+    expect(m.Zones(true)==before);
+    m.overlay=true;
+    auto drag=begin(m,moving);
+    expect(drag.Preview(20,-1000).y==top && drag.Finish(m,false));
+    expect(find(m.Zones(),moving).bounds.y==top && a.placement==original);
+    expect(!m.zones.at(automatic).placement.w);
+    auto resize=begin(m,fixed,true);
+    expect(resize.Preview(15,27).y==top && resize.Finish(m,false));
+    m.overlay=false;
+    expect(find(m.Zones(),moving).bounds==Box{100,zoneGap,300,146});
+    expect(a.placement==Box{620,40,335,187} && find(m.Zones(),fixed).bounds==a.placement);
+}
+void manageStack() {
+    Model m;
+    const int last=m.AddZone(L"末行"),first=m.AddZone(L"首行"),second=m.AddZone(L"叠放");
+    const int separate=m.AddZone(L"旁列");
+    m.zones.at(first).placement={480,zoneGap,320,146};
+    m.zones.at(second).placement={480,zoneGap+146+zoneGap,320,146};
+    m.zones.at(second).folded=true;
+    m.zones.at(last).placement={480,m.zones.at(second).placement.y+50+zoneGap,320,146};
+    m.zones.at(separate).placement={80,150,320,146};
+    const auto before=m.Zones();
+    m.overlay=true;
+    const auto editing=m.Zones();
+    for (const auto& l:m.Zones(true)) expect(find(editing,l.zone).bounds==l.bounds);
+    expect(find(editing,first).bounds.y==m.Board().bounds.bottom()+zoneGap);
+    expect(find(editing,first).bounds.bottom()+zoneGap==find(editing,second).bounds.y);
+    expect(find(editing,second).bounds.bottom()+zoneGap==find(editing,last).bounds.y);
+    expect(find(editing,separate).bounds==find(before,separate).bounds);
+    auto size=begin(m,last,true);
+    expect(size.Preview(40,20).y==find(editing,last).bounds.y && size.Finish(m,false));
+    m.overlay=false;
+    for (const auto& l:m.Zones()) {
+        auto expected=find(before,l.zone).bounds;
+        if (l.zone==last) {expected.w+=40;expected.h+=20;}
+        expect(l.bounds==expected);
+    }
+}
 void limitedSpace() {
     Model m;
     m.autoZones=true;
@@ -170,16 +259,17 @@ void limitedSpace() {
     const auto neighbor=find(m.Zones(true),1).bounds;
     auto drag=begin(m,id);
     // 只剩 12 个逻辑像素的空间，优先保住分区大小与可见范围。
-    const auto left=drag.Preview(-82,-344);
-    expect(left==Box{12,80,472,146} && left.right()+12==neighbor.x);
+    const auto left=drag.Preview(-82,neighbor.y+4-428);
+    expect(left==Box{12,zoneGap,472,146} && left.right()+12==neighbor.x);
     expect(drag.Finish(m,false));
     const auto settled=m.Zones();
     expect(find(settled,id).bounds==left && find(settled,1).bounds==neighbor);
 
     m.width=240;
     m.height=280;
+    m.zones.at(id).placement.y=0;
     auto resize=begin(m,id,true);
-    expect(resize.Preview(200,-200)==Box{12,80,216,126});
+    expect(resize.Preview(200,-200)==Box{12,12,216,146});
     expect(!resize.Finish(m,false));
 }
 }
@@ -189,5 +279,8 @@ void TestZoneSnap() {
     automaticColumns(false);
     automaticColumns(true);
     keepAdaptive();
+    topInset();
+    manageZones();
+    manageStack();
     limitedSpace();
 }

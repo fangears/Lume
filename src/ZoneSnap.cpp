@@ -80,6 +80,8 @@ Box ZoneSnap::Preview(int dx,int dy) {
         x.consider(b.x,b.right(),raw.w,vertical,resize_);
         y.consider(b.y,b.bottom(),raw.h,horizontal,resize_);
     }
+    // 没有相邻分区时也能贴齐顶边。单纯横移或调整大小时保持原有纵坐标。
+    if (!resize_ && dy && y.target<0) y.offer(top,alignRange,0);
     const int px=x.apply(heldX_),py=y.apply(heldY_);
     current_=resize_?Box{start.x,start.y,px-start.x,py-start.y}:Box{px,py,start.w,start.h};
     return current_;
@@ -91,8 +93,16 @@ bool ZoneSnap::Finish(Model& m,bool cancel) {
         source.browse=browse_;
         return false;
     }
+    const auto previous=source.placement;
     source.placement=current_;
     if (expandedHeight_) source.placement.h=expandedHeight_;
+    if (m.overlay) {
+        // 管理工具栏下的首行就是桌面顶边。只横移或缩放时保留先前的手动纵坐标，
+        // 其余自动分区可能因工具栏临时换行，不能把这些临时坐标写回桌面。
+        if (previous.w && current_.y==initial_.y) source.placement.y=previous.y;
+        else if (current_.y==area_.y) source.placement.y=ZoneTopInset(m.width);
+        return true;
+    }
     // 只固定会跳位且没有被主动覆盖的邻居。预演不创建文件按钮或改变滚动状态。
     auto automatic=[&](const Peer& p) {
         const auto it=m.zones.find(p.id);
