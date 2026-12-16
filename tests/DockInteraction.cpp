@@ -148,7 +148,7 @@ void checkMonitorFocus() {
         }
         m.PreserveFront(next,nullptr,false);
         m.SetWindows(std::move(next));
-        verify(m.Dock().count==2);
+        verify(m.DockCount()==2 && m.Dock().count==2+int(m.minimized.size()));
         for (int i=0;i<2;++i) {
             const auto screen=m.displays[i];
             const auto rail=m.Rail(true,screen,640);
@@ -667,7 +667,7 @@ struct PanelTest {
         ShowWindow(h,SW_SHOWMINNOACTIVE);
         verify(IsIconic(h)!=FALSE && app.refreshQueued_);
         app.Timer(App::WindowsRefresh);
-        verify(m.minimized==std::vector<int>{0} && !m.DockCount());
+        verify(m.minimized==std::vector<int>{0} && m.DockCount()==1 && m.DockWindow(0)==0);
         app.desktopFront_=true;
         app.Render();
         verify(app.zonesFront_);

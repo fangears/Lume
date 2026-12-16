@@ -270,7 +270,7 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
             g.action=Action::Switch;
             g.image=m.DockIcon(b.index);
         }
-        g.mark=b.action==Action::Switch && !m.DockItem(b.index)->stageParked;
+        g.mark=b.action==Action::Switch;
         auto glyph=b.icon;
         if (glyph.w<=0) {
             int size=i==state.hot?17:14;
@@ -314,15 +314,16 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
     };
     auto indicator=[&](int cx,bool active) {
         const double radius=(active?2.30:2.02)*dpi/96.;
-        const int distance=static_cast<int>(std::ceil(radius+1));
+        const int distance=static_cast<int>(std::ceil(radius+1.5*dpi/96.));
         const int cy=plate.bottom-MulDiv(l.viewport.h<60?5:6,dpi,96);
-        const auto ink=bright_?0xff17202a:0xfff9fcff;
+        // 始终用白点表示运行状态，浅色底板增加一圈柔和的暗边。
         for (int y=std::max(0,cy-distance);y<std::min(h_,cy+distance);++y)
             for (int x=std::max(left_,cx-distance);x<std::min(right_,cx+distance);++x) {
                 const double a=x+.5-cx,b=y+.5-cy;
-                const auto alpha=tone((active?237:194)*std::clamp(radius+.5-std::sqrt(a*a+b*b),0.,1.));
+                const double cover=radius+.5-std::sqrt(a*a+b*b);
                 auto& p=canvas_[y*stride_+x];
-                p=mix(p,ink,alpha);
+                if (bright_) p=mix(p,0xff132437,tone(108*std::clamp(cover+.95*dpi/96.,0.,1.)));
+                p=cover>=1.?0xffffffff:mix(p,0xffffffff,tone(255*cover));
             }
     };
     // 先铺连续的透明命中区，再绘制图标，避免在间隙处反复触发鼠标离开。

@@ -111,7 +111,8 @@ void Model::UpdatePrimaryDock() {
         if (size_t(i)>=windows.size()) return 0;
         if (w.isActive && !w.isMinimized) return 6;
         if (w.stillOnStage && !w.isMinimized) return 5;
-        return 1+int(OnScreen(w,primaryDock_))+2*int(!w.isMinimized);
+        if (w.isMinimized) return w.stageParked?2:1;
+        return 3+int(OnScreen(w,primaryDock_));
     };
     auto prefer=[&](int candidate,int current) {
         if (current<0) return true;
@@ -130,11 +131,9 @@ void Model::UpdatePrimaryDock() {
         const int i=found->second;
         const auto& w=*DockItem(i);
         const bool local=size_t(i)<windows.size();
-        const bool parked=local && stageMode && w.stageParked;
-        const bool small=local && MinimizedInDock(w);
-        if (small) minimized.push_back(i);
+        // 运行标记属于应用。手动最小化另有单窗还原入口，台前调度收起时只保留应用图标。
+        if (local && MinimizedInDock(w)) minimized.push_back(i);
         if (explorerPath(w.exePath)) {
-            if (small || parked) continue;
             if (prefer(i,explorer)) explorer=i;
             continue;
         }
@@ -143,7 +142,6 @@ void Model::UpdatePrimaryDock() {
             if (prefer(i,pinned->window)) pinned->window=i;
             continue;
         }
-        if (small || parked) continue;
         auto app=std::ranges::find_if(dockApps,[&](int other){return SameApp(w,*DockItem(other));});
         if (app==dockApps.end()) dockApps.push_back(i);
         else if (prefer(i,*app)) *app=i;

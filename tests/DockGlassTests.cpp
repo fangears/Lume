@@ -32,6 +32,53 @@ struct Host {
         std::fill_n(pixels,count,0xff1e4057u);
     }
 };
+void dots(int dpi,bool dark) {
+    Model m;
+    m.stageMode=true;
+    m.width=900;
+    m.height=140;
+    m.AddPin({L"C:\\Demo\\Exit.exe",{},L"已退出"});
+    m.AddPin({L"C:\\Demo\\Pin.exe",{},L"常驻"});
+    std::vector<WindowItem> apps;
+    for (const auto* exe:{L"explorer",L"Pin",L"Running",L"Front",L"Small"}) {
+        auto& w=apps.emplace_back();
+        w.processId=static_cast<DWORD>(apps.size());
+        w.handle=reinterpret_cast<HWND>(apps.size());
+        w.exePath=L"C:\\Demo\\"+std::wstring(exe)+L".exe";
+        w.stageParked=apps.size()<4;
+        w.isMinimized=w.stageParked || apps.size()==5;
+        w.isActive=apps.size()==4;
+    }
+    m.SetWindows(apps);
+    DockGlass glass;
+    DockPalette palette;
+    palette.transparent=false;
+    palette.dark=dark;
+    const auto w=MulDiv(m.width,dpi,96),h=MulDiv(m.height,dpi,96);
+    Host host(w,h);
+    auto draw=[&](int expected) {
+        const auto l=m.Dock();
+        const auto rect=l.bounds.pixels(dpi);
+        host.Clear();
+        if (!glass.DrawTo(host.dc,{rect.left,rect.top},dpi,m,l,{},palette))
+            throw std::runtime_error("运行标记绘制失败");
+        GdiFlush();
+        const int y=rect.bottom-MulDiv(6,dpi,96);
+        int count=0;
+        for (auto& b:l.buttons) {
+            const int x=MulDiv(l.bounds.x+b.icon.x+b.icon.w/2,dpi,96);
+            const bool white=(host.pixels[y*w+x]&0xffffff)==0xffffff;
+            if (white!=(b.action==Action::Switch)) throw std::runtime_error("运行中的应用应各有一个白点");
+            count+=white;
+        }
+        if (count!=expected) throw std::runtime_error("运行标记数量错误");
+    };
+    draw(5);
+    apps.erase(apps.begin(),apps.begin()+2);
+    m.SetWindows(apps);
+    draw(3);
+}
+
 void compare(int dpi,bool crowded) {
     Model m;
     m.width=crowded?760:920;
@@ -230,6 +277,7 @@ void TestDockGlass() {
     if (Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok)
         throw std::runtime_error("初始化图形库失败");
     try {
+        for (int dpi:{96,120,144,192}) for (bool dark:{false,true}) dots(dpi,dark);
         compare(96,false);
         compare(120,true);
         compare(144,false);

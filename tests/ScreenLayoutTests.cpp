@@ -71,7 +71,8 @@ void CheckStacks(HMONITOR a,HMONITOR b) {
     CheckScreen(m.minimized==std::vector<int>{2,4});
     const auto dock=m.Dock();
     CheckScreen(std::ranges::count(dock.buttons,Action::RestoreWindow,&Button::action)==2);
-    CheckScreen(m.dockApps==std::vector<int>{3});
+    CheckScreen(m.dockApps==std::vector<int>{0,3});
+    CheckScreen(Switches(dock)==std::vector<int>{0,3});
     const auto stack=m.Rail(true,a,650,0,nullptr,one.handle);
     CheckScreen(stack.membersOnly && Switches(stack)==std::vector<int>{0,1});
     CheckScreen(Switches(m.Rail(true,a,110,1,nullptr,one.handle))==std::vector<int>{1});
@@ -334,7 +335,7 @@ void TestScreenLayout() {
         CheckScreen(empty.bounds==Box{} && empty.buttons.empty() && !empty.count);
     }
     m.displays={second,first,third};
-    CheckScreen(Switches(m.Dock())==std::vector<int>{7,4,6} && m.explorer==7);
+    CheckScreen(Switches(m.Dock())==std::vector<int>{7,4,3,6} && m.explorer==7);
     m.SetWindows({apps[0],apps[4]});
     for (bool automatic:{false,true}) {
         m.showDock=automatic;
