@@ -67,6 +67,71 @@ void resizeHandles() {
         z.folded=false;
     }
 }
+void resizeDirections(bool overlay) {
+    Model m;
+    m.width=1600;m.height=1000;m.overlay=overlay;
+    const int id=m.AddZone(L"项目");
+    auto& z=m.zones.at(id);
+    const Box start{420,320,400,300};
+    const auto area=m.ClampZone({0,0,m.width,m.height});
+    for (const auto& [code,x,y,cursor]:handles) {
+        z.placement=start;
+        auto drag=begin(m,id,code);
+        // 横向拖动竖边时，鼠标上下漂移不改变高度。拖上、下边时同理。
+        expect(drag.Preview(x?0:300,y?0:-400)==start);
+        const auto small=drag.Preview(-x*4000,-y*4000);
+        expect(small.w==(x?224:start.w) && small.h==(y?146:start.h));
+        const auto large=drag.Preview(x*4000,y*4000);
+        expect(large.x==(x<0?area.x:start.x) && large.right()==(x>0?area.right():start.right()));
+        expect(large.y==(y<0?area.y:start.y) && large.bottom()==(y>0?area.bottom():start.bottom()));
+        const auto resized=drag.Preview(39,-27);
+        expect(resized==Box{start.x+(x<0?39:0),start.y-(y<0?27:0),start.w+39*x,start.h-27*y});
+        for (const auto& b:{small,large,resized}) for (int dpi:{96,120,144,168,192,240}) {
+            const auto from=start.pixels(dpi),to=b.pixels(dpi);
+            if (x<=0) expect(from.right==to.right);
+            if (x>=0) expect(from.left==to.left);
+            if (y<=0) expect(from.bottom==to.bottom);
+            if (y>=0) expect(from.top==to.top);
+        }
+        expect(z.placement==start && !drag.Finish(m,true) && z.placement==start);
+        auto apply=begin(m,id,code);
+        expect(apply.Preview(39,-27)==resized && apply.Finish(m,false));
+        expect(z.placement==resized && find(m.Zones(),id).bounds==resized);
+    }
+    z.placement=start;
+    auto up=begin(m,id,HTTOP);
+    const auto snapped=up.Preview(-250,area.y+6-start.y);
+    expect(snapped.y==area.y && snapped.bottom()==start.bottom() && snapped.x==start.x);
+    expect(up.Finish(m,false) && find(m.Zones(),id).bounds==snapped);
+    m.overlay=false;
+    expect(find(m.Zones(),id).bounds.y==zoneGap);
+}
+void resizeNeighbors() {
+    Model m;
+    m.width=1600;m.height=1000;
+    const int id=m.AddZone(L"项目");
+    const auto start=m.zones.at(id).placement=Box{500,350,380,270};
+    const auto left=m.zones.at(m.AddZone(L"左邻")).placement=Box{50,330,380,280};
+    const auto above=m.zones.at(m.AddZone(L"上邻")).placement=Box{550,50,310,210};
+    const int x=left.right()+zoneGap,y=above.bottom()+zoneGap;
+    expect(begin(m,id,HTLEFT).Preview(-49,210)==Box{x,start.y,start.right()-x,start.h});
+    expect(begin(m,id,HTTOP).Preview(260,-68)==Box{start.x,y,start.w,start.bottom()-y});
+    auto corner=begin(m,id,HTTOPLEFT);
+    const Box target{x,y,start.right()-x,start.bottom()-y};
+    expect(corner.Preview(-49,-68)==target);
+    expect(corner.Preview(-38,-58)==target); // 两个方向均有轻微抖动。
+    expect(corner.Preview(-12,-12)==Box{488,338,392,282});
+    expect(corner.Preview(-49,-68)==target && corner.Finish(m,false));
+    expect(find(m.Zones(),id).bounds==target);
+    // 另一列的顶边、另一行的左边也可对齐，未拖动的维度不跟随相邻分区。
+    Model aligned;
+    const int active=aligned.AddZone(L"示例");
+    aligned.zones.at(active).placement=start;
+    aligned.zones.at(aligned.AddZone(L"上方")).placement={445,100,430,236};
+    aligned.zones.at(aligned.AddZone(L"左侧")).placement={210,295,276,250};
+    expect(begin(aligned,active,HTLEFT).Preview(-49,120)==Box{445,350,435,270});
+    expect(begin(aligned,active,HTTOP).Preview(120,-49)==Box{500,295,380,325});
+}
 void edges() {
     Model m;
     m.autoZones=true;
@@ -321,6 +386,9 @@ void limitedSpace() {
 }
 void TestZoneSnap() {
     resizeHandles();
+    resizeDirections(false);
+    resizeDirections(true);
+    resizeNeighbors();
     edges();
     folded();
     automaticColumns(false);

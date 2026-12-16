@@ -1,4 +1,4 @@
-#include "src/Model.h"
+#include "src/ZoneSnap.h"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -42,6 +42,21 @@ void oldTop(const std::filesystem::path& file) {
     Model next;
     check(next.Load(file.wstring()) && next.zones.at(6).placement==pinned.placement);
     check(next.Zones(true).front().bounds.y==zoneGap && next.zones.at(7).placement==Box{410,80,256,190});
+}
+void resizedLayout(const std::filesystem::path& file) {
+    for (const bool overlay:{false,true}) {
+        Model m;
+        m.overlay=overlay;
+        const int id=m.AddZone(L"已缩放");
+        m.zones.at(id).placement={260,240,310,192};
+        ZoneSnap drag(m,m.Zones(true).front(),HTTOPLEFT);
+        const auto preview=drag.Preview(-110,-60);
+        check(preview==Box{150,180,420,252} && drag.Finish(m,false));
+        check(m.Save(file.wstring()));
+        Model restored;
+        check(restored.Load(file.wstring()) && restored.zones.at(id).placement==preview);
+        check(restored.Zones().front().bounds==preview);
+    }
 }
 }
 
@@ -137,5 +152,6 @@ void TestZoneSort() {
     check(Model{}.Save(file.wstring()) && copy.Load(file.wstring()));
     check(!copy.zones.contains(id) && copy.assigned.empty() && copy.zones.at(5).order==ZoneOrder{});
     oldTop(file);
+    resizedLayout(file);
     check(fs::remove(file));
 }
