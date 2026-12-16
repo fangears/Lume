@@ -176,6 +176,7 @@ private:
     void UpdateStageSpace();
     void ToggleReserve(size_t index);
     void SetStageSide(size_t index,StageSide side);
+    void SetZoneStyle(ZoneStyle style);
     void ApplyShell();
     void Position(Surface&,Layout,bool force=false);
     void Render(bool layoutBoard=true);

@@ -115,6 +115,15 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
             add(Fold,zone->second.folded?L"展开分区":L"收起为叠放");
             add(Rename,L"重命名分区");
             if (s.zone>=firstCustom) add(Remove,L"移除分区并按类型归类");
+            line();
+            Entry appearance{ZoneAppearance,L"所有分区外观"};
+            auto style=[&](ZoneStyle value,const wchar_t* title) {
+                appearance.children.push_back({ZoneAppearance,title,static_cast<int>(value),m.zoneStyle==value});
+            };
+            style(ZoneStyle::Frosted,L"毛玻璃");
+            style(ZoneStyle::Light,L"普通浅色");
+            style(ZoneStyle::Dark,L"普通深色");
+            rows.push_back(std::move(appearance));
         }
     } else if (s.view==View::Board) {
         board();

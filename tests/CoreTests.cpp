@@ -167,6 +167,7 @@ void ZoneSettings() {
     CHECK(!model.SetStagePosition(0,StageSide::Left) && !model.SetStagePosition(1,static_cast<StageSide>(42)));
     auto path=fs::current_path()/(L"zones-"+std::to_wstring(GetCurrentProcessId())+L".layout");
     CHECK(!fs::exists(path));
+    CHECK(model.zoneStyle==ZoneStyle::Frosted);
     CHECK(model.Save(path.wstring()));
     Model copy;
     copy.files=model.files;
@@ -191,13 +192,19 @@ void ZoneSettings() {
           copy.parkOnDesktop && copy.zoneCounts);
     copy.dockScreens=copy.dockDesktops=copy.dockMagnify=false;
     copy.stageAnimations=copy.parkOnDesktop=copy.zoneCounts=false;
+    copy.zoneStyle=ZoneStyle::Dark;
     CHECK(copy.Save(path.wstring()));
     Model restored=model;
     CHECK(restored.Load(path.wstring()));
+    CHECK(restored.zoneStyle==ZoneStyle::Dark);
+    copy.zoneStyle=ZoneStyle::Light;
+    CHECK(copy.Save(path.wstring()) && restored.Load(path.wstring()));
+    CHECK(restored.zoneStyle==ZoneStyle::Light);
     CHECK(restored.stageSides.empty() && restored.StagePosition(0)==StageSide::Auto);
     CHECK(!restored.dockScreens && !restored.dockDesktops && !restored.dockMagnify &&
           !restored.stageAnimations && !restored.parkOnDesktop && !restored.zoneCounts);
     CHECK(model.Save(path.wstring()) && restored.Load(path.wstring()));
+    CHECK(restored.zoneStyle==ZoneStyle::Frosted);
     CHECK(restored.dockScreens && restored.dockDesktops && restored.dockMagnify &&
           restored.stageAnimations && restored.parkOnDesktop && restored.zoneCounts);
     CHECK(fs::remove(path));

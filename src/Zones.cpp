@@ -198,6 +198,8 @@ bool Model::Save(const std::wstring& path) const {
     // 新选项默认开启，只写用户关闭的项目，旧版仍可读取原有分区和常驻应用。
     for (const auto& option:preferences)
         if (!(this->*option.value)) fwprintf(f,L"Off\t%ls\n",option.name);
+    if (zoneStyle!=ZoneStyle::Frosted)
+        fwprintf(f,L"ZoneStyle\t%ls\n",zoneStyle==ZoneStyle::Light?L"Light":L"Dark");
     for (const auto display:useFullWidth) fwprintf(f,L"W\t%016llX\n",display);
     for (const auto& [key,side]:stageSides)
         fwprintf(f,L"%ls\t%016llX\n",side==StageSide::Right?L"Right":L"Left",key);
@@ -230,6 +232,7 @@ bool Model::Load(const std::wstring& path) {
     showZones=show!=0;
     stageMode=stage==1;
     for (const auto& option:preferences) this->*option.value=true;
+    zoneStyle=ZoneStyle::Frosted;
     useFullWidth.clear();
     stageSides.clear();
     pins.clear();
@@ -247,6 +250,9 @@ bool Model::Load(const std::wstring& path) {
         if (!wcscmp(text,L"Off")) {
             for (const auto& option:preferences)
                 if (!wcscmp(start,option.name)) {this->*option.value=false;break;}
+        } else if (!wcscmp(text,L"ZoneStyle")) {
+            if (!wcscmp(start,L"Light")) zoneStyle=ZoneStyle::Light;
+            else if (!wcscmp(start,L"Dark")) zoneStyle=ZoneStyle::Dark;
         } else if (!wcscmp(text,L"P")) {
             auto file=wcschr(start,L'\t');
             if (!file) continue;

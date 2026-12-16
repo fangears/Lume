@@ -181,7 +181,17 @@ void TestContextMenus() {
     check(View::Dock,Action::Downloads,0,0,{C::Recent,C::Downloads});
     check(View::Dock,Action::Trash,0,0,{C::Trash});
     check(View::Dock,Action::Rail,0,0,{});
-    check(View::Zone,Action::Move,0,1,{C::Fold,C::Rename});
+    check(View::Zone,Action::Move,0,1,{C::Fold,C::Rename,C::ZoneAppearance});
+    for (const auto style:{ZoneStyle::Frosted,ZoneStyle::Light,ZoneStyle::Dark}) {
+        model.zoneStyle=style;
+        const auto rows=menu::Build(model,{View::Zone,{{},Action::Menu},1});
+        valid(rows);
+        const auto& choices=rows.back().children;
+        expectMenu(choices.size()==3 && std::ranges::count(choices,true,&menu::Entry::checked)==1);
+        for (int i=0;i<3;++i)
+            expectMenu(choices[i].command==C::ZoneAppearance && choices[i].index==i &&
+                       choices[i].checked==(i==static_cast<int>(style)) && choices[i].enabled);
+    }
     check(View::Zone,Action::File,0,1,{C::Open,C::Reveal,C::ZoneTo,C::Automatic});
     check(View::Board,Action::Menu,0,0,{C::Add,C::Locate,C::Arrange,C::FoldAll,C::UnfoldAll,C::Stacks,C::OpenDesktop});
     menu::Selection rail{View::Rail,{{},Action::Switch,3}};

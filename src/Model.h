@@ -89,6 +89,7 @@ struct DockDrop {
 };
 
 enum class StageSide { Auto,Left,Right };
+enum class ZoneStyle { Frosted,Light,Dark };
 
 struct Model {
     int width = 1280, height = 780;
@@ -98,6 +99,7 @@ struct Model {
     bool overlay{}, systemHidden{}, stageMode{};
     bool dockScreens{true},dockDesktops{true},dockMagnify{true};
     bool stageAnimations{true},parkOnDesktop{true},zoneCounts{true};
+    ZoneStyle zoneStyle{ZoneStyle::Frosted};
     SYSTEMTIME calendarDate{};
     std::vector<TrayItem> trayItems;
     std::wstring selectedFile;

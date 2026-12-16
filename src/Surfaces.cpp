@@ -58,6 +58,14 @@ void App::Position(Surface& s,Layout layout,bool force) {
     if (!same || force || !visible) InvalidateRect(s.hwnd,nullptr,FALSE);
 }
 
+void App::SetZoneStyle(ZoneStyle style) {
+    if (model_.zoneStyle==style) return;
+    model_.zoneStyle=style;
+    Changed(false);
+    for (auto& [id,s]:zones_)
+        if (IsWindowVisible(s->hwnd)) InvalidateRect(s->hwnd,nullptr,FALSE);
+}
+
 void App::RenderZones() {
     if (drag_.source) return;
     for (auto it=zones_.begin();it!=zones_.end();) {

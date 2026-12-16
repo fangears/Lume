@@ -377,7 +377,7 @@ void App::Menu(POINT at,Surface* source,int index) {
     const bool canceled=!choice || choice>=commands.size();
     const auto command=canceled?C::Separator:commands[choice]->command;
     if (canceled || command==C::ReserveScreen || command==C::PositionAuto || command==C::PositionLeft ||
-        command==C::PositionRight || command==C::Pin || command==C::Unpin) {
+        command==C::PositionRight || command==C::ZoneAppearance || command==C::Pin || command==C::Unpin) {
         if (host==GetForegroundWindow() && before!=host &&
             std::ranges::any_of(apps,[&](const auto& w){
                 DWORD pid{};
@@ -416,6 +416,7 @@ void App::Menu(POINT at,Surface* source,int index) {
     case C::PositionAuto: SetStageSide(arg,StageSide::Auto);break;
     case C::PositionLeft: SetStageSide(arg,StageSide::Left);break;
     case C::PositionRight: SetStageSide(arg,StageSide::Right);break;
+    case C::ZoneAppearance: SetZoneStyle(static_cast<ZoneStyle>(arg));break;
     case C::Pin:case C::Unpin:
         MoveDockItem(arg,entry.command==C::Pin?DockDrop{model_.PinnedCount(),true}:DockDrop{0,false});
         if (IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,model_.Dock(),true);
