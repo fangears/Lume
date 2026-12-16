@@ -1,27 +1,50 @@
-# `Lume`（微光桌面）
+# 微光桌面 (Lume)
 
-一款为 `Windows 11`（微软桌面操作系统）设计的轻量桌面工具。用底部程序坞打开应用，从屏幕左侧切换窗口，在桌面分区里整理文件。
+为 **Windows 11** 打造的原生台前调度、程序坞和桌面分区工具。点左侧预览切换窗口，按类型整理文件，保留原路径。
 
-## 下载
+Windows 11 stage manager, desktop zones and a native dock for Windows · [English guide](README.en.md)
 
-[快捷版 · 下载即用](https://github.com/fangears/Lume/releases/download/v0.6.0/Lume-0.6.0-Portable-x64.exe)　·　[安装版 · 添加到开始菜单](https://github.com/fangears/Lume/releases/download/v0.6.0/Lume-0.6.0-Setup-x64.exe)　·　[全部版本](https://github.com/fangears/Lume/releases)
+**[快捷版下载即用 · 无需安装](https://github.com/fangears/Lume/releases/download/v0.6.0/Lume-0.6.0-Portable-x64.exe)**　·　[安装版](https://github.com/fangears/Lume/releases/download/v0.6.0/Lume-0.6.0-Setup-x64.exe)　·　[SHA-256 校验清单](https://github.com/fangears/Lume/releases/download/v0.6.0/SHA256SUMS.txt)　·　[版本记录](https://github.com/fangears/Lume/releases)
 
-两种版本功能相同，适用于 `x64`（64 位处理器架构）。任选一种即可，更新前请先退出正在运行的微光。
+![微光桌面十秒演示：拖动图标到程序坞常驻，点左侧预览连续切换窗口，从顶部状态栏打开控制中心和日历](docs/motion.gif)
 
-## 功能特点
+[下载 60 fps 原视频](https://github.com/fangears/Lume/raw/refs/heads/main/docs/motion.mp4) · [桌面分区](docs/preview.png) · [控制中心](docs/control.png) · [日历](docs/calendar.png) · [下载叠放](docs/downloads.png)
 
-- **程序坞**　只在主屏显示，图标随指针平滑放大。拖动图标可调整顺序，拖到分隔线左侧即可常驻，拖回右侧取消常驻。
-- **台前调度**　按屏幕和虚拟桌面展示窗口预览。每块屏幕可单独选择最大化时是否为侧栏留出空间。
-- **桌面分区**　按类型归类文件，支持拖放和折叠，原文件位置保持不变。
-- **顶部状态栏**　集中显示应用托盘图标、日历和控制中心。右击空白处选择“设置…”即可调整桌面。
-- **轻量运行**　采用系统原生窗口和事件驱动的刷新方式，动画结束后停止逐帧绘制。
+## 第一次使用
 
-## 功能预览
+[0.6.0](https://github.com/fangears/Lume/releases/tag/v0.6.0) 适用于 **Windows 11 x64**。快捷版双击即可运行。安装版会添加开始菜单和卸载入口。两版功能相同，更新前请先退出微光桌面。
 
-![将应用拖到左侧常驻，连续切换窗口，打开控制中心和日历，再从侧栏恢复窗口](docs/motion.gif)
+<details>
+<summary>两个版本均未签名。如何用 PowerShell 核对 SHA-256？</summary>
 
-[下载原视频（每秒 60 帧）](https://github.com/fangears/Lume/raw/refs/heads/main/docs/motion.mp4) · [桌面分区](docs/preview.png) · [控制中心](docs/control.png) · [日历](docs/calendar.png) · [下载叠放](docs/downloads.png)
+下载上方的校验清单，放在程序旁边。在该文件夹打开 PowerShell，运行下面两行，核对同名文件的哈希值，忽略字母大小写。若不一致，请勿运行。
 
-## 许可
+```powershell
+Get-FileHash .\Lume-0.6.0-*-x64.exe -Algorithm SHA256 | Format-List Path, Hash
+Get-Content .\SHA256SUMS.txt
+```
 
-© 2026 fangears · [`Apache-2.0`（阿帕奇许可证 2.0 版）](LICENSE)
+</details>
+
+1. **开启台前调度**　在同一块屏幕上打开两个不同的应用。右击顶栏空白处，选择「设置…」→ 开启「台前调度」。点左侧预览切换应用，同屏其他应用会自动收起。侧栏收起时，把指针移到屏幕左边缘中部即可展开。
+2. **让应用常驻**　在主屏程序坞里，把运行中的应用图标拖到分隔线左侧，出现绿色加号后松手。关闭应用后图标仍在，拖回右侧即可取消常驻。
+3. **整理桌面**　按 `Ctrl + Alt + D` 打开或收起分区面板。文档、图片和文件夹会自动归类，也可以拖进自建分区。归类不会移动原文件。
+4. **查看顶部状态栏**　点击时钟打开日历，在控制中心调整各屏的侧栏预留空间。托盘图标也在顶栏右侧。
+
+**想找回系统任务栏？** 首次运行默认隐藏它。右击顶栏空白处，选择「设置…」→ 打开「系统任务栏」。要恢复原来的桌面，选择同一面板底部的「退出微光并恢复系统桌面」。
+
+## 和 Windows 11 自带功能有什么区别？
+
+| 场景 | 微光桌面 (Lume) | Windows 11 自带功能 | 第三方工具示例 |
+| --- | --- | --- | --- |
+| 切换窗口 | 每块屏幕独立显示当前虚拟桌面的应用预览 | [Alt + Tab 或任务视图](https://support.microsoft.com/zh-cn/windows/experience/how-to-multitask-in-windows) | [AltTabby](https://www.stardock.com/products/alttabby/) 在切换时搜索窗口 |
+| 整理桌面文件 | 按类型分区，可拖放、折叠 | [按类型排序或对齐网格](https://support.microsoft.com/zh-cn/windows/experience/backup-recovery/windows-backup-settings-catalog) | [Fences](https://www.stardock.com/products/fences/) 按名称、日期等规则分组 |
+| 固定常用应用 | 拖过程序坞分隔线，单击启动或切回 | [固定到任务栏](https://support.microsoft.com/zh-cn/windows/experience/personalization/customize-the-taskbar-in-windows) | [ObjectDock](https://www.stardock.com/products/objectdock/) 自定义程序坞外观和快捷方式 |
+
+## 原生实现与性能
+
+微光桌面用 C++ 和 Win32 创建原生窗口，由 Windows 桌面窗口管理器提供实时缩略图。动画结束后停止逐帧绘制。
+
+[台前调度与程序坞的实现](docs/animations.md) · [本机性能记录（0.5.0）](docs/performance.md) · [构建与测试](docs/architecture.md#构建和打包) · [反馈问题](https://github.com/fangears/Lume/issues)
+
+© 2026 fangears · [Apache-2.0](LICENSE)
