@@ -158,7 +158,7 @@ void AdjacentZones() {
         m.Classify();
         auto& custom=m.zones.at(m.AddZone(L"项目"));
         auto& folders=m.zones.at(1);
-        custom.placement={right?508:1580,80,472,146};
+        custom.placement={right?508:1580,zoneGap,472,146};
         folders.offset=93;
         folders.browse=3;
         const auto before=m.Zones(true);
