@@ -228,6 +228,8 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
             const auto r=c.frame;
             if (!IsRectEmpty(&c.stack)) {
                 // 叠放时只注册最前一张实时缩略图，另外两层由原有的透明画布绘制。
+                const auto saved=g.Save();
+                g.ExcludeClip(Rect(r.left,r.top,r.right-r.left,r.bottom-r.top));
                 for (int n=0;n<2;++n) {
                     auto back=c.stack;
                     const int inset=MulDiv(10-n*5,dpi_,96);
@@ -242,6 +244,7 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
                     g.FillPath(&layer,&outline);
                     g.DrawPath(&rim,&outline);
                 }
+                g.Restore(saved);
             }
             // 阴影只分布在预览外缘，不覆盖内容。
             for (int n=1;n<=5;++n) {
