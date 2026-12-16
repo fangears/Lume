@@ -864,7 +864,15 @@ int App::IndexAt(const Surface& s,POINT p) const {
     int dpi=s.Scale(dpi_);
     int y=MulDiv(p.y,96,dpi);
     if (s.view==View::Dock) y=std::min(y,s.layout.viewport.bottom()-3);
-    return s.layout.Hit(MulDiv(p.x,96,dpi),y);
+    int x=MulDiv(p.x,96,dpi);
+    // 分数缩放下，客户区内最后一个物理像素可能被舍入到逻辑边界外。
+    if (s.view==View::Zone) {
+        RECT client{};
+        if (!GetClientRect(s.hwnd,&client) || !PtInRect(&client,p)) return -1;
+        x=std::min(x,s.layout.bounds.w-1);
+        y=std::min(y,s.layout.bounds.h-1);
+    }
+    return s.layout.Hit(x,y);
 }
 void App::SetHot(Surface& s,int index) {
     if (s.pointer.hot==index) return;
@@ -929,7 +937,7 @@ void App::Move(Surface& s,POINT p) {
     LPCWSTR cursor=IDC_ARROW;
     if (i>=0) {
         auto a=s.layout.buttons[i].action;
-        cursor=a==Action::Resize?IDC_SIZENWSE:a==Action::Move?IDC_SIZEALL:IDC_HAND;
+        cursor=a==Action::Resize?ZoneResizeCursor(s.layout.buttons[i].index):a==Action::Move?IDC_SIZEALL:IDC_HAND;
     }
     SetCursor(LoadCursorW(nullptr,cursor));
 }

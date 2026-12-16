@@ -390,6 +390,25 @@ struct PanelTest {
         app.RenderZones();
         auto& source=*app.zones_.at(id);
         const auto& neighbor=*app.zones_.at(1);
+        // 真实客户区的最后一列和最后一行在分数缩放下也必须能抓住边缘。
+        RECT client{};
+        verify(GetClientRect(source.hwnd,&client)!=FALSE);
+        auto checkHit=[&](POINT point,int hit) {
+            const auto i=app.IndexAt(source,point);
+            verify(i>=0 && source.layout.buttons[i].action==Action::Resize && source.layout.buttons[i].index==hit);
+            app.Move(source,point);
+            verify(GetCursor()==LoadCursorW(nullptr,ZoneResizeCursor(hit)));
+        };
+        const int x=client.right-1,y=client.bottom-1,corner=MulDiv(6,dpi,96);
+        checkHit({0,y/2},HTLEFT);
+        checkHit({x,y/2},HTRIGHT);
+        checkHit({x/2,0},HTTOP);
+        checkHit({x/2,y},HTBOTTOM);
+        checkHit({corner,corner},HTTOPLEFT);
+        checkHit({x-corner,corner},HTTOPRIGHT);
+        checkHit({corner,y-corner},HTBOTTOMLEFT);
+        checkHit({x-corner,y-corner},HTBOTTOMRIGHT);
+        verify(app.IndexAt(source,{-1,y/2})<0 && app.IndexAt(source,{x+1,y/2})<0);
         const auto first=neighbor.layout.bounds,second=app.zones_.at(2)->layout.bounds;
         const Box snapped{first.x-start.w-zoneGap,first.y,start.w,start.h};
         auto bounds=[&](const Surface& s,Box expected,std::source_location loc=std::source_location::current()) {
