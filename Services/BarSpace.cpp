@@ -332,6 +332,7 @@ bool BarSpace::CheckSides() {
         if (request.right) next.right=IsRectEmpty(&current)?base.right:current.left;
         else next.left=IsRectEmpty(&current)?base.left:current.right;
         if (!change_.started || !EqualRect(&change_.after,&next)) {
+            startupWindows_.clear();
             if (!change_.started || change_.scanned) change_.before=info.rcWork;
             change_.after=next;
             change_.scanned=false;
@@ -398,8 +399,14 @@ bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
         adjusted_.clear();
         change_={};
     }
-    if (!EqualRect(&change_.after,&after) || (!change_.started && !EqualRect(&before,&after)))
-        change_={primary,monitor.rcMonitor,before,after,dpi,EqualRect(&before,&after)?0:GetTickCount64()};
+    if (!EqualRect(&change_.after,&after) || (!change_.started && !EqualRect(&before,&after))) {
+        startupWindows_.clear();
+        // 更新交接时上个实例的工作区可能尚未撤回。先扣回已经吻合的新占位，
+        // 即使系统前后报告相同边界，也要检查仍在使用原始工作区的旧窗口。
+        const auto from=initialScan_ && !IsRectEmpty(&side)?
+            WithoutBars(before,menu_.accepted,dock_.accepted,side,Right(primary)):before;
+        change_={primary,monitor.rcMonitor,from,after,dpi,EqualRect(&from,&after)?0:GetTickCount64()};
+    }
     busy_ = false;
     // 一栏申请失败时仍须确认另一栏的工作区，交由上层仅关闭失败的模块。
     failed_=false;
@@ -450,7 +457,7 @@ bool BarSpace::Adjusted::Current(HMONITOR screen,RECT& bounds) const {
         !cloaked && GetWindowRect(window,&bounds);
 }
 
-void BarSpace::FitMaximized(HWND window) {
+void BarSpace::FitMaximized(HWND window,bool reviewing) {
     const auto style=GetWindowLongPtrW(window,GWL_STYLE);
     if (!(style&WS_VISIBLE) || style&(WS_CHILD|WS_DISABLED|WS_MINIMIZE) ||
         !(style&(WS_THICKFRAME|WS_MAXIMIZEBOX)) ||
@@ -468,6 +475,12 @@ void BarSpace::FitMaximized(HWND window) {
     if ((!item.zoomed || (style&WS_CAPTION)!=WS_CAPTION) && visible.left<=screen.left &&
         visible.top<=screen.top && visible.right>=screen.right && visible.bottom>=screen.bottom) return;
     item.target=MaximizedFrame(change_.before,change_.after,item.previous,visible,change_.dpi,item.zoomed);
+    if (initialScan_ && !sideChecks_.empty()) {
+        // 有些应用在首轮检查时已贴合新工作区，随后才处理旧实例投递的异步还原。
+        // 只记录首轮贴合过新旧工作区的窗口，排除后开的应用及原本普通的窗口。
+        const auto reverse=MaximizedFrame(change_.after,change_.before,item.previous,visible,change_.dpi,item.zoomed);
+        if (!IsRectEmpty(&item.target) || !IsRectEmpty(&reverse)) startupWindows_.push_back(item);
+    }
     RECT current{};
     if (IsRectEmpty(&item.target) || !item.Current(change_.screen,current) || !EqualRect(&current,&item.previous))
         return;
@@ -478,22 +491,50 @@ void BarSpace::FitMaximized(HWND window) {
     item.original={item.target.left+from.left-to.left,item.target.top+from.top-to.top,
                    item.target.right+from.right-to.right,item.target.bottom+from.bottom-to.bottom};
     if (found!=adjusted_.end() && found->pid==item.pid && found->thread==item.thread &&
-        found->zoomed==item.zoomed) item.original=found->original;
-    if (!Reposition(window,item.target)) {failed_=true;return;}
+        found->zoomed==item.zoomed) {
+        if (found->waiting && Near(found->target,item.target) && Near(found->previous,item.previous)) return;
+        item.original=found->original;
+    }
+    // 首次接管上下栏时仍须保证已有窗口不会被遮住。仅侧边需要跟随，或旧实例
+    // 迟到还原时，个别应用拒绝调整应交给侧栏自动收起，不拆除正常工作的栏。
+    item.optional=reviewing || (item.target.top==item.previous.top && item.target.bottom==item.previous.bottom);
+    if (!Reposition(window,item.target)) {
+        if (!item.optional) failed_=true;
+        return;
+    }
     item.waiting=true;
     if (found==adjusted_.end()) adjusted_.push_back(item);
     else *found=item;
 }
 
-bool BarSpace::Settle() {
+bool BarSpace::Settle(bool verifyWindows) {
     if (failed_ || busy_) return false;
+    if (verifyWindows) verifyPending_=true;
     if (!sideChecks_.empty()) {
         busy_=true;
         const bool ready=CheckSides();
         busy_=false;
         if (!ready) return false;
     }
-    if (!change_.started) return true;
+    if (!change_.started) {
+        initialScan_=false;
+        if (!verifyPending_) return true;
+        verifyPending_=false;
+        if (startupWindows_.empty()) return true;
+        std::vector<Adjusted> candidates;
+        candidates.swap(startupWindows_);
+        MONITORINFO current{sizeof(current)};
+        if (!GetMonitorInfoW(change_.screen,&current) || !EqualRect(&current.rcMonitor,&change_.display) ||
+            !EqualRect(&current.rcWork,&change_.after)) return true;
+        // 只复核首轮记录一次。线程、进程、屏幕、最大化状态或尺寸改变时仍按原规则退出。
+        for (const auto& candidate:candidates) {
+            RECT bounds{};
+            if (candidate.Current(change_.screen,bounds)) FitMaximized(candidate.window,true);
+        }
+        if (!std::ranges::any_of(adjusted_,&Adjusted::waiting)) return !failed_;
+        change_.started=GetTickCount64();
+        change_.scanned=true;
+    }
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(change_.screen,&info) || !EqualRect(&info.rcMonitor,&change_.display)) {
         failed_=true;
@@ -508,6 +549,7 @@ bool BarSpace::Settle() {
                 reinterpret_cast<BarSpace*>(data)->FitMaximized(h);
                 return TRUE;
             },reinterpret_cast<LPARAM>(this))) failed_=true;
+            initialScan_=false;
         }
         bool pending=false;
         std::erase_if(adjusted_,[&](Adjusted& item) {
@@ -522,6 +564,10 @@ bool BarSpace::Settle() {
                 return Near(item.original,bounds);
             }
             if (!item.waiting || (!item.zoomed && !Near(bounds,item.previous))) return true;
+            if (item.optional && GetTickCount64()-change_.started>=320) {
+                // 停止等待，不重复投递。保留未确认标记，退出时按消息顺序抵消迟到的移动。
+                return false;
+            }
             pending=true;
             return false;
         });
@@ -567,6 +613,9 @@ void BarSpace::Restore() {
     Release(dock_);
     Release(menu_);
     RestoreMaximized();
+    startupWindows_.clear();
+    initialScan_=true;
+    verifyPending_=false;
     change_={};
     failed_=false;
     top_ = bottom_ = {};

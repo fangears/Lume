@@ -23,8 +23,8 @@ public:
     // 返回值表示主屏顶底栏是否就绪。各屏侧边占位独立，以 Side 的结果为准。
     bool Apply(HWND target, UINT message, int dpi, bool systemHidden,
                std::span<const SideRequest> sides={},bool showMenu=true,bool showDock=true);
-    // 在工作区变化后复核已有窗口。未完成时由界面稍后重查，同一窗口只提交一次。
-    bool Settle();
+    // 在工作区变化后复核已有窗口。启动后可额外核对一次慢应用迟到的尺寸还原。
+    bool Settle(bool verifyWindows=false);
     bool Failed() const {return failed_;}
     // 返回仍贴合旧工作区的最大化窗口所需外框。空矩形表示已适配或不应接管。
     static RECT MaximizedFrame(RECT before,RECT after,RECT bounds,RECT visible,int dpi,bool zoomed);
@@ -71,10 +71,12 @@ private:
         HWND window{};
         DWORD pid{},thread{};
         RECT original{},previous{},target{};
-        bool zoomed{},waiting{};
+        bool zoomed{},waiting{},optional{};
         bool Current(HMONITOR screen,RECT& bounds) const;
     };
     std::vector<Adjusted> adjusted_;
+    std::vector<Adjusted> startupWindows_;
+    bool initialScan_{true},verifyPending_{};
 
     static LRESULT CALLBACK Procedure(HWND, UINT, WPARAM, LPARAM);
     bool Register(Slot&, HMONITOR screen, const RECT& display);
@@ -84,7 +86,7 @@ private:
     bool ApplyBand(Slot&,UINT edge,HMONITOR primary,const MONITORINFO&,int dpi,bool systemHidden,RECT& bounds);
     void ApplySide(const SideRequest&, HMONITOR primary, int dpi);
     bool CheckSides();
-    void FitMaximized(HWND);
+    void FitMaximized(HWND,bool reviewing=false);
     void RestoreMaximized();
 };
 

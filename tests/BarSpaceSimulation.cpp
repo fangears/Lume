@@ -18,7 +18,7 @@ HWND anchor=reinterpret_cast<HWND>(UINT_PTR{3});
 RECT screen{0,0,1920,1080};
 RECT baseline{0,0,1920,1032};
 RECT other{1920,-120,4480,1320};
-RECT inset{};
+RECT inset{},handover{};
 ULONGLONG tick=200;
 UINT refused=98;
 bool stale=false,includeSelf=false,deny=false;
@@ -27,7 +27,7 @@ struct App {
     RECT rect{},next{};
     LONG border{};
     bool zoomed{},iconic{},cloaked{};
-    unsigned moves{};
+    unsigned moves{},generation{};
     RECT Visible() const {
         auto result=rect;
         InflateRect(&result,-border,-border);
@@ -47,6 +47,7 @@ void Check(RECT got,RECT expected,const char* name) {
 void Reset() {
     Require(slots.empty(),"leaked appbar");
     Require(IsRectEmpty(&inset),"leaked shell inset");
+    Require(IsRectEmpty(&handover),"old work area never queried");
     auto outer=baseline;
     InflateRect(&outer,8,8);
     RECT ordinary=baseline;
@@ -96,6 +97,10 @@ BOOL Info(HMONITOR s,MONITORINFO* info){
     }
     if(s!=monitor)return FALSE;
     info->rcWork=stale?baseline:Work();info->rcMonitor=screen;info->dwFlags=MONITORINFOF_PRIMARY;
+    if (!IsRectEmpty(&handover)) {
+        info->rcWork=handover;
+        handover={};
+    }
     return TRUE;
 }
 HMONITOR Point(POINT,DWORD){return monitor;}
@@ -114,7 +119,7 @@ App* Lookup(HWND h){
     return nullptr;
 }
 App& Get(HWND h){auto app=Lookup(h);Require(app!=nullptr,"accessed unsimulated window");return *app;}
-DWORD Identity(HWND h,DWORD* pid){Get(h); *pid=GetCurrentProcessId()+1;return 2024;}
+DWORD Identity(HWND h,DWORD* pid){*pid=GetCurrentProcessId()+1;return 2024+Get(h).generation;}
 BOOL Visible(HWND h){Get(h);return TRUE;}
 BOOL Iconic(HWND h){return Get(h).iconic;}
 BOOL Zoomed(HWND h){return Get(h).zoomed;}
@@ -294,6 +299,85 @@ void RejectedSide() {
     Require(bars.Settle() && !bars.SideReady(monitor) && slots.empty(),"canceled side reappeared");
     Check(Work(),baseline,"work area changed after cancellation");
 }
+void LateWindowRestore() {
+    for(bool right:{false,true}) {
+        Reset();
+        BarSpace bars;
+        Require(Apply(bars,true,true,true,true,right),"late window setup");
+        const auto expected=Work();
+        apps.reserve(12);
+        // 自绘窗口在首轮检查时已就位，系统最大化窗口由新实例调整到位。
+        apps[1].rect=expected;
+        apps.push_back(App{expected});
+        apps.push_back(App{expected});
+        apps.push_back(App{expected,{},0,true});
+        Settle(bars);
+        // 旧实例的还原稍后到达，既可能只改了一侧，也可能连上下栏一起丢失。
+        apps[0].rect=expected;
+        if (right) apps[0].rect.right=baseline.right;
+        else apps[0].rect.left=baseline.left;
+        InflateRect(&apps[0].rect,8,8);
+        apps[1].rect=baseline;
+        apps[3].rect=baseline;  // 起初未贴齐的普通窗口。
+        apps[4].iconic=false;   // 用户自行还原。
+        apps[5].cloaked=false;  // 其他桌面窗口重新出现。
+        apps[6].rect={302,155,1260,840};
+        apps[7].rect=baseline;
+        ++apps[7].generation;   // 窗口句柄被其他线程复用。
+        apps[8].rect=baseline;
+        apps[8].zoomed=false;   // 用户取消了最大化。
+        apps.push_back(App{baseline}); // 启动后才创建。
+        tick+=420;
+        Require(!bars.Settle(true) && !bars.Failed(),"late old-process restore was not detected");
+        Require(!bars.Settle() && !bars.Failed(),"accepted unconfirmed late window resize");
+        Flush();
+        Settle(bars);
+        Require(apps[0].moves==2 && apps[1].moves==1,"late resize was duplicated");
+        apps[1].rect=baseline;
+        tick+=1200;
+        Require(bars.Settle() && bars.Settle(true) && apps[1].moves==1,"kept correcting windows after startup");
+        bars.Restore();
+        Flush();
+        Check(apps[0].Visible(),baseline,"late correction lost original window size");
+        Check(apps[6].rect,{302,155,1260,840},"user resize was not preserved");
+    }
+}
+void ExistingArea() {
+    for (bool right:{false,true}) for (bool timeout:{false,true}) {
+        Reset();
+        BarSpace bars;
+        // 新进程首次读取时系统仍在报告旧版本相同的占位，应用已经回到系统工作区。
+        handover={right?0L:186L,28,right?1734L:1920L,1012};
+        Require(Apply(bars,true,true,true,true,right),"handover setup");
+        Settle(bars);
+        Require(apps[0].moves==1 && apps[1].moves==1,"inherited work area skipped window fit");
+        apps[1].rect=baseline;
+        deny=!timeout;
+        tick+=420;
+        if (timeout) {
+            Require(!bars.Settle(true),"slow application did not enter confirmation");
+            tick+=700;
+        }
+        Require(bars.Settle(!timeout) && !bars.Failed(),"late application disabled healthy bars");
+        VerifyWork(true,true,true,true,right);
+        deny=false;
+        // 即使应用到本次确认结束后才处理消息，退出也要抵消队列里的迟到调整。
+        bars.Restore();
+        Flush();
+        Check(apps[0].Visible(),baseline,"handover lost pre-Lume bounds");
+        Check(apps[1].Visible(),baseline,"rejected application was resized on exit");
+    }
+    // 只改变一条侧边时，个别应用拒绝移动，不应拆除已经正常工作的上下栏。
+    Reset();
+    BarSpace bars;
+    Require(Apply(bars,true,true,false,true),"existing bands");
+    Settle(bars);
+    deny=true;
+    Require(Apply(bars,true,true,true,true),"enable side");
+    Require(bars.Settle() && !bars.Failed(),"horizontal-only correction disabled bands");
+    VerifyWork(true,true,true,true,false);
+    deny=false;
+}
 void All() {
     unsigned scenarios=0;
     for(int bits=0;bits<64;++bits){
@@ -359,6 +443,8 @@ void All() {
     }
     DelayedReset();
     RejectedSide();
+    LateWindowRestore();
+    ExistingArea();
     std::printf("已验证 %u 种工作区组合、升级后主副屏侧边恢复、独立重试与取消、拒绝或延时响应和退出恢复。\n",scenarios);
 }
 }
