@@ -61,6 +61,14 @@ void App::RefreshGlass() {
     });
 }
 
+void App::FailDock() {
+    if (!model_.showDock || closing_) return;
+    SetBarRunning(true,false);
+    ApplyVisibility();
+    NotifyProblem(L"程序坞无法显示，已交还系统任务栏。可在设置中重试。");
+    SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);
+}
+
 void App::PresentDock(Surface& s) {
     const auto& area=work_;
     const int dpi=s.Scale(dpi_);
@@ -73,13 +81,7 @@ void App::PresentDock(Surface& s) {
     const auto& layout=drag_.dock?drag_.dock->Preview():s.layout;
     if (!s.glass.Present(s.hwnd,position,dpi,model_,layout,s.pointer,palette_,footer)) {
         ++presentFailures_;
-        if (!IsWindowVisible(s.hwnd) && model_.systemHidden) {
-            model_.showDock=false;
-            shell_.Apply(false,model_.showZones && shell_.IconsHidden());
-            model_.systemHidden=shell_.TaskbarHidden();
-            NotifyProblem(L"程序坞绘制失败，已交还系统任务栏。可在设置中重试。");
-            SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);
-        }
+        if (!IsWindowVisible(s.hwnd)) FailDock();
     }
 }
 
@@ -98,8 +100,10 @@ void App::PlaceDock(Surface& s,Layout layout,bool force) {
     s.layout=std::move(layout);
     PresentDock(s);
     if (!model_.showDock) return;
-    if (!visible || force) {
-        SetWindowPos(s.hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    if ((!visible || force) && (!SetWindowPos(s.hwnd,HWND_TOPMOST,0,0,0,0,
+            SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW) || !IsWindowVisible(s.hwnd))) {
+        FailDock();
+        return;
     }
     if (changed || force || !visible) DockEdges(true);
     if (changed && s.tracking) {

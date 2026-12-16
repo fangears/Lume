@@ -205,6 +205,8 @@ private:
     Preparing preparing_{Preparing::Ready};
     Startup launch_{Startup::Normal};
     DWORD preparingSince_{};
+    bool startupAreaChanged_{},pauseSideSpace_{},desktopRevealed_{};
+    unsigned startupResets_{};
     StageManager::DesktopResults startupParks_;
     void CheckStartup();
     void NotifyProblem(const wchar_t* message);
@@ -214,6 +216,10 @@ private:
     void SetStageSide(size_t index,StageSide side);
     void SetZoneStyle(ZoneStyle style);
     void ApplyShell();
+    void ApplyVisibility();
+    void DropReservations();
+    void SetBarRunning(bool dock,bool enabled);
+    void FailDock();
     void ReleaseShell();
     void SetStageEnabled(bool enabled);
     void SyncDesktop();

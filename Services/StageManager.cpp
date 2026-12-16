@@ -158,15 +158,18 @@ bool DesktopReveal::Run(DesktopAction action, std::span<const WindowItem> items,
     return first!=nullptr;
 }
 
-DesktopReveal::~DesktopReveal() {
+DesktopReveal::~DesktopReveal() { Restore(); }
+
+void DesktopReveal::Restore() {
     if (held_.empty()) return;
     Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
     if (FAILED(CoCreateInstance(CLSID_VirtualDesktopManager,nullptr,CLSCTX_INPROC_SERVER,
                                 IID_PPV_ARGS(manager.GetAddressOf())))) return;
-    for (const auto& e:held_) {
-        if (ThreadOf(e.handle,e.pid)==e.thread && OnSpace(manager.Get(),e.handle,e.desktop,false) &&
-            (IsIconic(e.handle) || GetTickCount64()-e.sent<=250)) ShowWindowAsync(e.handle,SW_SHOWNOACTIVATE);
-    }
+    std::erase_if(held_,[&](const Entry& e) {
+        if (ThreadOf(e.handle,e.pid)!=e.thread || !OnSpace(manager.Get(),e.handle,e.desktop,false) ||
+            (!IsIconic(e.handle) && GetTickCount64()-e.sent>250)) return true;
+        return ShowWindowAsync(e.handle,SW_SHOWNOACTIVATE)!=FALSE;
+    });
 }
 
 struct StageManager::State {

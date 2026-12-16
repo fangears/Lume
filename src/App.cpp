@@ -111,12 +111,7 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     SyncDesktop();
     palette_.ReadSettings();
     LoadPinIcons();
-    if (!shell_.Apply(model_.HideNativeTaskbar(),false) && model_.HideNativeTaskbar()) {
-        model_.hideTaskbar=false;
-        shell_.Apply(false,false);
-        NotifyProblem(L"未能安全接管系统任务栏，已保留系统任务栏。可在设置中重试。");
-    }
-    model_.systemHidden=shell_.TaskbarHidden();
+    ApplyVisibility();
     hideMs_=sinceStart();
     WorkArea();
     shellMs_=sinceStart();
@@ -207,6 +202,7 @@ void App::ReleaseShell() {
     ClearPreviews();
     stageSpace_.Restore();
     stage_.SetEnabled(false);
+    reveal_.Restore();
     bars_.Restore();
     shell_.Restore();
 }
@@ -239,22 +235,31 @@ void App::NotifyProblem(const wchar_t* message) {
 void App::CheckStartup() {
     if (preparing_==Preparing::Ready || closing_) return;
     auto retry=[&] {return SetTimer(board_.hwnd,StartupCheck,50,nullptr)!=0;};
+    if (startupAreaChanged_) {
+        // 资源管理器、屏幕或缩放改变后，旧占位已不能作为确认依据。
+        startupAreaChanged_=false;
+        if (preparing_==Preparing::Windows) {
+            stage_.SetEnabled(false);
+            startupParks_={};
+        }
+        preparing_=Preparing::Area;
+        if (++startupResets_>2) {
+            model_.stageMode=false;
+            DropReservations();
+        }
+        ApplyShell();
+        preparingSince_=GetTickCount();
+        if (startupResets_<=2 && retry()) return;
+    }
     if (preparing_==Preparing::Area) {
         shell_.SyncWorkArea();
         const bool settled=bars_.Settle();
-        if (!settled && !bars_.Failed() && GetTickCount()-preparingSince_<800 && retry()) return;
-        if (!reserved_ || !settled) {
-            // 系统拒绝某条栏时仅撤下该栏。无法确认应用边界时同时释放上下栏。
-            const bool missingTop=model_.showMenuBar && IsRectEmpty(&menuBounds_);
-            const bool missingBottom=model_.showDock && IsRectEmpty(&dockBounds_);
-            if (!settled || missingTop) model_.showMenuBar=false;
-            if (!settled || missingBottom) model_.showDock=false;
-            if (!settled) model_.stageMode=false;
-            if (!settled) bars_.Restore();
-            shell_.Apply(model_.HideNativeTaskbar(),false);
-            model_.systemHidden=shell_.TaskbarHidden();
+        if (!settled && !bars_.Failed() && GetTickCount()-preparingSince_<850 && retry()) return;
+        if (!settled && (model_.showDock || model_.showMenuBar || !pauseSideSpace_)) {
+            DropReservations();
             WorkArea();
-            NotifyProblem(L"部分窗口未能适配工作区，已撤下受影响的栏。请检查窗口状态后在设置中重新开启。");
+            preparingSince_=GetTickCount();
+            if (retry()) return;
         }
         preparing_=Preparing::Windows;
         stage_.SetEnabled(model_.stageMode);
@@ -274,8 +279,15 @@ void App::CheckStartup() {
     if (startupParks_.Pending() || startupParks_.unconfirmed || startupParks_.superseded) {
         stage_.SetEnabled(false);
         model_.stageMode=false;
-        WorkArea();
+        startupParks_={};
         NotifyProblem(L"台前调度未能确认所有窗口已收起，已撤回本次收窗。可在设置中手动开启。");
+        // 撤下侧栏同样会改变工作区。等原有应用重新适配后才展示其余模块。
+        preparing_=Preparing::Area;
+        WorkArea();
+        preparingSince_=GetTickCount();
+        if (retry()) return;
+        DropReservations();
+        WorkArea();
     }
     if (!model_.stageMode && railKey_) {
         UnregisterHotKey(board_.hwnd,2);
@@ -296,12 +308,33 @@ void App::CheckStartup() {
     if (model_.desktopReady || !watchingFiles_) Benchmark();
 }
 
+void App::ApplyVisibility() {
+    // 新分区只能在实际创建成功之后接管桌面图标。重新协商任务栏时不提前隐藏图标。
+    const bool icons=model_.showZones && model_.desktopReady && !model_.files.empty() && shell_.IconsHidden();
+    if (!shell_.Apply(model_.HideNativeTaskbar(),icons) && model_.HideNativeTaskbar() && !shell_.TaskbarHidden()) {
+        model_.hideTaskbar=false;
+        shell_.Apply(false,icons);
+        NotifyProblem(L"未能安全接管任务栏，已保留系统任务栏。可在设置中重试。");
+    }
+    model_.systemHidden=shell_.TaskbarHidden();
+}
+
 void App::ApplyShell() {
     SyncDesktop();
-    shell_.Apply(model_.HideNativeTaskbar(),model_.showZones && model_.desktopReady && !model_.files.empty() && shell_.IconsHidden());
+    ApplyVisibility();
     if (!hideMs_) hideMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-    model_.systemHidden=shell_.TaskbarHidden();
     WorkArea();
+}
+
+void App::DropReservations() {
+    // 无法判断哪一条边遮挡了已有应用时，撤下占位。侧栏仍可按需展开。
+    SetBarRunning(true,false);
+    SetBarRunning(false,false);
+    pauseSideSpace_=true;
+    stageSpace_.Restore();
+    bars_.Restore();
+    ApplyVisibility();
+    NotifyProblem(L"部分窗口未能适配工作区，已撤下占位并交还系统任务栏。请在设置中重新开启需要的栏。");
 }
 
 void App::WorkArea() {
@@ -325,11 +358,24 @@ void App::WorkArea() {
         const auto screen=model_.displays[i];
         auto* rail=i?RailFor(screen):&rail_;
         const bool pinned=rail?rail->strip.pinned:rail_.strip.pinned;
-        if (model_.stageMode && pinned && model_.ReserveStage(i))
+        if (model_.stageMode && !pauseSideSpace_ && pinned && model_.ReserveStage(i))
             requests.push_back({screen,StageSpace::width,shell_.Anchor(screen),model_.StageOnRight(i)});
     }
-    reserved_=bars_.Apply(board_.hwnd,barChanged,dpi_,model_.systemHidden,requests,
-                                         model_.showMenuBar,model_.showDock);
+    // 每次失败至少移除一个未获得位置的栏。归还系统任务栏后，剩余栏按新工作区重新申请。
+    for (;;) {
+        reserved_=bars_.Apply(board_.hwnd,barChanged,dpi_,model_.systemHidden,requests,
+                              model_.showMenuBar,model_.showDock);
+        const auto top=bars_.Top(),bottom=bars_.Bottom();
+        const bool missingTop=model_.showMenuBar && (bars_.Failed() || IsRectEmpty(&top));
+        const bool missingBottom=model_.showDock && (bars_.Failed() || IsRectEmpty(&bottom));
+        if (!missingTop && !missingBottom) break;
+        if (missingBottom) SetBarRunning(true,false);
+        if (missingTop) SetBarRunning(false,false);
+        ApplyVisibility();
+        NotifyProblem(missingBottom?L"程序坞未获得可用空间，已交还系统任务栏。可在设置中重试。":
+                                    L"顶部菜单栏未获得可用空间，已暂停。可在设置中重试。");
+        for (auto& request:requests) request.anchor=shell_.Anchor(request.screen);
+    }
     if (!reservedMs_) reservedMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
     shell_.SyncWorkArea();
     stageSpace_.Reconcile(bars_);
@@ -360,6 +406,8 @@ void App::WorkArea() {
 
 void App::SetStageEnabled(bool enabled) {
     if (enabled==stage_.Enabled()) return;
+    desktopRevealed_=false;
+    pauseSideSpace_=false;
     desktopTap_={};
     StopTransition();
     ClearPreviews();
@@ -382,12 +430,21 @@ void App::SetStageEnabled(bool enabled) {
 }
 
 void App::SetBarEnabled(bool dock,bool enabled) {
+    if ((dock?model_.showDock:model_.showMenuBar)==enabled) return;
+    SetBarRunning(dock,enabled);
+    Changed(false);
+    ApplyShell();
+    RefreshGlass();
+    RefreshWindows();
+}
+
+void App::SetBarRunning(bool dock,bool enabled) {
     bool& current=dock?model_.showDock:model_.showMenuBar;
     if (current==enabled) return;
     current=enabled;
     if (dock) {
         if (enabled) LoadPinIcons();
-        else {StackDownloads(false);HideDock(dock_);}
+        else {taskMenu_.canceled=true;StackDownloads(false);HideDock(dock_);}
     } else if (enabled) {
         UpdateBattery(BatteryState::Read());
         SetTimer(board_.hwnd,TrayStart,100,nullptr);
@@ -404,10 +461,6 @@ void App::SetBarEnabled(bool dock,bool enabled) {
         model_.trayItems.clear();
         trayRead_=0;
     }
-    Changed(false);
-    ApplyShell();
-    RefreshGlass();
-    RefreshWindows();
 }
 
 void App::UpdateStageSpace() {
@@ -418,6 +471,7 @@ void App::UpdateStageSpace() {
 
 void App::ToggleReserve(size_t index) {
     if (!model_.ToggleReserve(index)) return;
+    pauseSideSpace_=false;
     if (model_.ReserveStage(index) && stage_.Enabled()) {
         if (auto* s=RailFor(model_.stageDisplays[index].screen)) {
             s->strip.pinned=true;
@@ -554,6 +608,7 @@ void App::RememberDesktopTap(DWORD eventTime) {
 
 
 void App::ChangeSpace() {
+    desktopRevealed_=false;
     ++spaceReads_;
     auto next=windows_.CurrentDesktop();
     if (next==space_) return;
@@ -653,6 +708,8 @@ void App::RefreshWindows(bool force) {
     }
     const auto focus=std::ranges::find_if(next,[](const auto& item){return item.isActive && !item.isMinimized;});
     model_.PreserveFront(next,clicked,switchingSpace_);
+    if (desktopRevealed_ && (active_ || (!parkResults_.Pending() && focus!=next.end())))
+        desktopRevealed_=false;
     const auto priorWindow=framedWindow_;
     const auto priorPid=framedPid_;
     const auto priorRect=lastFrame_;
@@ -1037,8 +1094,14 @@ void App::Timer(UINT_PTR timer) {
     case StageLayout: AutoRails(); break;
     case BarSettled:
         shell_.SyncWorkArea();
-        if (preparing_==Preparing::Ready && !bars_.Settle() && !bars_.Failed())
-            SetTimer(board_.hwnd,BarSettled,80,nullptr);
+        if (preparing_==Preparing::Ready && !bars_.Settle()) {
+            if (!bars_.Failed() && SetTimer(board_.hwnd,BarSettled,80,nullptr)) break;
+            if (model_.showDock || model_.showMenuBar || !pauseSideSpace_) {
+                DropReservations();
+                WorkArea();
+                RefreshWindows();
+            }
+        }
         break;
     case TipDelay: {
         if (menuOpen_ || drag_.source) break;
@@ -1201,6 +1264,7 @@ LRESULT CALLBACK App::Procedure(HWND hwnd,UINT message,WPARAM w,LPARAM l) {
 LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     if (taskbarCreated_ && message==taskbarCreated_ && s.view==View::Board) {
         bars_.Restore();
+        if (preparing_!=Preparing::Ready) startupAreaChanged_=true;
         AddTrayIcon();
         trayService_.Refresh();
         windows_.WatchDesktops(board_.hwnd,spaceChanged);
@@ -1443,6 +1507,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (s.view==View::Board && board_.hwnd) {
             const bool change=message==WM_DISPLAYCHANGE || message==WM_DPICHANGED ||
                 (message==WM_SETTINGCHANGE && (w==SPI_SETDESKWALLPAPER || palette_.ReadSettings()));
+            if (preparing_!=Preparing::Ready && (message==WM_DISPLAYCHANGE || message==WM_DPICHANGED))
+                startupAreaChanged_=true;
             if (change) SetTimer(board_.hwnd,GlassRefresh,200,nullptr);
             SetTimer(board_.hwnd,DisplayRefresh,160,nullptr);
         }

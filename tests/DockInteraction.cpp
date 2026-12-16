@@ -558,12 +558,56 @@ struct PanelTest {
         m.SetWindows({items.front(),other});
         app.RenderRail(rail,true);
         verify(!rail.stack && !rail.layout.membersOnly && rail.layout.count==2);
+        rail.strip.pinned=false;
+        app.desktopRevealed_=true;
+        app.AutoRails();
+        app.RailTimer(rail,App::RailLeave);
+        verify(rail.strip.open && !rail.strip.pinned);
+        app.desktopRevealed_=false;
         m.SetWindows({});
         app.EachRail([&](Surface& s) {
             app.RenderRail(s,true);
             verify(!IsWindowVisible(s.hwnd) && !s.strip.Overlay());
         });
         for (const auto& w:items) DestroyWindow(w.handle);
+    }
+    void startupChecks() {
+        // 独立桌面没有外壳，在所有占位关闭的情况下重放启动中断和收窗失败。
+        app.settings_=settings.path.wstring();
+        app.started_=Clock::now();
+        m.showMenuBar=m.showDock=m.showZones=m.hideTaskbar=false;
+        verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
+        verify(app.Create(app.rail_,L"Lume.DockCheck.Rail",L""));
+        verify(app.Create(dock,L"Lume.DockCheck.Dock",L""));
+        verify(app.Create(app.bar_,L"Lume.DockCheck.Bar",L""));
+        app.preparing_=App::Preparing::Area;
+        app.preparingSince_=GetTickCount();
+        app.Render();
+        app.Dispatch(app.board_,WM_HOTKEY,1,0);
+        app.Dispatch(app.board_,WM_HOTKEY,2,0);
+        app.RefreshWindows();
+        verify(!app.snapshots_ && !app.renders_ && !app.active_ && !app.watchingFiles_ && !app.AnyRail());
+        app.Dispatch(app.board_,WM_DISPLAYCHANGE,0,0);
+        verify(app.startupAreaChanged_);
+        app.Timer(App::StartupCheck);
+        verify(!app.startupAreaChanged_ && app.startupResets_==1 && app.areas_==1 &&
+               app.preparing_==App::Preparing::Area && !app.renders_);
+        app.preparing_=App::Preparing::Windows;
+        m.stageMode=true;
+        app.stage_.SetEnabled(true);
+        app.startupParks_.unconfirmed=1;
+        app.Timer(App::StartupCheck);
+        verify(!app.stage_.Enabled() && !m.stageMode && app.areas_==2 && !app.renders_ &&
+               app.preparing_==App::Preparing::Area && app.launch_==App::Startup::Settings);
+        app.Timer(App::StartupCheck);
+        verify(app.preparing_==App::Preparing::Ready && app.renders_ && !app.active_ &&
+               !IsWindowVisible(app.board_.hwnd) && !IsWindowVisible(app.bar_.hwnd) &&
+               !IsWindowVisible(dock.hwnd) && !app.AnyRail() && !app.scans_);
+        app.closing_=true;
+        app.ReleaseShell();
+        app.ReleaseShell();
+        app.Render();
+        verify(!app.active_ && !app.stage_.Enabled() && !app.watchingFiles_);
     }
     void firstOpen() {
         // 在任何面板调用显示函数前，验证静默启动后的第一次显式设置请求。
@@ -768,6 +812,7 @@ int wmain(int argc,wchar_t** argv) {
         if (names) PanelTest{}.zoneName();
         else {
             PanelTest{}.firstOpen();
+            PanelTest{}.startupChecks();
             checkMonitorFocus();
             PanelTest{}.screenEdges();
             for (int dpi:{96,120,144,192}) PanelTest{}.zoneDrag(dpi);

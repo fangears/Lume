@@ -177,6 +177,7 @@ void App::ArmRail(Surface& s,bool show,bool hover) {
 
 void App::Rail(bool show,bool hover) {
     if (!stage_.Enabled()) return;
+    if (!hover) desktopRevealed_=false;
     if (show) RefreshWindows(false);
     bool rearrange=false;
     EachRail([&](Surface& s) {
@@ -208,6 +209,7 @@ bool App::ToggleStack(Surface& s,int index) {
 
 void App::ToggleRail(Surface& s) {
     if (!stage_.Enabled()) return;
+    desktopRevealed_=false;
     const bool show=!s.strip.open;
     if (show) RefreshWindows(false);
     s.strip.pinned=show;
@@ -247,7 +249,7 @@ void App::AutoRails() {
     const auto foreground=GetForegroundWindow();
     EachRail([&](Surface& s) {
         if (inside(s)) return;
-        auto show=s.strip.pinned && !OverlapsStage(s,foreground);
+        const bool show=desktopRevealed_ || (s.strip.pinned && !OverlapsStage(s,foreground));
         if (s.strip.open==show) return;
         ArmRail(s,show);
         changed=true;
@@ -276,7 +278,7 @@ void App::RailTimer(Surface& s,UINT_PTR id) {
         POINT p{};
         if (GetCursorPos(&p) && !(GetAsyncKeyState(VK_LBUTTON)&0x8000) &&
             !(GetAsyncKeyState(VK_RBUTTON)&0x8000)) RevealEdge(s,p);
-    } else if (id==RailLeave && s.strip.open && !inside(s) && (!s.strip.pinned || OverlapsStage(s))) {
+    } else if (id==RailLeave && !desktopRevealed_ && s.strip.open && !inside(s) && (!s.strip.pinned || OverlapsStage(s))) {
         ArmRail(s,false);
         RenderRail(s,false);
     }

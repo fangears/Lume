@@ -79,7 +79,7 @@ void App::RenderZones(const Surface* adjusted) {
         DestroyWindow(it->second->hwnd);
         it=zones_.erase(it);
     }
-    auto layouts=(active_ || model_.showZones)?model_.Zones():std::vector<Layout>{};
+    auto layouts=(active_ || (model_.showZones && model_.desktopReady))?model_.Zones():std::vector<Layout>{};
     for (auto& [id,s]:zones_) {
         if (std::none_of(layouts.begin(),layouts.end(),[&](const Layout& l){return l.zone==id;}))
             ShowWindow(s->hwnd,SW_HIDE);
@@ -151,8 +151,14 @@ void App::Render(bool layoutBoard) {
         HideDock(dock_);
         ShowWindow(bar_.hwnd,SW_HIDE);
     } else {
-        if (model_.showMenuBar && !IsRectEmpty(&menuBounds_)) Position(bar_,model_.MenuBar(),layoutBoard);
-        else ShowWindow(bar_.hwnd,SW_HIDE);
+        if (model_.showMenuBar && !IsRectEmpty(&menuBounds_)) {
+            Position(bar_,model_.MenuBar(),layoutBoard);
+            if (!IsWindowVisible(bar_.hwnd)) {
+                SetBarRunning(false,false);
+                NotifyProblem(L"顶部菜单栏无法显示，已暂停。可在设置中重试。");
+                SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);
+            }
+        } else ShowWindow(bar_.hwnd,SW_HIDE);
         InvalidateRect(bar_.hwnd,nullptr,FALSE);
         if (!model_.showDock || IsRectEmpty(&dockBounds_) || shell_.Peeking()) HideDock(dock_);
         else PlaceDock(dock_,model_.Dock(),layoutBoard || change);

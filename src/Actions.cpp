@@ -681,6 +681,7 @@ void App::ShowDesktop() {
     RefreshWindows(false);
     if (stage_.Enabled()) {
         StopTransition();
+        desktopRevealed_=true;
         if (stage_.ShowDesktop(model_.windows,space_.id,parkResults_))
             SetTimer(board_.hwnd,DesktopSettled,380,nullptr);
         EachRail([&](Surface& rail) {
