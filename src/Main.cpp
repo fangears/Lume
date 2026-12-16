@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Services/DesktopPlan.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <commctrl.h>
@@ -12,6 +13,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     auto started = Clock::now();
     const std::wstring_view option(args);
     if (option.starts_with(L"--shell-guard=")) return ShellVisibility::Guard(option);
+    if (option.starts_with(L"--desktop-")) return DesktopPlanCommand(mainClass);
     if (option==L"--restore-shell") return ShellVisibility::Recover();
     if (option.starts_with(update::applyOption)) return update::Apply(option.substr(std::size(update::applyOption)-1));
     App::Startup startup=App::Startup::Normal;
@@ -66,7 +68,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
         display=wcstoul(digits.data(),nullptr,10);
         if (!display) return 4;
     }
-    HANDLE lock = CreateMutexW(nullptr,FALSE,L"Local\\Lume.Desktop.SingleInstance.1");
+    HANDLE lock = CreateMutexW(nullptr,FALSE,desktopLock);
     if (!lock) return 1;
     if (GetLastError()==ERROR_ALREADY_EXISTS || requestRail || requestSpace || option==L"--quit" || option==L"--status") {
         HWND wnd = FindWindowW(mainClass,nullptr);

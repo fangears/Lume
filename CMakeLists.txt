@@ -6,7 +6,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX STRICT WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc:__cplusplus;/MP>")
 
-add_library(core STATIC Services/DesktopService.cpp Services/WindowService.cpp Services/DockTarget.cpp
+add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/DesktopService.cpp Services/WindowService.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/TrayRegistration.cpp
   Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp

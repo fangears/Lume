@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Services/DesktopPlan.h"
 #include "TopPanels.h"
 #include "ZoneMaterial.h"
 #include <windowsx.h>
@@ -30,15 +31,6 @@ TTTOOLINFOW tooltip(HWND hwnd) {
     return t;
 }
 
-std::wstring settingsFile() {
-    PWSTR dir{};
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&dir))) return {};
-    std::wstring path=dir;
-    CoTaskMemFree(dir);
-    path+=L"\\Lume";
-    if (!CreateDirectoryW(path.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS) return {};
-    return path+L"\\desktop.layout";
-}
 BOOL CALLBACK monitorList(HMONITOR monitor,HDC,LPRECT,LPARAM param) {
     auto& displays=*reinterpret_cast<std::vector<HMONITOR>*>(param);
     MONITORINFO info{sizeof(info)};
@@ -75,7 +67,7 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     profile_=profile;
     owner=this;
     logo_=LoadIconW(instance_,MAKEINTRESOURCEW(1));
-    settings_=settingsFile();
+    settings_=DesktopSettingsPath();
     model_.Load(settings_);
     if (!Create(board_,mainClass,L"Lume · 桌面分区") ||
         !Create(dock_,L"Lume.Dock",L"Lume · 程序坞") ||
@@ -719,9 +711,9 @@ void App::RefreshWindows(bool force) {
 void App::ScanFiles() {
     if (worker_.joinable()) { scanAgain_=true; return; }
     ++scans_;
-    worker_=std::thread([this] {
+    worker_=std::thread([this,icons=watchingFiles_] {
         auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-        pendingFiles_=desktop_.Snapshot();
+        pendingFiles_=desktop_.Snapshot(icons);
         if (SUCCEEDED(hr)) CoUninitialize();
         PostMessageW(board_.hwnd,filesReady,0,0);
     });
@@ -1382,6 +1374,27 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (w==1) {++trayMisses_;ScheduleTray();}
         else UpdateTray();
         return 0;
+    case WM_COPYDATA: {
+        if (&s!=&board_ || !IsDesktopPlan(l)) break;
+        const bool busy=closing_ || preparing_!=Preparing::Ready || drag_.source || menuOpen_ ||
+                        input_.worker.joinable() || updatePrompt_ || inLayout_;
+        if (!busy && !model_.desktopReady && !worker_.joinable()) ScanFiles();
+        bool changed=false;
+        const auto result=HandleDesktopPlan(model_,settings_,l,busy || !model_.desktopReady ||
+                                             worker_.joinable(),changed);
+        if (!watchingFiles_ && !busy) model_.desktopReady=false;
+        if (changed) {
+            dirty_=false;
+            KillTimer(board_.hwnd,SaveLayout);
+            if (!model_.showZones) active_=false;
+            SyncDesktop();
+            if (!model_.showZones) shell_.Apply(model_.HideNativeTaskbar(),false);
+            RefreshGlass();
+            Render();
+            RefreshSettings();
+        }
+        return result;
+    }
     case openBoard: if (preparing_!=Preparing::Ready) {launch_=Startup::Settings;return 0;}
         if (model_.showZones) Board(true); else OpenSettings(); return 0;
     case UpdateService::changed: if (s.view==View::Board) UpdateChanged(); return 0;
