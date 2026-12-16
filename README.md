@@ -1,8 +1,10 @@
 # 微光桌面 (Lume)
 
-为 `Windows 11`（微软桌面操作系统）打造的原生桌面工具。用主屏程序坞打开应用，在每块屏幕的侧栏切换窗口，按分区整理桌面文件并保留原路径。
+面向 `Windows 10/11`（微软桌面操作系统）64 位版的原生桌面工具。用主屏程序坞打开应用，在每块屏幕的侧栏切换窗口，按分区整理桌面文件并保留原路径。
 
-Windows 11 stage manager, desktop zones and a native dock for Windows · [English guide](README.en.md)
+**当前源码 0.13.0**　[试用和恢复指南](docs/desktop-0.13.md) · [浅色应用菜单](docs/task-menu.png) · [深色应用菜单](docs/task-menu-night.png) · [智能体整理桌面](docs/desktop-agent.md) · [English guide](README.en.md)
+
+全新配置默认保留系统图标，台前调度和桌面分区需手动开启。顶栏和程序坞能分别开关。旧系统兼容性已做接口和模拟测试，仍需在 Windows 10 真机核对。下面的下载与快速上手对应已发布的 0.12.0。
 
 **[0.12.0 快捷版 · 下载即用](https://github.com/fangears/Lume/releases/download/v0.12.0/Lume-0.12.0-Portable-x64.exe)**　·　[安装版](https://github.com/fangears/Lume/releases/download/v0.12.0/Lume-0.12.0-Setup-x64.exe)　·　[文件校验清单](https://github.com/fangears/Lume/releases/download/v0.12.0/SHA256SUMS.txt)　·　[版本记录](https://github.com/fangears/Lume/releases)
 
@@ -10,7 +12,7 @@ Windows 11 stage manager, desktop zones and a native dock for Windows · [Englis
 
 [下载原视频（每秒 60 帧）](https://github.com/fangears/Lume/raw/refs/heads/main/docs/motion.mp4) · [桌面分区](docs/preview.png) · [控制中心](docs/control.png) · [日历](docs/calendar.png) · [下载叠放](docs/downloads.png)
 
-## 安装与首次启动
+## 0.12.0 安装与首次启动
 
 [0.12.0](https://github.com/fangears/Lume/releases/tag/v0.12.0) 适用于 Windows 11 `x64`（64 位处理器架构）。快捷版双击即可运行。安装版为当前用户添加开始菜单快捷方式和卸载入口。两版功能相同。
 
@@ -30,7 +32,7 @@ Get-Content -LiteralPath .\SHA256SUMS.txt
 
 **首次运行默认隐藏系统任务栏。** 右击顶栏空白处，选择「设置…」打开[独立设置](docs/settings.png)。在「程序坞」页打开「显示系统任务栏」即可恢复任务栏。要退出微光，请点时钟左侧的控制中心图标，选择底部的「退出微光并恢复系统桌面」。
 
-## 快速上手
+## 0.12.0 快速上手
 
 - **程序坞**　主屏默认汇总各屏幕和虚拟桌面的应用，同一应用共用一个图标。右击图标可选择具体窗口，或切换「常驻程序坞」和「取消常驻」。拖动图标时分隔线始终可见，拖到左侧出现绿色加号后松手即可常驻，拖回右侧取消常驻。
 - **台前调度**　在设置的「台前调度」页打开同名开关，在同一块屏幕上打开两个不同的应用。点侧栏预览切换应用，同屏的其他应用会自动收起。侧栏只预览本屏的后台应用，收起后将指针停在边缘细条上即可展开。在「显示器」下为每块屏幕选择「自动」「左侧」或「右侧」。想让副屏的最大化窗口覆盖侧栏，只需关闭副屏的「预留空间」。

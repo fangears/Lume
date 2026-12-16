@@ -1,8 +1,12 @@
 # 微光桌面 (Lume)
 
-[简体中文](README.md) · **Windows 11 x64** · Chinese interface
+[简体中文](README.md) · **Windows 10 and 11, 64-bit** · Chinese interface
 
 Launch apps from a native dock on your primary monitor. Switch windows from live previews on each display and organize desktop files into collapsible zones without moving the originals.
+
+**Source version 0.13.0** — A fresh profile keeps the Windows desktop icons visible and leaves Stage Manager and desktop zones off. The dock and the top bar have separate switches. Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [desktop automation guide](docs/desktop-agent.md) in Chinese.
+
+The downloads and quick start below cover the published 0.12.0 release for Windows 11.
 
 **[Download 0.12.0 portable · no installation](https://github.com/fangears/Lume/releases/download/v0.12.0/Lume-0.12.0-Portable-x64.exe)** · [Installer](https://github.com/fangears/Lume/releases/download/v0.12.0/Lume-0.12.0-Setup-x64.exe) · [SHA-256 checksums](https://github.com/fangears/Lume/releases/download/v0.12.0/SHA256SUMS.txt) · [Releases](https://github.com/fangears/Lume/releases)
 
@@ -10,7 +14,7 @@ Launch apps from a native dock on your primary monitor. Switch windows from live
 
 [60 fps video](https://github.com/fangears/Lume/raw/refs/heads/main/docs/motion.mp4) · [Desktop zones](docs/preview.png) · [Control Center](docs/control.png) · [Calendar](docs/calendar.png) · [Downloads](docs/downloads.png)
 
-## Installation and first launch
+## 0.12.0 installation and first launch
 
 Both [0.12.0 downloads](https://github.com/fangears/Lume/releases/tag/v0.12.0) include the same features. Run the portable executable directly or use the installer to add a Start menu shortcut and an uninstall entry for your Windows account.
 
@@ -30,7 +34,7 @@ Get-Content -LiteralPath .\SHA256SUMS.txt
 
 **Lume hides the Windows taskbar by default.** Right-click a blank area of the top bar and choose **设置…** to open [Settings](docs/settings.png). Under **程序坞** (Dock), turn on **显示系统任务栏** (Show Windows taskbar). To quit and restore your desktop, click the Control Center icon next to the clock and select **退出微光并恢复系统桌面** at the bottom.
 
-## Quick start
+## 0.12.0 quick start
 
 - **Dock** — By default, the dock groups windows from all monitors and virtual desktops under one icon per app. Right-click an icon to pick a window, pin the app (**常驻程序坞**) or unpin it (**取消常驻**). You can also drag an icon left of the divider and release when a green plus appears. Drag it back to the right to unpin it.
 - **Stage Manager** — In Settings, open **台前调度** and turn on the switch with the same name. Open two different apps on one screen. Click a sidebar preview to bring an app forward and minimize the others on that screen. Hover over the thin strip at the screen edge to reveal a collapsed sidebar. Under **显示器** (Displays), choose **自动** (Auto), **左侧** (Left) or **右侧** (Right) per monitor. Turn off **预留空间** (Reserve space) on a secondary monitor to let maximized windows cover its sidebar.
