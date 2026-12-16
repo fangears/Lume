@@ -162,6 +162,7 @@ struct Model {
     const WindowItem* FrontOn(HMONITOR screen) const;
     bool OnScreen(const WindowItem& item,HMONITOR screen) const;
     bool ApplicationsChanged(const std::vector<WindowItem>& next) const;
+    Box BoardBounds() const;
     Layout Board() const;
     // 切换前传入预计获得前台的窗口，只预测布局，不改变最近使用顺序。
     Layout Rail(bool expanded,HMONITOR screen,int availableHeight,int offset=0,HWND foregroundOverride=nullptr,HWND stack=nullptr) const;

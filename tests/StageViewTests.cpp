@@ -177,6 +177,42 @@ void Exercise(int dpi,bool right) {
     }
     stage.Place(host.window,at,0);
     CheckCard(allowed(host.window,right?span-1:0,1) && !allowed(host.window,right?0:span-1,1));
+    // 叠放不缩放、不移动原预览。无论侧栏居左还是居右，只能有至多三张右下背板。
+    for (auto& item:items) item.exePath=L"editor.exe";
+    RECT front{};
+    std::vector<WindowItem> group;
+    for (int size:{1,2,3,4,5,7}) {
+        while (static_cast<int>(group.size())<size) {
+            if (group.size()<items.size()) group.push_back(items[group.size()]);
+            else {
+                auto extra=items[0];
+                extra.handle=reinterpret_cast<HWND>(UINT_PTR(50000+group.size()));
+                group.push_back(extra);
+            }
+            group.back().isActive=false;
+        }
+        model.SetWindows(group);
+        const auto groupLayout=model.Rail(true,screen,800);
+        CheckCard(groupLayout.buttons.size()==1 && groupLayout.buttons[0].stackSize==size);
+        const auto index=groupLayout.buttons[0].index;
+        const auto source=group[index].handle;
+        const auto bounds=groupLayout.bounds.pixels(dpi);
+        at.x=GetSystemMetrics(SM_XVIRTUALSCREEN)-1700-(right?bounds.right:0);
+        stage.Sync(host.window,groupLayout,model,dpi,{},palette,at);
+        stage.Place(host.window,at,0);
+        CheckCard(stage.Count()==1 && source==items[0].handle);
+        const auto actual=stage.Origin(source);
+        if (size==1) front=actual;
+        CheckCard(EqualRect(&front,&actual));
+        const auto offset=MulDiv(3*std::min(size-1,3),dpi,96);
+        const LONG lastX=actual.right-at.x+offset-1,lastY=actual.bottom-at.y+offset-1;
+        const LONG midX=(actual.left+actual.right)/2-at.x,midY=(actual.top+actual.bottom)/2-at.y;
+        CheckCard(lastX<bounds.right && lastY<bounds.bottom-bounds.top);
+        CheckCard(stage.Hit({lastX,midY})==0 && stage.Hit({midX,lastY})==0);
+        CheckCard(allowed(host.window,lastX,midY) && allowed(host.window,midX,lastY));
+        CheckCard(stage.Hit({lastX+1,midY})==-1 && stage.Hit({midX,lastY+1})==-1);
+        CheckCard(stage.Hit({midX,actual.top-at.y-1})==-1);
+    }
     stage.Clear();
     CheckCard(!stage.Count() && !stage.Overlay() && !stage.Moving());
 }

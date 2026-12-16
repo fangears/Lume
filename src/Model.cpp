@@ -134,10 +134,15 @@ std::vector<int> Model::Applications(HMONITOR screen,HWND stack) const {
     return apps;
 }
 
+Box Model::BoardBounds() const {
+    const int w=std::min(520,width-24);
+    return {(width-w)/2,12,w,54};
+}
+
 Layout Model::Board() const {
     Layout out;
-    const int w=std::min(520,width-24);
-    out.bounds={(width-w)/2,12,w,54};
+    out.bounds=BoardBounds();
+    const int w=out.bounds.w;
     auto add=[&](Action action,int right,int size,const wchar_t* tip) {
         out.buttons.push_back({{w-right,9,size,36},action,0,tip});
     };
@@ -396,6 +401,8 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
                        !((w.isActive || w.stillOnStage) && !w.isMinimized && !foregroundOverride);
             }));
             out.buttons.back().stackSize=std::max(1,members);
+            // 左栏向内借用预留区末端的空白，右栏原有边距足够。首张卡片与角标不移位。
+            if (members>1 && !out.rightRail && cardHeight>=48) out.bounds.w=StageSpace::width;
         }
     }
     return out;

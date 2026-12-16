@@ -132,7 +132,7 @@ void App::RenderRail(Surface& s,bool force) {
     const auto destination=s.layout.RailPosition(s.band.bounds,s.Scale(dpi_));
     if (!s.layout.collapsed) {
         auto r=s.band.bounds;
-        const auto travel=MulDiv(180,s.Scale(dpi_),96);
+        const auto travel=MulDiv(s.layout.bounds.w,s.Scale(dpi_),96);
         if (s.layout.rightRail) {r.left=r.right;r.right+=travel;}
         else {r.right=r.left;r.left-=travel;}
         s.neighborEdge=MonitorFromRect(&r,MONITOR_DEFAULTTONULL)!=nullptr;

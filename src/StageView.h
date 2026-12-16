@@ -44,8 +44,9 @@ private:
         HWND source{};
         DWORD pid{};
         HTHUMBNAIL thumb{};
-        RECT frame{},badge{},stack{};
-        int members{1};
+        RECT frame{},badge{};
+        int members{1},layers{};
+        RECT Layer(int index,int dpi) const;
         HICON icon{};
         bool explorer{},active{},wasIconic{};
         int top{},bottom{},firstShift{},shift{};

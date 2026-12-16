@@ -60,7 +60,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     m.dockBottom=m.height+68;
     m.desktopName=L"桌面 1 / 2";
     m.desktopReady=m.shortcut=m.systemHidden=true;
-    m.overlay=panel==0 || (panel>=7 && !batteries);
+    m.overlay=panel==0 || (panel>=7 && panel<=10);
     auto logo=local(L"src\\Lume.ico");
     auto folder=stock(SIID_FOLDER);
     auto note=stock(SIID_DOCASSOC);
@@ -78,7 +78,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     m.zones.at(4).folded=true;
     m.autoZones=true;
     m.Classify();
-    if (!m.overlay && !narrow) {
+    if (!m.overlay && !narrow && panel!=12) {
         m.zones.at(1).placement={350,80,472,228};
         m.zones.at(3).placement={350,322,472,146};
         m.zones.at(4).placement={350,482,472,146};
@@ -97,6 +97,16 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     app(L"备忘录",notes,main);
     app(L"照片",picture,main);
     app(L"音乐",player,side);
+    if (panel==12) {
+        // 三组分别有四个、两个、一个窗口。使用产品布局和绘制代码核对偏移与顶部留白。
+        m.stageMode=m.showZones=true;
+        app(L"概览",chart,main);
+        app(L"概览",chart,main);
+        app(L"概览",chart,main);
+        app(L"备忘录",notes,main);
+        for (auto& window:apps) if (window.monitor==main)
+            window.stageParked=window.isMinimized=true;
+    }
     if (panel==4 || panel==1 || panel==5 || batteries) {
         apps[0].isActive=true;
         // 示例项目使用自己的绘制资源，实际程序只展示系统报告的后台应用。
