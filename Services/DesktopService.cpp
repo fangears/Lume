@@ -174,13 +174,13 @@ void DesktopService::Watch(HWND hwnd, UINT message) {
         impl_->watchers.push_back(std::make_unique<DirectoryWatch>(root, hwnd, message));
 }
 
-std::vector<DesktopItem> DesktopService::Snapshot() {
+std::vector<DesktopItem> DesktopService::Snapshot(bool readIcons) {
     auto timeValue=[](FILETIME t) {
         return (std::uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;
     };
     std::vector<DesktopItem> items;
     items.reserve(impl_->paths.size() + 16);
-    for (auto& entry : impl_->paths) entry.second.seen = false;
+    if (readIcons) for (auto& entry : impl_->paths) entry.second.seen = false;
     for (const auto& root : impl_->roots) {
         WIN32_FIND_DATAW file{};
         auto search = FindFirstFileExW((root + L"\\*").c_str(), FindExInfoBasic, &file,
@@ -192,15 +192,17 @@ std::vector<DesktopItem> DesktopService::Snapshot() {
             auto category = Classify(name, file.dwFileAttributes);
             if (category.empty()) continue;
             auto path = root + L"\\" + file.cFileName;
-            auto icon = impl_->IconFor(path, file);
+            auto icon = readIcons ? impl_->IconFor(path, file) : nullptr;
             // 目录枚举已经包含时间和文件长度，排序无需再打开任何项目或遍历子目录。
             items.push_back({std::move(path),std::move(name),std::wstring(category),std::move(icon),
                 timeValue(file.ftLastWriteTime),timeValue(file.ftCreationTime),
                 (std::uint64_t(file.nFileSizeHigh)<<32)|file.nFileSizeLow});
         } while (FindNextFileW(search, &file));
     }
-    std::erase_if(impl_->paths, [](const auto& pair) { return !pair.second.seen; });
-    std::erase_if(impl_->icons, [](const auto& pair) { return pair.second.expired(); });
+    if (readIcons) {
+        std::erase_if(impl_->paths, [](const auto& pair) { return !pair.second.seen; });
+        std::erase_if(impl_->icons, [](const auto& pair) { return pair.second.expired(); });
+    }
     std::stable_sort(items.begin(), items.end(), [](const DesktopItem& a, const DesktopItem& b) {
         if (a.category != b.category)
             return std::find(categories.begin(), categories.end(), a.category) <

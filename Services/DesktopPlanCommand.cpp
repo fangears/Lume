@@ -1,0 +1,181 @@
+#include "DesktopPlan.h"
+#include "src/Model.h"
+#include <shellapi.h>
+#include <shlobj.h>
+#include <roapi.h>
+#include <winrt/base.h>
+#include <algorithm>
+#include <cstring>
+
+namespace lume {
+namespace {
+using namespace desktop;
+constexpr ULONG_PTR planMessage=0x4c4d5031;
+constexpr LRESULT busyReply=100;
+struct Request {GUID reply;Operation operation;};
+constexpr DWORD replySize=sizeof(DWORD)+maxReplyBytes;
+using ViewPtr=std::unique_ptr<void,decltype(&UnmapViewOfFile)>;
+
+struct Apartment {
+    HRESULT result=RoInitialize(RO_INIT_SINGLETHREADED);
+    ~Apartment() {if (SUCCEEDED(result)) RoUninitialize();}
+};
+
+std::wstring replyName(const GUID& id) {
+    wchar_t guid[40]{};
+    StringFromGUID2(id,guid,40);
+    return std::wstring(L"Local\\Lume.Desktop.Plan.")+guid;
+}
+
+bool readPlan(const wchar_t* path,std::string& bytes) {
+    winrt::file_handle file(CreateFileW(path,GENERIC_READ,FILE_SHARE_READ,nullptr,
+                                       OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN,nullptr));
+    LARGE_INTEGER size{};
+    if (!file || GetFileType(file.get())!=FILE_TYPE_DISK || !GetFileSizeEx(file.get(),&size) ||
+        size.QuadPart<=0 || size.QuadPart>static_cast<LONGLONG>(maxPlanBytes)) return false;
+    bytes.resize(size.LowPart);
+    DWORD count{};
+    return ReadFile(file.get(),bytes.data(),size.LowPart,&count,nullptr) && count==size.LowPart;
+}
+
+bool writeResult(HANDLE file,std::string bytes) {
+    bytes+='\n';
+    DWORD mode{},count{};
+    if (GetConsoleMode(file,&mode)) {
+        const auto wide=winrt::to_hstring(bytes);
+        for (DWORD offset=0;offset<wide.size();offset+=count)
+            if (!WriteConsoleW(file,wide.c_str()+offset,std::min<DWORD>(16384,wide.size()-offset),&count,nullptr) ||
+                !count) return false;
+    } else {
+        for (DWORD offset=0;offset<bytes.size();offset+=count)
+            if (!WriteFile(file,bytes.data()+offset,DWORD(bytes.size()-offset),&count,nullptr) ||
+                !count) return false;
+    }
+    return true;
+}
+
+Result command(const wchar_t* boardClass,int argc,wchar_t** args) {
+    const std::wstring_view option=argc>=2?args[1]:L"";
+    Operation op;
+    if (option==L"--desktop-list" && argc==2) op=Operation::List;
+    else if (option==L"--desktop-preview" && argc==3) op=Operation::Preview;
+    else if (option==L"--desktop-apply" && argc==3) op=Operation::Apply;
+    else return Failure(2,L"请指定 --desktop-list、--desktop-preview 计划文件或 --desktop-apply 计划文件。");
+    std::string bytes;
+    if (op!=Operation::List && !readPlan(args[2],bytes))
+        return Failure(3,L"无法读取计划，请检查文件是否为空或超过 1 兆字节。");
+    winrt::handle lock(CreateMutexW(nullptr,FALSE,desktopLock));
+    if (!lock) return Failure(5,L"无法确认桌面实例状态。");
+    if (GetLastError()==ERROR_ALREADY_EXISTS) {
+        const auto board=FindWindowW(boardClass,nullptr);
+        if (!board) return Failure(5,L"微光正在启动或退出，请稍后重试。");
+        return Forward(board,op,bytes);
+    }
+    // 未启动时也占用同一把锁，防止另一个实例在读写布局的间隙载入旧设置。
+    const auto settings=DesktopSettingsPath(op==Operation::Apply);
+    Model model;
+    if (settings.empty()) return Failure(4,L"无法访问设置目录。");
+    if (GetFileAttributesW(settings.c_str())==INVALID_FILE_ATTRIBUTES) {
+        if (GetLastError()!=ERROR_FILE_NOT_FOUND && GetLastError()!=ERROR_PATH_NOT_FOUND)
+            return Failure(4,L"无法确认原有设置。");
+    } else if (!model.Load(settings)) return Failure(4,L"现有布局无法读取，已保留原文件。");
+    model.files=DesktopService{}.Snapshot(false);
+    model.Classify();
+    return Evaluate(model,settings,op,bytes);
+}
+}
+
+std::wstring DesktopSettingsPath(bool create) {
+    PWSTR dir{};
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&dir))) return {};
+    std::wstring path=dir;
+    CoTaskMemFree(dir);
+    path+=L"\\Lume";
+    if (create && !CreateDirectoryW(path.c_str(),nullptr) && GetLastError()!=ERROR_ALREADY_EXISTS) return {};
+    return path+L"\\desktop.layout";
+}
+
+int DesktopPlanCommand(const wchar_t* boardClass) {
+    Apartment apartment;
+    int argc{};
+    auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
+    if (!args) return 2;
+    std::unique_ptr<void,decltype(&LocalFree)> release(args,LocalFree);
+    winrt::file_handle output;
+    HANDLE target=GetStdHandle(STD_OUTPUT_HANDLE);
+    if (argc>=4 && std::wstring_view(args[argc-2])==L"--output") {
+        const std::wstring_view name=args[argc-1];
+        // 只允许新建结果文件，避免覆盖计划、桌面原件或当前设置。
+        if (name.size()<=5 || _wcsicmp(name.data()+name.size()-5,L".json")) return 2;
+        output.attach(CreateFileW(name.data(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr));
+        if (!output) return 4;
+        target=output.get();
+        argc-=2;
+    } else if (!target || target==INVALID_HANDLE_VALUE) {
+        if (!AttachConsole(ATTACH_PARENT_PROCESS)) return 4;
+        target=GetStdHandle(STD_OUTPUT_HANDLE);
+    }
+    if (!target || target==INVALID_HANDLE_VALUE) return 4;
+    auto result=command(boardClass,argc,args);
+    return writeResult(target,std::move(result.json))?result.code:4;
+}
+
+// 命令进程负责文件读写。常驻进程只收计划正文，不接受输入或输出文件路径。
+// 回复放在调用者新建的会话内存中，不添加常驻线程、端口、临时文件或轮询。
+desktop::Result desktop::Forward(HWND board,Operation op,std::string_view bytes) {
+    Request request{{},op};
+    if (bytes.size()>maxPlanBytes || FAILED(CoCreateGuid(&request.reply)))
+        return Failure(3,L"无法发送计划。");
+    winrt::handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,
+                                            replySize,replyName(request.reply).c_str()));
+    if (!mapping || GetLastError()==ERROR_ALREADY_EXISTS) return Failure(4,L"无法创建回复区。");
+    ViewPtr view(MapViewOfFile(mapping.get(),FILE_MAP_READ,0,0,replySize),UnmapViewOfFile);
+    if (!view) return Failure(4,L"无法读取回复区。");
+    std::string data(reinterpret_cast<const char*>(&request),sizeof(request));
+    data+=bytes;
+    COPYDATASTRUCT payload{planMessage,DWORD(data.size()),data.data()};
+    const auto until=GetTickCount64()+5000;
+    DWORD_PTR status{};
+    for (;;) {
+        if (!SendMessageTimeoutW(board,WM_COPYDATA,0,reinterpret_cast<LPARAM>(&payload),
+            SMTO_ABORTIFHUNG|SMTO_BLOCK|SMTO_ERRORONEXIT,10000,&status))
+            return Failure(7,L"未收到确认，请先重新读取清单核对状态。");
+        if (status!=busyReply) break;
+        // 仅在明确未处理（例如正在读取桌面）时等待。超时或结果不明绝不重放应用请求。
+        if (GetTickCount64()>=until) return Failure(5,L"桌面正在更新或编辑，请稍后重试。");
+        Sleep(80);
+    }
+    DWORD size{};
+    std::memcpy(&size,view.get(),sizeof(size));
+    if (!status || status>8 || !size || size>maxReplyBytes)
+        return Failure(7,L"当前实例未返回有效结果，请核对版本并重新读取清单。");
+    return {int(status-1),std::string(static_cast<const char*>(view.get())+sizeof(size),size)};
+}
+
+bool IsDesktopPlan(LPARAM data) {
+    const auto* payload=reinterpret_cast<const COPYDATASTRUCT*>(data);
+    return payload && payload->dwData==planMessage && payload->lpData &&
+           payload->cbData>=sizeof(Request) && payload->cbData<=sizeof(Request)+desktop::maxPlanBytes;
+}
+
+LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM data,bool busy,bool& changed) {
+    changed=false;
+    if (!IsDesktopPlan(data)) return 0;
+    if (busy) return busyReply;
+    const auto& payload=*reinterpret_cast<const COPYDATASTRUCT*>(data);
+    Request request{};
+    std::memcpy(&request,payload.lpData,sizeof(request));
+    winrt::handle mapping(OpenFileMappingW(FILE_MAP_WRITE,FALSE,replyName(request.reply).c_str()));
+    if (!mapping) return 0;
+    ViewPtr view(MapViewOfFile(mapping.get(),FILE_MAP_WRITE,0,0,replySize),UnmapViewOfFile);
+    if (!view) return 0;
+    Apartment apartment;
+    std::string_view bytes(static_cast<const char*>(payload.lpData)+sizeof(request),payload.cbData-sizeof(request));
+    const auto result=desktop::Evaluate(current,settings,request.operation,bytes);
+    changed=!result.code && request.operation==desktop::Operation::Apply;
+    const auto size=DWORD(result.json.size());
+    std::memcpy(view.get(),&size,sizeof(size));
+    std::memcpy(static_cast<char*>(view.get())+sizeof(size),result.json.data(),size);
+    return result.code+1;
+}
+} // namespace lume
