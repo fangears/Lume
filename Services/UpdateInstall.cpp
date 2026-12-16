@@ -3,6 +3,7 @@
 #include <softpub.h>
 #include <wintrust.h>
 #include <wincrypt.h>
+#include <tlhelp32.h>
 #include <algorithm>
 #include <vector>
 
@@ -66,6 +67,40 @@ std::wstring digest(HANDLE f) {
 }
 std::wstring digest(const std::wstring& path) { return digest(openRead(path).get()); }
 
+// 发布的主程序是 64 位，安装外壳为 32 位。只读取文件头，不将下载文件加载为模块。
+struct ImageInfo { bool setup{},certificate{}; };
+std::optional<ImageInfo> imageInfo(const std::wstring& path) {
+    auto file=openRead(path);
+    DWORD count{};
+    auto read=[&](auto& value) {
+        return ReadFile(file.get(),&value,sizeof(value),&count,nullptr) && count==sizeof(value);
+    };
+    IMAGE_DOS_HEADER dos{};
+    DWORD signature{};
+    IMAGE_FILE_HEADER header{};
+    LARGE_INTEGER offset{},length{};
+    if (!file || !GetFileSizeEx(file.get(),&length) || length.QuadPart>packageLimit ||
+        !read(dos) || dos.e_magic!=IMAGE_DOS_SIGNATURE || dos.e_lfanew<LONG(sizeof(dos))) return {};
+    offset.QuadPart=dos.e_lfanew;
+    if (!SetFilePointerEx(file.get(),offset,nullptr,FILE_BEGIN) || !read(signature) ||
+        signature!=IMAGE_NT_SIGNATURE || !read(header) || !(header.Characteristics&IMAGE_FILE_EXECUTABLE_IMAGE) ||
+        (header.Characteristics&IMAGE_FILE_DLL)) return {};
+    auto format=[&](auto optional,WORD magic,bool setup)->std::optional<ImageInfo> {
+        if (header.SizeOfOptionalHeader!=sizeof(optional) || !read(optional) || optional.Magic!=magic ||
+            optional.NumberOfRvaAndSizes<=IMAGE_DIRECTORY_ENTRY_SECURITY) return {};
+        const auto entry=optional.DataDirectory[IMAGE_DIRECTORY_ENTRY_SECURITY];
+        if (!entry.VirtualAddress && !entry.Size) return ImageInfo{setup,false};
+        if (!entry.VirtualAddress || entry.Size<8 || LONGLONG(entry.VirtualAddress)+entry.Size>length.QuadPart)
+            return {};
+        return ImageInfo{setup,true};
+    };
+    if (header.Machine==IMAGE_FILE_MACHINE_AMD64)
+        return format(IMAGE_OPTIONAL_HEADER64{},IMAGE_NT_OPTIONAL_HDR64_MAGIC,false);
+    if (header.Machine==IMAGE_FILE_MACHINE_I386)
+        return format(IMAGE_OPTIONAL_HEADER32{},IMAGE_NT_OPTIONAL_HDR32_MAGIC,true);
+    return {};
+}
+
 std::wstring textField(const std::vector<BYTE>& bytes,const wchar_t* key) {
     struct Languages {WORD lang,page;};
     void* data{};
@@ -80,6 +115,8 @@ std::wstring textField(const std::vector<BYTE>& bytes,const wchar_t* key) {
 
 // 对已签名版本强制系统信任链和发布者连续性。任何签名损坏都必须中止。
 std::optional<std::wstring> publisher(const std::wstring& path) {
+    const auto image=imageInfo(path);
+    if (!image) return {};
     WINTRUST_FILE_INFO file{sizeof(file)};
     file.pcwszFilePath=path.c_str();
     WINTRUST_DATA trust{sizeof(trust)};
@@ -101,7 +138,7 @@ std::optional<std::wstring> publisher(const std::wstring& path) {
             if (cert && CertGetNameStringW(cert,CERT_NAME_ATTR_TYPE,0,const_cast<char*>(szOID_COMMON_NAME),cn,512)>1)
                 name=cn;
         }
-    } else if (status==TRUST_E_NOSIGNATURE) name=L"";
+    } else if (status==TRUST_E_NOSIGNATURE && !image->certificate) name=L"";
     trust.dwStateAction=WTD_STATEACTION_CLOSE;
     WinVerifyTrust(nullptr,&action,&trust);
     return name;
@@ -162,9 +199,10 @@ bool Installed(const std::wstring& image) {
            same(folder(image),registered(L"InstallLocation"));
 }
 
-bool PackageIdentity(const std::wstring& file,std::wstring_view version,bool installed) {
-    auto v=ParseVersion(version);
-    if (!v || !regular(file)) return false;
+namespace {
+bool product(const std::wstring& file,bool installed,std::wstring_view version={}) {
+    const auto image=imageInfo(file);
+    if (!image || image->setup!=installed || !regular(file)) return false;
     DWORD unused{};
     const DWORD length=GetFileVersionInfoSizeW(file.c_str(),&unused);
     if (!length || length>256*1024) return false;
@@ -174,12 +212,20 @@ bool PackageIdentity(const std::wstring& file,std::wstring_view version,bool ins
     if (!GetFileVersionInfoW(file.c_str(),0,length,bytes.data()) ||
         !VerQueryValueW(bytes.data(),L"\\",&data,&size) || size<sizeof(VS_FIXEDFILEINFO)) return false;
     const auto info=static_cast<const VS_FIXEDFILEINFO*>(data);
+    const auto actual=textField(bytes,L"ProductVersion");
+    const auto v=ParseVersion(actual);
+    if (!v || (!version.empty() && version!=actual)) return false;
     const auto ms=MAKELONG((*v)[1],(*v)[0]),ls=MAKELONG(0,(*v)[2]);
     return info->dwSignature==VS_FFI_SIGNATURE && info->dwFileType==VFT_APP &&
            info->dwFileVersionMS==DWORD(ms) && info->dwFileVersionLS==DWORD(ls) &&
            info->dwProductVersionMS==DWORD(ms) && info->dwProductVersionLS==DWORD(ls) &&
-           textField(bytes,L"ProductName")==L"Lume" && textField(bytes,L"ProductVersion")==version &&
+           textField(bytes,L"ProductName")==L"Lume" &&
            textField(bytes,L"FileDescription")==(installed?L"微光桌面安装程序":L"Lume Desktop");
+}
+}
+
+bool PackageIdentity(const std::wstring& file,std::wstring_view version,bool installed) {
+    return !version.empty() && product(file,installed,version);
 }
 
 bool TrustPackage(const std::wstring& current,const std::wstring& file) {
@@ -193,6 +239,7 @@ bool TrustPackage(const std::wstring& current,const std::wstring& file) {
 
 PendingInstall::~PendingInstall() {
     if (!handedOff_ && plan_) InterlockedExchange(&static_cast<Plan*>(plan_)->state,-1);
+    if (!handedOff_ && helper_) WaitForSingleObject(helper_,350);
     if (plan_) UnmapViewOfFile(plan_);
     if (mapping_) CloseHandle(mapping_);
     if (helper_) CloseHandle(helper_);
@@ -201,10 +248,10 @@ PendingInstall::~PendingInstall() {
 
 void PendingInstall::Prepare(const Release& release,bool installed,std::string_view data) {
     const auto self=ImagePath();
-    if (!dir_.empty() || !regular(self) || !release.newer || !ParseVersion(release.version) ||
+    if (!dir_.empty() || !regular(self) || !release.newer || ParseVersion(release.version)<=ParseVersion(LUME_VERSION_TEXT) ||
         !release.program.Matches(data) || installed!=Installed(self)) throw verifyError;
     if (same(self,installPath()) && !installed) throw Failure{L"安装记录不完整，请从版本说明重新安装。"};
-    if (installed && digest(self)!=registered(L"File.Lume"))
+    if (installed && !same(digest(self),registered(L"File.Lume")))
         throw Failure{L"当前文件与安装记录不符，请手动更新。"};
     GUID id{};
     wchar_t token[40]{};
@@ -256,13 +303,22 @@ bool PendingInstall::Commit() {
 }
 
 namespace {
+bool startedBy(DWORD pid) {
+    const auto handle=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if (handle==INVALID_HANDLE_VALUE) return false;
+    Handle snapshot(handle,CloseHandle);
+    PROCESSENTRY32W info{sizeof(info)};
+    for (auto ok=Process32FirstW(handle,&info);ok;ok=Process32NextW(handle,&info))
+        if (info.th32ProcessID==GetCurrentProcessId()) return info.th32ParentProcessID==pid;
+    return false;
+}
 int perform(Plan& plan) {
     if (!plan.pid || plan.pid==GetCurrentProcessId() || plan.version[17] || plan.sha[64] ||
         wcslen(plan.sha)!=64 || wcsspn(plan.sha,L"0123456789abcdef")!=64) return 4;
     const std::wstring version(plan.version),hash(plan.sha);
     const bool installed=plan.installed!=FALSE;
     Handle parent(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,plan.pid),CloseHandle);
-    if (!parent) return 4;
+    if (!parent || !startedBy(GetProcessId(parent.get()))) return 4;
     const auto original=ImagePath(parent.get()),helper=ImagePath(),dir=folder(helper);
     const auto tag=dir.substr(dir.find_last_of(L'\\')+1);
     const auto current=ParseVersion(LUME_VERSION_TEXT);
@@ -272,7 +328,7 @@ int perform(Plan& plan) {
         installed!=Installed(original) || (!installed && same(original,installPath()))) return 4;
     // 子进程只能替换与自身逐字节相同的父程序，路径只从父进程句柄读取。
     const auto before=digest(helper),target=dir+packageName;
-    auto lock=openRead(target,FILE_SHARE_READ|FILE_SHARE_DELETE);
+    auto lock=openRead(target,installed?FILE_SHARE_READ:FILE_SHARE_READ|FILE_SHARE_DELETE);
     if (before.empty() || digest(original)!=before || digest(lock.get())!=hash ||
         !PackageIdentity(original,LUME_VERSION_TEXT,false) || !PackageIdentity(target,version,installed)) return 5;
     if (InterlockedCompareExchange(&plan.state,1,0)!=0) return 6;
@@ -291,7 +347,8 @@ int perform(Plan& plan) {
                 Handle setup(child,CloseHandle);
                 success=WaitForSingleObject(child,INFINITE)==WAIT_OBJECT_0 &&
                     GetExitCodeProcess(child,&code) && !code && Installed(original) &&
-                    registered(L"DisplayVersion")==version && digest(original)==registered(L"File.Lume");
+                    registered(L"DisplayVersion")==version && same(digest(original),registered(L"File.Lume")) &&
+                    PackageIdentity(original,version,false);
             }
         } else {
             // 同卷原位替换，文件锁或权限不足时原文件仍在。只重试短暂占用。
@@ -338,6 +395,10 @@ bool CleanAfterRestart(std::wstring_view token) {
     const auto dir=root+L"\\"+prefix+std::wstring(token);
     if (!regular(dir,true)) return false;
     const auto helper=dir+helperName;
+    // 单独传入一个合法标识不能触发对任意同名文件的清理。
+    const auto package=dir+packageName;
+    if (!product(helper,false) ||
+        (regular(package) && !product(package,false) && !product(package,true))) return false;
     // 只移除本次暂存的两个固定文件，跳过链接，也不递归删除目录。
     for (int i=0;i<25 && regular(helper);++i) {
         if (DeleteFileW(helper.c_str())) break;

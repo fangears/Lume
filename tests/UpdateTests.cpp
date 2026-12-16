@@ -152,10 +152,20 @@ std::string content(const fs::path& path) {
     std::ifstream f(path,std::ios::binary);
     return {std::istreambuf_iterator<char>(f),{}};
 }
-void stageFixture(bool tamper) {
+void stageFixture(std::wstring_view option) {
     const fs::path self=ImagePath();
     verify(self.filename()==L"微光 快捷版.exe" && self.parent_path()==fs::current_path());
     const auto next=content(L"next.exe");
+    const bool tamper=option==L"--tamper";
+    if (option==L"--cancel") {
+        const std::wstring token=L"{45B23593-611F-4EB8-BC21-8C780AEF7502}";
+        const auto other=self.parent_path()/(L".Lume-Update-"+token);
+        verify(fs::create_directory(other));
+        fs::copy_file(self,other/"Apply.exe");
+        std::ofstream(other/"Package.exe")<<"unrelated";
+        verify(!CleanAfterRestart(token) && content(other/"Package.exe")=="unrelated" && fs::exists(other/"Apply.exe"));
+        verify(fs::remove(other/"Apply.exe") && fs::remove(other/"Package.exe") && fs::remove(other));
+    }
     Release release;
     release.newer=true;
     release.version=L"99.0.0";
@@ -172,7 +182,10 @@ void stageFixture(bool tamper) {
     const auto end=GetTickCount64()+8000;
     while (pending.Poll()==PendingInstall::Result::Waiting && GetTickCount64()<end) Sleep(15);
     if (tamper) verify(pending.Poll()==PendingInstall::Result::Failed && !pending.Commit());
-    else verify(pending.Poll()==PendingInstall::Result::Ready && pending.Commit());
+    else {
+        verify(pending.Poll()==PendingInstall::Result::Ready);
+        if (option!=L"--cancel") verify(pending.Commit());
+    }
 }
 void roundTrip() {
     const fs::path self=ImagePath(),next=self.parent_path()/L"LumeUpdateNext.exe";
@@ -180,6 +193,7 @@ void roundTrip() {
     verify(!PackageIdentity(self.wstring(),LUME_VERSION_TEXT,true));
     verify(PackageIdentity(next.wstring(),L"99.0.0",false));
     verify(!PackageIdentity(next.wstring(),L"99.0.1",false));
+    verify(!PackageIdentity(next.wstring(),L"",false));
     verify(!Installed(self.wstring()));
     verify(!CleanAfterRestart(L"..\\") && !CleanAfterRestart(L"test") && Apply(L"")!=0);
     const auto root=fs::temp_directory_path()/(L"Lume-update-test-"+std::to_wstring(GetCurrentProcessId()));
@@ -204,7 +218,7 @@ void roundTrip() {
         verify(WaitForSingleObject(pi.hProcess,10000)==WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess,&code));
         CloseHandle(pi.hProcess);
         verify(!code);
-        if (locked || std::wstring_view(test)!=L"--tamper") {
+        if (std::wstring_view(test)==L"--stage") {
             const auto end=GetTickCount64()+8000;
             auto marker=root/(locked?"restored.txt":"updated.txt");
             while (!fs::exists(marker) && GetTickCount64()<end) Sleep(30);
@@ -217,6 +231,8 @@ void roundTrip() {
     };
     trial(L"--tamper",false);
     verify(content(self)==content(original));
+    trial(L"--cancel",false);
+    verify(content(self)==content(original));
     trial(L"--stage",true);
     verify(content(self)==content(original));
     trial(L"--stage",false);
@@ -227,7 +243,7 @@ void roundTrip() {
         verify(!fs::exists(file));
     }
     verify(fs::remove(root));
-    std::puts("Rejected changed payload, recovered locked file, upgraded and restarted at original path");
+    std::puts("Rejected changed payload, protected unrelated files, canceled handoff, recovered locked file, upgraded and restarted at original path");
 }
 }
 
@@ -244,7 +260,7 @@ int wmain(int argc,wchar_t** argv) {
     try {
         if (option==L"--live") {scheduleTests(true);liveTests();}
         else if (option==L"--round-trip") roundTrip();
-        else if (option==L"--stage" || option==L"--tamper") stageFixture(option==L"--tamper");
+        else if (option==L"--stage" || option==L"--tamper" || option==L"--cancel") stageFixture(option);
         else if (argc==4 && std::wstring_view(argv[1])==L"--installer") {
             verify(PackageIdentity(argv[2],argv[3],true));
             verify(TrustPackage(ImagePath(),argv[2]));
