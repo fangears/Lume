@@ -16,6 +16,7 @@ constexpr std::array<std::wstring_view, 6> categories{
     L"全部", L"文件夹", L"应用", L"文档", L"图片", L"其他"
 };
 inline constexpr int firstCustom=static_cast<int>(categories.size());
+inline constexpr int zoneGap=14;
 
 enum class View { Board, Zone, Dock, Rail, MenuBar, Control, Calendar, Downloads, TrayPanel };
 constexpr bool TraySurface(View view) {return view==View::MenuBar || view==View::TrayPanel;}
@@ -169,9 +170,9 @@ struct Model {
     bool RemoveZone(int id);
     bool Assign(const std::wstring& path, int target);
     void Arrange();
-    Box ClampZone(Box rect) const;
+    Box ClampZone(Box rect,bool folded=false) const;
     Layout ZoneView(Zone& zone, Box rect) const;
-    std::vector<Layout> Zones();
+    std::vector<Layout> Zones(bool boundsOnly=false);
 
     bool Load(const std::wstring& path);
     bool Save(const std::wstring& path) const;

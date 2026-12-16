@@ -6,7 +6,7 @@
 
 namespace lume {
 namespace {
-constexpr int header=50, row=82, foot=14, gap=14;
+constexpr int header=50, row=82, foot=14, gap=zoneGap;
 struct Preference {const wchar_t* name;bool Model::*value;};
 constexpr Preference preferences[]{
     {L"dockScreens",&Model::dockScreens},{L"dockDesktops",&Model::dockDesktops},
@@ -80,13 +80,14 @@ void Model::Arrange() {
     for (auto& [id,zone]:zones) zone.placement={};
 }
 
-Box Model::ClampZone(Box rect) const {
+Box Model::ClampZone(Box rect,bool folded) const {
     const int w=std::max(1,width-24);
     const int h=std::max(1,height-80-(dockBottom>height?12:74));
     rect.w=std::clamp(rect.w,std::min(w,224),w);
     rect.h=std::clamp(rect.h,std::min(h,header+row+foot),h);
     rect.x=std::clamp(rect.x,12,12+w-rect.w);
-    rect.y=std::clamp(rect.y,80,80+h-rect.h);
+    // 叠放时只需让标题留在工作区内。保留完整高度，展开时重新约束位置。
+    rect.y=std::clamp(rect.y,80,80+h-(folded?std::min(h,header):rect.h));
     return rect;
 }
 
@@ -125,20 +126,27 @@ Layout Model::ZoneView(Zone& zone,Box rect) const {
     return out;
 }
 
-std::vector<Layout> Model::Zones() {
+std::vector<Layout> Model::Zones(bool boundsOnly) {
     std::vector<Layout> result;
     // 自动分区靠预览列的对面排列，已经拖动过的分区保留原坐标。
     const bool mirror=!StageOnRight(0);
     std::vector<Box> used;
     std::vector<Zone*> automatic;
     auto place=[&](Zone& zone, Box rect) {
-        result.push_back(ZoneView(zone,rect));
+        // 拖动结束时可以只预演位置，不创建文件按钮，也不改变滚动或叠放浏览状态。
+        if (boundsOnly) {
+            auto& layout=result.emplace_back();
+            layout.zone=zone.id;
+            layout.bounds=rect;
+            layout.collapsed=zone.folded;
+            if (zone.folded) layout.bounds.h=header;
+        } else result.push_back(ZoneView(zone,rect));
         used.push_back(result.back().bounds);
     };
     for (auto& [id,zone]:zones) {
         if (id<firstCustom && zone.files.empty() && !(files.empty() && id==1)) continue;
         if (zone.placement.w) {
-            place(zone,ClampZone(zone.placement));
+            place(zone,ClampZone(zone.placement,zone.folded));
             if (mirror) used.back().x=width-used.back().right();
         }
         else automatic.push_back(&zone);
@@ -160,6 +168,10 @@ std::vector<Layout> Model::Zones() {
         for (auto b:used) {
             xs.insert(b.right()+gap);
             ys.insert(b.bottom()+gap);
+            // 旧布局中手动分区距默认列可能只差几像素。优先借用外侧留白补足间距，
+            // 避免整列绕到其下方。已保存的手动坐标不变。
+            const int beside=b.x-w-gap;
+            if (beside>=12 && beside<left && left-beside<=gap) xs.insert(beside);
         }
         Box best{};
         int bestScore=-1;

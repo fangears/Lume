@@ -143,7 +143,42 @@ void Layouts() {
     CHECK(m.order.empty() && m.dockApps.empty());
 }
 
+void AdjacentZones() {
+    // 旧版拖动留下 6 像素间距，一个新建分区在左上，文件夹和应用原本在右侧。
+    // 桌面两侧镜像时都应留在第一行，不能让整列下移一格。
+    for (bool right:{false,true}) {
+        Model m;
+        m.width=2560;m.height=984;m.dockBottom=1052;
+        m.stageDisplays={{nullptr,13,L"主屏"}};
+        if (right) CHECK(m.SetStagePosition(0,StageSide::Right));
+        for (int i=0;i<22;++i) m.files.push_back({std::to_wstring(i),L"文件",i<18?L"文件夹":L"应用"});
+        m.Classify();
+        auto& custom=m.zones.at(m.AddZone(L"项目"));
+        auto& folders=m.zones.at(1);
+        custom.placement={right?508:1580,80,472,146};
+        folders.offset=93;
+        folders.browse=3;
+        const auto before=m.Zones(true);
+        CHECK(folders.offset==93 && folders.browse==3 && before.size()==3);
+        const auto after=m.Zones();
+        CHECK(before.size()==after.size());
+        for (size_t i=0;i<after.size();++i) {
+            CHECK(before[i].buttons.empty() && before[i].zone==after[i].zone &&
+                  before[i].bounds==after[i].bounds && before[i].collapsed==after[i].collapsed);
+        }
+        const auto a=after[0].bounds,b=after[1].bounds,c=after[2].bounds;
+        CHECK(a==custom.placement && b.y==a.y && b.x==c.x && c.y==b.bottom()+zoneGap);
+        CHECK((right?a.x-b.right():b.x-a.right())==zoneGap);
+        custom.placement.y=m.height-62;
+        custom.folded=true;
+        CHECK(m.Zones(true).front().bounds.bottom()==m.height-12);
+        CHECK(m.Zones().front().bounds.bottom()==m.height-12);
+        custom.folded=false;
+        CHECK(m.Zones().front().bounds.bottom()==m.height-12);
+    }
+}
 void ZoneSettings() {
+    AdjacentZones();
     namespace fs=std::filesystem;
     Model model;
     model.files={{L"样品 1.txt",L"样品",L"文档",{}},{L"测试",L"测试",L"文件夹",{}}};
