@@ -1,0 +1,184 @@
+// 只在未切换到前台的私有桌面运行。用真实窗口验证收起、还原、位置和异步确认。
+// 该桌面没有虚拟桌面服务，测试提供归属、前台和外部应用的身份信息。
+#include "Services/StageManager.h"
+#include <shobjidl.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <cstdio>
+#include <source_location>
+#include <stdexcept>
+
+namespace fixture {
+constexpr GUID desktop{22};
+HWND focus{},remote{};
+HWND WINAPI foreground() {return focus;}
+BOOL WINAPI activate(HWND window) {focus=window;return TRUE;}
+DWORD WINAPI controller() {return 0;}
+struct Manager final : IVirtualDesktopManager {
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** out) override {
+        if (id!=IID_IUnknown && id!=IID_IVirtualDesktopManager) return E_NOINTERFACE;
+        *out=static_cast<IVirtualDesktopManager*>(this);
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {return 2;}
+    ULONG STDMETHODCALLTYPE Release() override {return 1;}
+    HRESULT STDMETHODCALLTYPE IsWindowOnCurrentVirtualDesktop(HWND h,BOOL* here) override {
+        *here=h!=remote;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetWindowDesktopId(HWND h,GUID* id) override {
+        *id=h==remote?GUID{23}:desktop;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE MoveWindowToDesktop(HWND,REFGUID) override {return E_NOTIMPL;}
+};
+HRESULT manager(REFCLSID cls,IUnknown*,DWORD,REFIID iid,void** out) {
+    static Manager value;
+    return cls==CLSID_VirtualDesktopManager?value.QueryInterface(iid,out):E_NOINTERFACE;
+}
+}
+
+#define GetCurrentProcessId fixture::controller
+#define GetForegroundWindow fixture::foreground
+#define SetForegroundWindow fixture::activate
+#define CoCreateInstance fixture::manager
+#include "Services/StageManager.cpp"
+#undef CoCreateInstance
+#undef SetForegroundWindow
+#undef GetForegroundWindow
+#undef GetCurrentProcessId
+
+namespace fixture {
+using namespace lume;
+void require(bool ok,std::source_location where=std::source_location::current()) {
+    if (!ok) throw std::runtime_error("台前调度实窗测试失败，第 "+std::to_string(where.line())+" 行");
+}
+void pump() {
+    MSG msg{};
+    while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
+}
+struct Windows {
+    std::vector<WindowItem> items;
+    ~Windows() {for (const auto& w:items) DestroyWindow(w.handle);}
+    HWND add(const wchar_t* app,int x,int y) {
+        auto h=CreateWindowExW(0,L"STATIC",app,WS_OVERLAPPEDWINDOW,x,y,316,224,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        require(h!=nullptr);
+        ShowWindow(h,SW_SHOWNOACTIVATE);
+        auto& w=items.emplace_back();
+        w.handle=h;
+        w.exePath=app;
+        w.monitor=MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST);
+        GetWindowThreadProcessId(h,&w.processId);
+        return h;
+    }
+    void refresh(StageManager& stage) {
+        pump();
+        for (auto& w:items) {
+            w.isActive=w.handle==focus;
+            w.isMinimized=IsIconic(w.handle)!=FALSE;
+            w.stageParked=false;
+        }
+        stage.MarkParked(items,desktop);
+    }
+    void check(unsigned mask,std::source_location where=std::source_location::current()) {
+        const auto end=GetTickCount64()+500;
+        for (;;) {
+            pump();
+            unsigned visible{};
+            for (unsigned i=0;i<items.size();++i) {
+                require(IsWindowVisible(items[i].handle)!=FALSE,where);
+                if (!IsIconic(items[i].handle)) visible|=1u<<i;
+            }
+            if (visible==mask) return;
+            if (GetTickCount64()>=end) {
+                std::fprintf(stderr,"实际窗口掩码 %x，预期 %x\n",visible,mask);
+                require(false,where);
+            }
+            MsgWaitForMultipleObjects(0,nullptr,FALSE,5,QS_ALLINPUT);
+        }
+    }
+};
+
+void run() {
+    Windows windows;
+    const auto a=windows.add(L"editor.exe",32,52);
+    const auto b=windows.add(L"EDITOR.EXE",372,52);
+    const auto c=windows.add(L"viewer.exe",100,300);
+    const auto manual=windows.add(L"editor.exe",72,100);
+    remote=windows.add(L"another.exe",190,140);
+    ShowWindow(manual,SW_SHOWMINNOACTIVE);
+    focus=c;
+    RECT left{},right{};
+    require(GetWindowRect(a,&left) && GetWindowRect(b,&right));
+    StageManager stage;
+    auto& items=windows.items;
+    windows.refresh(stage);
+    StageManager::DesktopResults startup;
+    require(!stage.Prepare(items,desktop,focus,startup));
+    windows.check(0b10111);
+    stage.SetEnabled(true);
+    require(!stage.Prepare(items,desktop,a,startup));
+    require(stage.Prepare(items,desktop,focus,startup) && startup.submitted==2);
+    windows.check(0b10100);
+    startup.Observe();
+    require(!startup.Pending() && startup.confirmed==2 && !startup.unconfirmed && !startup.superseded);
+    windows.refresh(stage);
+    require(items[0].stageParked && items[1].stageParked && !items[3].stageParked);
+    auto choose=[&](int i,bool single) {
+        windows.refresh(stage);
+        stage.Select(items[i],items,desktop,single);
+        focus=items[i].handle;
+        ShowWindow(focus,SW_SHOWNOACTIVATE);
+        windows.refresh(stage);
+        stage.Focus(items,focus,desktop,foreground);
+        windows.refresh(stage);
+    };
+    choose(0,false);
+    windows.check(0b10011);
+    RECT first{},second{};
+    require(GetWindowRect(a,&first) && GetWindowRect(b,&second) &&
+            EqualRect(&left,&first) && EqualRect(&right,&second));
+    choose(2,false);
+    windows.check(0b10100);
+    choose(1,true);
+    windows.check(0b10010);
+    require(items[0].stageParked && !items[1].stageParked && !items[3].stageParked);
+    StageManager::DesktopResults clear;
+    require(stage.ShowDesktop(items,desktop,clear));
+    windows.check(0b10000);
+    clear.Observe();
+    require(clear.confirmed==1 && !clear.Pending());
+    stage.SetEnabled(false);
+    windows.check(0b10111);
+    // 无调度时单独显示桌面，连续交还不应打开手动最小化的窗口。
+    DesktopReveal reveal;
+    focus=a;
+    windows.refresh(stage);
+    require(reveal.Run(DesktopAction::Show,items,desktop));
+    windows.check(0b10000);
+    reveal.Restore();
+    reveal.Restore();
+    windows.check(0b10111);
+    // 撤销尚未处理的异步收起，不能在退出后又有窗口沉到底部。
+    stage.SetEnabled(true);
+    focus=c;
+    windows.refresh(stage);
+    StageManager::DesktopResults interrupted;
+    require(stage.Prepare(items,desktop,focus,interrupted) && interrupted.submitted==2);
+    stage.SetEnabled(false);
+    windows.check(0b10111);
+}
+}
+int main() {
+    auto name=L"Lume.Test.Stage."+std::to_wstring(GetCurrentProcessId());
+    const auto previous=GetThreadDesktop(GetCurrentThreadId());
+    const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+    if (!desktop || !SetThreadDesktop(desktop)) return 77;
+    int code{};
+    try {fixture::run();}
+    catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
+    SetThreadDesktop(previous);
+    CloseDesktop(desktop);
+    if (!code) std::puts("已验证同应用整组还原、单选、手动最小化、虚拟桌面隔离及退出撤销。");
+    return code;
+}
