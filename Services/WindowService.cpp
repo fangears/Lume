@@ -502,7 +502,7 @@ HMONITOR WindowService::DesktopPoint(POINT point) {
 
 bool WindowService::IsFullScreen() {
     HWND window = GetForegroundWindow();
-    if (!window || IsIconic(window) || ProcessId(window) == GetCurrentProcessId()) return false;
+    if (!IsWindowVisible(window) || IsIconic(window) || ProcessId(window) == GetCurrentProcessId()) return false;
     wchar_t name[64];
     if (!GetClassNameW(window, name, static_cast<int>(std::size(name))) || ShellClass(name))
         return false;

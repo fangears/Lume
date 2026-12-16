@@ -180,14 +180,14 @@ void App::ToggleRail(Surface& s) {
     else Render(false);
 }
 
-bool App::OverlapsStage(const Surface& s) const {
+bool App::OverlapsStage(const Surface& s,HWND foreground) const {
     if (fullScreenMonitor_==s.band.screen) return !fullScreenFitted_;
     if (active_) return false;
-    auto foreground=GetForegroundWindow();
-    // 切到另一屏时，仍按本屏留在台前的窗口计算遮挡。
-    if (desktopFront_ || MonitorFromWindow(foreground,MONITOR_DEFAULTTONULL)!=s.band.screen) {
+    // 蓝牙等托盘菜单关闭后，隐藏的宿主仍可能持有焦点。它与别屏前台都不能遮挡本屏。
+    if (desktopFront_ || !IsWindowVisible(foreground) ||
+        MonitorFromWindow(foreground,MONITOR_DEFAULTTONULL)!=s.band.screen) {
         const auto* local=model_.FrontOn(s.band.screen);
-        if (!valid(local)) return false;
+        if (!valid(local) || !IsWindowVisible(local->handle)) return false;
         foreground=local->handle;
     }
     RECT area{};
@@ -208,9 +208,10 @@ bool App::OverlapsStage(const Surface& s) const {
 void App::AutoRails() {
     if (drag_.source || menuOpen_) return;
     bool changed=false;
+    const auto foreground=GetForegroundWindow();
     EachRail([&](Surface& s) {
         if (inside(s)) return;
-        auto show=s.strip.pinned && !OverlapsStage(s);
+        auto show=s.strip.pinned && !OverlapsStage(s,foreground);
         if (s.strip.open==show) return;
         ArmRail(s,show);
         changed=true;

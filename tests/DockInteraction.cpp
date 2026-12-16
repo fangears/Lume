@@ -132,6 +132,9 @@ struct PanelTest {
             s.strip.pinned=false;
             app.RenderRail(s,true);
         });
+        const auto host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,
+            0,0,136,39,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        verify(host!=nullptr);
         for (size_t i=0;i<items.size();++i) {
             auto* rail=app.RailFor(items[i].monitor);
             verify(rail!=nullptr);
@@ -146,6 +149,22 @@ struct PanelTest {
                 verify(IsWindowVisible(s.strip.Overlay()) && GetWindowRect(s.hwnd,&edge));
                 verify(right?edge.right==band.right:edge.left==band.left);
                 const POINT p{right?edge.right-1:edge.left,(edge.top+edge.bottom)/2};
+                // 系统托盘菜单的隐藏宿主可能长时间持有前台。此时以本屏实际可见窗口判断遮挡。
+                const auto x=right?band.right-136:band.left;
+                verify(SetWindowPos(host,nullptr,x,p.y,136,39,SWP_NOACTIVATE|SWP_NOZORDER)!=FALSE);
+                verify(!app.OverlapsStage(s,host));
+                ShowWindow(host,SW_SHOWNOACTIVATE);
+                verify(app.OverlapsStage(s,host));
+                ShowWindow(host,SW_HIDE);
+                auto& front=m.windows[i];
+                front.stillOnStage=true;
+                RECT original{};
+                verify(GetWindowRect(front.handle,&original)!=FALSE);
+                const UINT flags=SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSIZE;
+                verify(SetWindowPos(front.handle,nullptr,right?band.right-400:band.left,p.y,0,0,flags)!=FALSE);
+                verify(app.OverlapsStage(s,host));
+                verify(SetWindowPos(front.handle,nullptr,original.left,original.top,0,0,flags)!=FALSE);
+                front.stillOnStage=false;
                 verify(WindowFromPoint(p)==s.hwnd);
                 verify(WindowFromPoint({p.x,edge.top+1})==s.hwnd);
                 const LONG inward=right?-1:1;
@@ -173,6 +192,7 @@ struct PanelTest {
                 std::printf("monitor=%zu dpi=%d %s edge=%ld width=%ld\n",i,s.band.dpi,right?"right":"left",p.x,edge.right-edge.left);
             }
         }
+        DestroyWindow(host);
         m.SetWindows({});
         app.EachRail([&](Surface& s) {
             app.RenderRail(s,true);

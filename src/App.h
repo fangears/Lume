@@ -197,7 +197,7 @@ private:
     void MoveRail(Surface&,Clock::time_point);
     void RevealEdge(Surface&,POINT cursor);
     void RailTimer(Surface&,UINT_PTR);
-    bool OverlapsStage(const Surface&) const;
+    bool OverlapsStage(const Surface&,HWND foreground=GetForegroundWindow()) const;
     Surface* RailFor(HMONITOR screen);
     template<class F> void EachRail(F f) {
         f(rail_);
