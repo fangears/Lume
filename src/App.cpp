@@ -88,6 +88,7 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     const UINT mod=MOD_CONTROL|MOD_ALT|MOD_NOREPEAT;
     model_.shortcut=!!RegisterHotKey(board_.hwnd,1,mod,'D');
     if (model_.stageMode) railKey_=!!RegisterHotKey(board_.hwnd,2,mod,'W');
+    for (int i=0;i<int(missionHotkeys_.size());++i) BindMissionKey(i,model_.missionKeys[i]);
 
     taskbarCreated_=RegisterWindowMessageW(L"TaskbarCreated");
     AddTrayIcon();
@@ -169,6 +170,7 @@ App::~App() {
     for (auto& [id,s]:zones_) if (s->hwnd) DestroyWindow(s->hwnd);
     for (auto& [screen,s]:sideRails_) if (s->hwnd) DestroyWindow(s->hwnd);
     if (board_.hwnd) {
+        for (int id:missionHotkeys_) if (id) UnregisterHotKey(board_.hwnd,id);
         UnregisterHotKey(board_.hwnd,1);
         UnregisterHotKey(board_.hwnd,2);
         NOTIFYICONDATAW data{sizeof(data)};
@@ -1565,6 +1567,12 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             }
             if (action==Action::TrayMore) {Fire(s,s.layout.buttons[index]);return 0;}
         }
+        if (s.view==View::Dock && index>=0 && s.layout.buttons[index].action==Action::Mission) {
+            SetHot(dock_,-1);
+            AimDock(dock_);
+            OpenSettings(SettingsView::Page::Mission);
+            return 0;
+        }
         if (s.view==View::DockEdge) {
             if (ClientToScreen(s.hwnd,&p)) Menu(p,&dock_,-1);
             return 0;
@@ -1633,6 +1641,19 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         return 0;
     case WM_HOTKEY:
         if (preparing_!=Preparing::Ready) return 0;
+        if (preferences_ && preferences_->recording>=0 && settingsWindow_==GetForegroundWindow()) {
+            // 当前进程的全局热键会绕过设置窗口的按键消息，录制时也必须进行冲突检查。
+            RecordMissionKey({UINT(LOWORD(l)&~MOD_NOREPEAT),HIWORD(l)});
+            return 0;
+        }
+        for (int i=0;i<int(missionHotkeys_.size());++i) {
+            if (missionHotkeys_[i] && w==WPARAM(missionHotkeys_[i])) {
+                const auto key=model_.missionKeys[i];
+                if (key.key==HIWORD(l) && key.modifiers==UINT(LOWORD(l)&~MOD_NOREPEAT))
+                    ShowMission(MissionScope(i));
+                return 0;
+            }
+        }
         if (mission_.Active() && (w==1 || w==2)) FinishMission(true);
         if (w==1) Board(!active_);
         else if (w==2) Rail(!AnyRail());

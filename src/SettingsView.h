@@ -6,11 +6,11 @@ namespace lume {
 
 // 设置页仅在打开时构造。绘制与命中共用逻辑坐标，更新进度来自服务的状态快照。
 struct SettingsView {
-    enum class Page { Dock,Stage,Zones,Updates };
+    enum class Page { Dock,Stage,Zones,Mission,Updates };
     static constexpr int navCount=static_cast<int>(Page::Updates)+1;
     enum class Option {
         Navigate, Dock, MenuBar, AutoZones, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
-        Zones, Appearance, Counts, Manage, NewZone,
+        Zones, Appearance, Counts, Manage, NewZone, Genie, MissionKey, MissionMotion, TryMission,
         AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes
     };
     struct Row {
@@ -31,7 +31,12 @@ struct SettingsView {
     int width{},height{},sidebar{},scroll{},limit{},wheel{},hot{-1},pressed{-1},focus{-1};
     int thumbOffset{-1};
     bool tracking{},keyboard{},dark{};
+    int recording{-1};
+    std::wstring keyError;
+    std::array<bool,2> keyUnavailable{};
+    void EndRecording() {recording=-1;keyError.clear();}
     void Navigate(Page target) {
+        EndRecording();
         page=target;
         focus=static_cast<int>(target);
         scroll=wheel=0;

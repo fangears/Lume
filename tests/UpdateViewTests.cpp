@@ -86,7 +86,7 @@ void stateChanges() {
         view.Arrange(m,480,h);
         expect(view.focus==int(Page::Updates) && view.Focus(action) && view.focus==0);
     }
-    for (auto page:{Page::Dock,Page::Stage,Page::Zones,Page::Updates}) {
+    for (auto page:{Page::Dock,Page::Stage,Page::Zones,Page::Mission,Page::Updates}) {
         view.Navigate(page);
         view.update.phase=Available;
         view.Arrange(m,824,610);

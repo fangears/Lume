@@ -133,6 +133,9 @@ private:
     DockPreview dockPreview_;
     Genie genie_;
     MissionControl mission_;
+    std::array<int,2> missionHotkeys_{};
+    bool BindMissionKey(int index,MissionKey key);
+    void RecordMissionKey(MissionKey key);
     bool dockBackgroundPressed_{};
     DockPalette palette_;
     std::thread glassWorker_;

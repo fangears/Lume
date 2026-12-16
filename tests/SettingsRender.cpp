@@ -149,6 +149,9 @@ bool draw(const std::filesystem::path& out) {
            updates(out,m) &&
            save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&
            save(out/L"stage.png",m,Page::Stage,824,610,96,false) &&
+           save(out/L"mission.png",m,Page::Mission,824,610,96,false) &&
+           save(out/L"mission-small.png",m,Page::Mission,480,370,120,true) &&
+           save(out/L"mission-medium.png",m,Page::Mission,610,540,144,false) &&
            save(out/L"zones.png",m,Page::Zones,824,610,96,false) &&
            zone(L"zones-light.png",ZoneStyle::Light,824,610,96,false) &&
            zone(L"zones-dark.png",ZoneStyle::Dark,824,610,96,false) &&

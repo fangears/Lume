@@ -3,6 +3,44 @@
 
 namespace lume {
 
+bool App::BindMissionKey(int index,MissionKey key) {
+    if (!board_.hwnd || size_t(index)>=model_.missionKeys.size() || !key.Valid() ||
+        key.Reserved() || (key.key && key==model_.missionKeys[1-index])) return false;
+    const int old=missionHotkeys_[index];
+    if (key==model_.missionKeys[index] && (old || !key.key)) return true;
+    // 每个快捷键在两个编号间交替，先申请新键，成功后才交还旧键。
+    const int next=key.key?(old==3+index?5+index:3+index):0;
+    if (next && !RegisterHotKey(board_.hwnd,next,key.modifiers|MOD_NOREPEAT,key.key)) return false;
+    if (old && !UnregisterHotKey(board_.hwnd,old)) {
+        if (next) UnregisterHotKey(board_.hwnd,next);
+        return false;
+    }
+    missionHotkeys_[index]=next;
+    model_.missionKeys[index]=key;
+    return true;
+}
+
+void App::RecordMissionKey(MissionKey key) {
+    if (!preferences_ || !settingsWindow_ || closing_) return;
+    auto& v=*preferences_;
+    const int index=v.recording;
+    if (size_t(index)>=model_.missionKeys.size()) return;
+    if (key.key==VK_ESCAPE) v.EndRecording();
+    else {
+        if (!key.modifiers && (key.key==VK_BACK || key.key==VK_DELETE)) key={};
+        if (!key.Valid()) v.keyError=L"请使用 Ctrl（控制键）或 Alt（交替键）组合，也可按功能键。";
+        else if (key.Reserved()) v.keyError=L"该组合已用于桌面分区或台前调度，请换一组。";
+        else if (key.key && key==model_.missionKeys[1-index]) v.keyError=L"两种摊开方式需要不同的快捷键。";
+        else if (!BindMissionKey(index,key)) v.keyError=L"系统未接受此组合，原设置已保留。请换一组。";
+        else {
+            v.EndRecording();
+            Changed(false);
+            return;
+        }
+    }
+    InvalidateRect(settingsWindow_,nullptr,FALSE);
+}
+
 void App::ShowMission(MissionScope scope) {
     if (closing_ || switchingSpace_ || preparing_!=Preparing::Ready || drag_.source ||
         menuOpen_ || updatePrompt_ || input_.worker.joinable()) return;

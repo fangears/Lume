@@ -86,6 +86,8 @@ void App::RefreshSettings() {
     if (!settingsWindow_ || !preferences_ || IsIconic(settingsWindow_)) return;
     auto& v=*preferences_;
     v.update=updates_.Status();
+    for (int i=0;i<int(missionHotkeys_.size());++i)
+        v.keyUnavailable[i]=model_.missionKeys[i].key && !missionHotkeys_[i];
     if (v.dark!=palette_.dark) {
         v.dark=palette_.dark;
         titleTheme(settingsWindow_,v.dark);
@@ -207,6 +209,20 @@ void App::ApplySetting(SettingsView::Row row) {
         dock_.motion.Clear();
         if (IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,m.Dock(),true);
         break;
+    case Opt::MissionKey:
+        v.recording=v.recording==row.index?-1:row.index;
+        v.keyError.clear();
+        InvalidateRect(settingsWindow_,nullptr,FALSE);
+        return;
+    case Opt::MissionMotion: m.missionMotion=!m.missionMotion;break;
+    case Opt::Genie:
+        m.genieEffect=!m.genieEffect;
+        if (!m.genieEffect) genie_.Stop();
+        break;
+    case Opt::TryMission:
+        v.EndRecording();
+        ShowMission(MissionScope::All);
+        return;
     case Opt::SystemBar: Fire(bar_,{{},Action::SystemBar});return;
     case Opt::Stage: Fire(bar_,{{},Action::Stage});return;
     case Opt::Position: SetStageSide(row.index,row.side);return;
@@ -273,6 +289,7 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
     auto redraw=[h]{InvalidateRect(h,nullptr,FALSE);};
     switch (msg) {
     case WM_ACTIVATE:
+        if (LOWORD(w)==WA_INACTIVE && v.recording>=0) {v.EndRecording();redraw();}
         if (LOWORD(w)!=WA_INACTIVE && !HIWORD(w)) SettingsForeground();
         QueueRefresh(true);
         break;
@@ -347,6 +364,11 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
     case WM_LBUTTONDOWN: {
         v.keyboard=false;
         const auto at=logical(l);
+        const int target=v.Hit(at);
+        if (v.recording>=0 && (target<0 || v.rows[target].option!=SettingsView::Option::MissionKey)) {
+            v.EndRecording();
+            redraw();
+        }
         const auto thumb=v.Scrollbar();
         if (thumb.h && at.x>=v.width-14) {
             if (at.y>=thumb.y && at.y<thumb.bottom()) {
@@ -378,7 +400,18 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
         if (v.Scroll(-48*(v.wheel/WHEEL_DELTA))) redraw();
         v.wheel%=WHEEL_DELTA;
         return 0;
+    case WM_SYSKEYDOWN:
     case WM_KEYDOWN:
+        if (v.recording>=0) {
+            if ((l&(1LL<<30)) || w==VK_CONTROL || w==VK_MENU || w==VK_SHIFT || w==VK_LWIN || w==VK_RWIN)
+                return 0;
+            const auto held=[](int key){return (GetKeyState(key)&0x8000)!=0;};
+            UINT modifiers=(held(VK_CONTROL)?MOD_CONTROL:0) | (held(VK_MENU)?MOD_ALT:0) |
+                           (held(VK_SHIFT)?MOD_SHIFT:0) | (held(VK_LWIN)||held(VK_RWIN)?MOD_WIN:0);
+            RecordMissionKey({modifiers,UINT(w)});
+            return 0;
+        }
+        if (msg==WM_SYSKEYDOWN) break;
         switch (w) {
         case VK_ESCAPE: DestroyWindow(h);return 0;
         case VK_TAB: v.Focus(v.focus+((GetKeyState(VK_SHIFT)&0x8000)?-1:1));break;

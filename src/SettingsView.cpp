@@ -7,7 +7,7 @@ namespace lume {
 namespace {
 using Option=SettingsView::Option;
 using Page=SettingsView::Page;
-constexpr const wchar_t* names[]={L"程序坞与顶栏",L"台前调度",L"桌面分区",L"软件更新"};
+constexpr const wchar_t* names[]={L"程序坞与顶栏",L"台前调度",L"桌面分区",L"调度中心",L"软件更新"};
 static_assert(std::size(names)==SettingsView::navCount);
 constexpr int screenHeight=58;
 constexpr int appearanceHeight=56;
@@ -84,12 +84,13 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     const int left=sidebar+(width-sidebar-span)/2;
     const int top=height>=520?69:53;
     hero={left,top,span,height>=590?126:height>=540?96:0};
+    if (page==Page::Mission && hero.h) hero.h=std::clamp(height-451,80,126);
     if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
     // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
     if (page==Page::Zones) hero.h=height>=590?92:height>=552?68:56;
-    if (page==Page::Dock && hero.h) hero.h=height>=590?96:80;
+    if (page==Page::Dock && hero.h) hero.h=std::clamp(height-505,76,96);
     const int gap=height>=420?22:14;
-    const int padding=height>=420 && (page!=Page::Zones || height>=590)?26:(page==Page::Updates?10:12);
+    const int padding=page==Page::Dock?18:page==Page::Mission && height<420?10:height>=420 && (page!=Page::Zones || height>=590)?26:(page==Page::Updates?10:12);
     if (page==Page::Updates) {
         const bool note=!update.detail.empty() && update.phase!=UpdatePhase::Downloading;
         const int options=gap+groupTitleHeight+detailRowHeight+plainRowHeight+padding;
@@ -106,7 +107,8 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         groups.push_back({{left,y,span,0},std::move(title)});
     };
     auto row=[&](Option kind,std::wstring name,std::wstring detail,bool on,bool enabled=true,int index=0) {
-        const int size=detail.empty()?plainRowHeight:detailRowHeight;
+        const bool dense=page==Page::Dock || (page==Page::Mission && height<420);
+        const int size=dense?(detail.empty()?42:56):(detail.empty()?plainRowHeight:detailRowHeight);
         rows.push_back({{left,y,span,size},kind,index,std::move(name),std::move(detail),on,enabled});
         y+=size;
         groups.back().area.h+=size;
@@ -120,6 +122,15 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         row(Option::Screens,L"显示其他屏幕上的应用",{},m.dockScreens,m.showDock);
         row(Option::Desktops,L"显示其他虚拟桌面上的应用",L"按住 Shift（上档键）右击应用，可按桌面选择窗口。",m.dockDesktops,m.showDock);
         row(Option::Magnify,L"指针悬停时放大图标",{},m.dockMagnify,m.showDock);
+        row(Option::Genie,L"最小化时使用神奇效果",{},m.genieEffect,m.showDock);
+    } else if (page==Page::Mission) {
+        group(L"快捷键");
+        row(Option::MissionKey,L"摊开所有应用",span<450?L"包含最小化窗口。":L"查看当前桌面的全部应用窗口。",false,true,0);
+        row(Option::MissionKey,L"摊开当前应用",span<450?L"只显示前台应用。":L"只查看前台应用的各个窗口。",false,true,1);
+        y+=height<420?30:34;
+        group(L"窗口预览");
+        row(Option::MissionMotion,L"摊开窗口时播放动画",{},m.missionMotion);
+        row(Option::TryMission,L"打开调度中心",height<420?L"":L"选择窗口回到前台，点按空白处返回。",false);
     } else if (page==Page::Stage) {
         group(L"窗口切换");
         row(Option::Stage,L"台前调度",L"切换应用时，自动收起同一屏幕上的其他应用。",m.stageMode);
@@ -242,7 +253,7 @@ bool SettingsView::Focus(int next) {
 namespace lume {
 namespace {
 using namespace Gdiplus;
-constexpr DWORD accents[]={0xff087aff,0xff8261ee,0xff0da585,0xff617796};
+constexpr DWORD accents[]={0xff087aff,0xff8261ee,0xff0da585,0xff2875a8,0xff617796};
 static_assert(std::size(accents)==SettingsView::navCount);
 struct Caption {
     Box box;
@@ -325,6 +336,11 @@ struct Pencil {
             for (int dx:{-7,1}) for (int dy:{-7,1}) fill({x+dx,y+dy,6,6},2,ink);
             break;
         case 3:
+            fill({x-8,y-6,7,13},2,ink);
+            fill({x+1,y-6,7,5},1,ink);
+            fill({x+1,y+1,7,6},1,ink);
+            break;
+        case 4:
             refreshArrow(x,y,6,1.8f);
             break;
         }
@@ -449,7 +465,8 @@ struct Pencil {
         GraphicsPath path;
         shape(path,area,15);
         g.SetClip(&path,CombineModeIntersect);
-        constexpr DWORD start[]={0xff286ac9,0xff6656bf,0xff087980},end[]={0xff54daca,0xffd3a2eb,0xff78dab0};
+        constexpr DWORD start[]={0xff286ac9,0xff6656bf,0xff087980,0xff23427a},
+                        end[]={0xff54daca,0xffd3a2eb,0xff78dab0,0xff26b4a7};
         LinearGradientBrush sky(Point(area.x-1,area.y-1),Point(area.right()+1,area.bottom()+1),Color(start[s]),Color(end[s]));
         g.FillPath(&sky,&path);
         auto wave=[&](int offset,DWORD color) {
@@ -472,16 +489,21 @@ struct Pencil {
             const int extra=m.dockMagnify?15:0;
             art(artCache,Action::Directory,x-93,b-5,36,dpi);
             art(artCache,Action::Start,x-46,b-5,36+extra/4,dpi);
-            art(artCache,Action::Switch,x+1,b-5-extra/3,36+extra,dpi);
+            art(artCache,Action::Mission,x+1,b-5-extra/3,36+extra,dpi);
             art(artCache,Action::Downloads,x+51,b-5,36,dpi);
             art(artCache,Action::Trash,x+94,b-5,36,dpi);
-            dot(x+1,b,2,0xff274c72);
             const Point arrow[]={{x+5,b-21},{x+5,b-1},{x+10,b-6},{x+14,b+2},{x+18,b},{x+14,b-8},{x+21,b-8}};
             SolidBrush cursor(Color(0xff162437));
             Pen rim(Color(0xffffffff),1.5f);
             rim.SetLineJoin(LineJoinRound);
             g.FillPolygon(&cursor,arrow,7);
             g.DrawPolygon(&rim,arrow,7);
+        } else if (page==Page::Mission) {
+            const int h=std::min(79,area.h-20);
+            demoWindow(x-149,y-h/2+8,88,h-14,0xff50a1ed);
+            edge({x-55,y-h/2-4,110,h+8},10,0xff94efff,2.5f);
+            demoWindow(x-51,y-h/2,102,h,0xff18b09a);
+            demoWindow(x+61,y-h/2+8,88,h-14,0xff9472e3);
         } else if (page==Page::Stage) {
             const int h=std::min(86,area.h-16);
             const auto* row=view.focus>=0 && view.focus<int(view.rows.size())?&view.rows[view.focus]:nullptr;
@@ -523,7 +545,7 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
         if (!compact) {
             p.text({66,24,sidebar-70,23},L"微光桌面",16,ink,true);
             p.text({66,46,sidebar-70,17},LUME_VERSION_TEXT,12,muted);
-            if ((m.shortcut || railKey) && height>=392) {
+            if ((m.shortcut || railKey) && height>=436) {
                 int y=height-(m.shortcut && railKey?99:70);
                 p.line(20,y-12,sidebar-20,y-12,separator);
                 p.text({20,y,sidebar-36,18},L"快捷键",12,muted,true);
@@ -543,6 +565,12 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
             const Box r=shifted(group.area);
             if (r.bottom()<-30 || r.y>height+28) continue;
             p.text({r.x+2,r.y-28,r.w-6,25},group.title,13,muted,true);
+            if (page==Page::Mission && &group==&groups.front()) {
+                const auto help=recording<0?(r.w>=458?L"点按快捷键后按下新组合。按退格键清除，按退出键取消。":
+                                                     L"点按快捷键修改，退格清除，退出键取消。"):
+                                    !keyError.empty()?keyError.c_str():L"按下组合键，或按退格键清除、退出键取消。";
+                p.text({r.x+3,r.bottom()+7,r.w-6,22},help,12,keyError.empty()?muted:dark?0xffffbf63:0xffa45106);
+            }
             if (page==Page::Stage && &group==&groups.back() && !m.stageDisplays.empty()) {
                 const DisplayRow line(r);
                 p.text({line.selector.x,r.y-28,line.selector.w,25},L"侧栏位置",13,muted,true,false,true);
@@ -590,6 +618,21 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     if (over) p.fill(r,9,down?0x32000000:cancel?0x16007aff:0x20ffffff);
                 }
                 p.text(r,row.name,14,!row.enabled?muted:cancel?ink:0xffffffff,row.enabled,false,true);
+            } else if (row.option==Option::MissionKey) {
+                const bool editing=recording==row.index;
+                const bool unavailable=keyUnavailable[row.index];
+                if (row.index) p.line(r.x+16,r.y,r.right()-16,r.y,separator);
+                if (over || editing) p.fill({r.x+3,r.y+3,r.w-6,r.h-6},10,down?0x221181ff:0x0f1181ff);
+                const auto key=editing?std::wstring(L"请按快捷键…"):m.missionKeys[row.index].Label();
+                const int w=std::min(r.w-165,std::clamp(24+int(key.size())*8,134,213));
+                const Box pill{r.right()-w-16,y-16,w,32};
+                const int span=pill.x-r.x-24;
+                p.text({r.x+17,y-22,span,24},row.name,14,ink);
+                p.text({r.x+17,y+1,span,19},unavailable?L"快捷键不可用，请重设。":row.detail,12,
+                    unavailable?(dark?0xffffbf63:0xffa45106):muted);
+                p.fill(pill,8,editing?blue:dark?0xff393c42:0xfff3f6fc);
+                p.edge(pill,8,over || editing?blue:dark?0xff53555b:0xffdce3ef);
+                p.text(pill,key,w<150?13:14,editing?0xffffffff:ink,true,false,true);
             } else if (row.option==Option::RetryReserve) {
                 if (over) p.fill({r.x,y-15,r.w,30},8,down?0x221181ff:0x0f1181ff);
                 p.text(r,row.name,13,blue,true,false,true);
@@ -646,7 +689,7 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 } else if (i>navCount && rows[i-1].area.bottom()==row.area.y)
                     p.line(r.x+16,r.y,r.right()-16,r.y,separator);
                 if (over) p.fill({r.x+3,r.y+3,r.w-6,r.h-6},10,down?0x221181ff:0x0f1181ff);
-                const bool action=row.option==Option::Manage || row.option==Option::NewZone || row.option==Option::ReleaseNotes;
+                const bool action=row.option==Option::Manage || row.option==Option::NewZone || row.option==Option::TryMission || row.option==Option::ReleaseNotes;
                 if (!display) {
                     const int span=r.w-(action?55:86);
                     p.text({r.x+17,y-(row.detail.empty()?12:22),span,24},row.name,14,row.enabled?ink:faint);

@@ -104,7 +104,7 @@ void preferences() {
     verify(m.ToggleReserve(1));
     for (const bool enabled:{false,true}) {
         m.stageMode=m.showZones=enabled;
-        for (auto page:{Page::Dock,Page::Stage,Page::Zones}) {
+        for (auto page:{Page::Dock,Page::Stage,Page::Zones,Page::Mission}) {
             v.page=page;
             for (int width:{480,609,610,761,762,824,1280}) for (int height:{370,480,540,589,610,900}) {
                 v.Arrange(m,width,height);
@@ -112,6 +112,8 @@ void preferences() {
                 verify(v.rows[static_cast<int>(page)].checked);
                 verify(v.Hit({-1,0})==-1 && v.Hit({width,0})==-1 && v.Hit({width/2,height})==-1);
                 if (height>=590 || (page==Page::Zones && height>=540)) verify(!v.limit && v.Scrollbar()==Box{});
+                if (page==Page::Mission)
+                    verify(std::ranges::count(v.rows,Opt::MissionKey,&SettingsView::Row::option)==2);
                 if (page==Page::Zones) {
                     verify(v.hero.h>0 && v.hero.bottom()<v.groups.front().area.y);
                     verify(std::ranges::count(v.rows,Opt::Appearance,&SettingsView::Row::option)==3);

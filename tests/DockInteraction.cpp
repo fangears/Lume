@@ -784,6 +784,91 @@ struct PanelTest {
         verify(!IsWindowVisible(app.leftEdge_.hwnd) && !IsWindowVisible(app.rightEdge_.hwnd));
         app.PlaceDock(dock,m.Dock(),true);
     }
+    void missionButton() {
+        setup(120);
+        m.showMenuBar=false;
+        app.space_=app.windows_.CurrentDesktop();
+        enumerate(m);
+        verify(!m.displays.empty() && !m.stageMode && !app.stage_.Enabled());
+        auto hit=[&] {
+            const auto& list=dock.layout.buttons;
+            const auto it=std::ranges::find(list,Action::Mission,&Button::action);
+            verify(it!=list.end() && it->dockSlot<0 && it->icon.w>0);
+            auto p=at(it->icon,app.dpi_);
+            return MAKELPARAM(p.x,p.y);
+        };
+        app.Dispatch(dock,WM_RBUTTONDOWN,MK_RBUTTON,hit());
+        app.Dispatch(dock,WM_RBUTTONUP,0,hit());
+        using Page=SettingsView::Page;
+        using Opt=SettingsView::Option;
+        const auto settingsWindow=app.settingsWindow_;
+        verify(settingsWindow && app.preferences_ && app.preferences_->page==Page::Mission && !app.mission_.Active());
+        auto& view=*app.preferences_;
+        auto press=[&](int index) {
+            auto it=std::ranges::find_if(view.rows,[&](const auto& row){return row.option==Opt::MissionKey && row.index==index;});
+            verify(it!=view.rows.end());
+            view.Focus(int(it-view.rows.begin()));
+            const auto p=at({it->area.x,it->area.y-view.scroll,it->area.w,it->area.h},GetDpiForWindow(settingsWindow));
+            const auto pos=MAKELPARAM(p.x,p.y);
+            SendMessageW(settingsWindow,WM_LBUTTONDOWN,MK_LBUTTON,pos);
+            SendMessageW(settingsWindow,WM_LBUTTONUP,0,pos);
+            verify(view.recording==index);
+        };
+        const auto set=[&](UINT vk){SendMessageW(settingsWindow,WM_KEYDOWN,vk,0);};
+        press(0);
+        set('K');
+        verify(view.recording==0 && !view.keyError.empty() && m.missionKeys==defaultMissionKeys);
+        set(VK_ESCAPE);
+        verify(view.recording<0 && app.settingsWindow_==settingsWindow);
+        press(0);
+        app.RecordMissionKey({MOD_CONTROL|MOD_ALT,'D'});
+        verify(view.recording==0 && !view.keyError.empty() && m.missionKeys==defaultMissionKeys);
+        set(VK_F20);
+        verify(view.recording<0 && m.missionKeys[0].key==VK_F20 && !view.keyUnavailable[0]);
+        const auto old=app.missionHotkeys_[0];
+        verify(old && RegisterHotKey(settingsWindow,101,MOD_NOREPEAT,VK_F22));
+        press(0);
+        set(VK_F22);
+        verify(view.recording==0 && !view.keyError.empty() && old==app.missionHotkeys_[0] &&
+               m.missionKeys[0].key==VK_F20 && !view.keyUnavailable[0]);
+        verify(UnregisterHotKey(settingsWindow,101)!=FALSE);
+        set(VK_F22);
+        verify(view.recording<0 && app.missionHotkeys_[0]!=old && m.missionKeys[0].key==VK_F22);
+        press(1);
+        set(VK_F22);
+        verify(view.recording==1 && !view.keyError.empty() && !app.missionHotkeys_[1]);
+        set(VK_BACK);
+        verify(!m.missionKeys[1].key && !app.missionHotkeys_[1]);
+        press(1);
+        set(VK_F23);
+        verify(m.missionKeys[1].key==VK_F23 && app.missionHotkeys_[1] && view.recording<0);
+        app.Save();
+        Model copy;
+        verify(copy.Load(app.settings_) && m.missionKeys==copy.missionKeys);
+        app.Timer(App::WindowsRefresh);
+        auto hotkey=[&](int i) {
+            const auto key=m.missionKeys[i];
+            app.Dispatch(app.board_,WM_HOTKEY,app.missionHotkeys_[i],MAKELPARAM(key.modifiers,key.key));
+        };
+        app.Dispatch(dock,WM_LBUTTONDOWN,MK_LBUTTON,hit());
+        app.Dispatch(dock,WM_LBUTTONUP,0,hit());
+        verify(app.mission_.Active() && app.mission_.Scope()==MissionScope::All && !app.stage_.Enabled());
+        hotkey(1);
+        verify(app.mission_.Active() && app.mission_.Scope()==MissionScope::Current);
+        hotkey(1);
+        verify(!app.mission_.Active());
+        app.SetBarRunning(true,false);
+        hotkey(0);
+        verify(app.mission_.Active() && !m.showDock && !app.stage_.Enabled());
+        hotkey(0);
+        verify(!app.mission_.Active());
+        press(0);
+        set(VK_DELETE);
+        verify(!m.missionKeys[0].key && !app.missionHotkeys_[0] && !view.keyUnavailable[0]);
+        verify(RegisterHotKey(settingsWindow,102,MOD_NOREPEAT,VK_F22)!=FALSE);
+        UnregisterHotKey(settingsWindow,102);
+        std::puts("mission: fixed button, settings, independent hotkeys, validation, rollback, clear and independent operation");
+    }
     void minimizedPreview() {
         setup(144);
         WindowItem src;
@@ -1036,6 +1121,7 @@ int wmain(int argc,wchar_t** argv) {
             PanelTest{}.startupChecks();
             PanelTest{}.appMenu();
             PanelTest{}.minimizedPreview();
+            PanelTest{}.missionButton();
             checkMonitorFocus();
             PanelTest{}.screenEdges();
             for (int dpi:{96,120,144,192}) PanelTest{}.zoneDrag(dpi);
