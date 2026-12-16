@@ -42,7 +42,21 @@ private:
     std::uint64_t source_{},stamp_{};
     TrayRegistration registration_{};
     friend struct TrayIcons;
+    friend class BluetoothMenu;
     friend class TrayService;
+};
+
+// 系统蓝牙菜单会沿用原生任务栏的位置。只在一次明确的图标操作之后校正它的位置。
+class BluetoothMenu {
+public:
+    void Arm(const TrayItem& item,RECT icon,int dpi);
+    void Cancel() { shell_=0; }
+    bool Shown(HWND popup,DWORD time);
+    static RECT Placement(RECT icon,RECT menu,RECT monitor,int dpi);
+private:
+    RECT icon_{};
+    int dpi_{};
+    DWORD shell_{},started_{};
 };
 
 class TrayService {

@@ -51,10 +51,44 @@ void CheckItems(const std::vector<TrayItem>& items) {
         }
     }
 }
+
+void CheckBluetoothPlacement() {
+    const RECT screen{0,0,2560,1080},icon{2330,1,2358,27},popup{77,862,285,1080};
+    const auto expected=BluetoothMenu::Placement(icon,popup,screen,96);
+    CheckTray(expected.left==2240 && expected.right==2448 && expected.top==32 && expected.bottom==250);
+    const auto again=BluetoothMenu::Placement(icon,expected,screen,96);
+    CheckTray(EqualRect(&again,&expected)!=FALSE);
+    const RECT invalid[]{
+        BluetoothMenu::Placement({},popup,screen,96),BluetoothMenu::Placement(icon,{},screen,96),
+        BluetoothMenu::Placement(icon,popup,screen,0),BluetoothMenu::Placement(icon,popup,{-1920,0,0,1080},96),
+        BluetoothMenu::Placement(icon,{0,0,2750,460},screen,96)
+    };
+    for (const auto& r:invalid) CheckTray(IsRectEmpty(&r)!=FALSE);
+    for (const int dpi:{96,120,144,192}) for (const RECT monitor:{screen,RECT{-1920,-600,0,2472}}) {
+        const int width=MulDiv(208,dpi,96),height=MulDiv(218,dpi,96),size=MulDiv(28,dpi,96);
+        for (const auto x:{monitor.left,(monitor.left+monitor.right-size)/2,monitor.right-size}) {
+            const RECT anchor{x,monitor.top,x+size,monitor.top+size};
+            const auto dest=BluetoothMenu::Placement(anchor,{0,0,width,height},monitor,dpi);
+            CheckTray(dest.right-dest.left==width && dest.bottom-dest.top==height);
+            CheckTray(dest.top==anchor.bottom+MulDiv(5,dpi,96) && dest.left>=monitor.left &&
+                      dest.right<=monitor.right && dest.left<=x+size/2 && dest.right>x+size/2);
+        }
+        const auto above=BluetoothMenu::Placement({monitor.left,monitor.bottom-size,monitor.left+size,monitor.bottom},
+                                                   {0,0,width,height},monitor,dpi);
+        CheckTray(above.top>monitor.top && above.bottom<monitor.bottom-size);
+    }
+    // 只更换提示文字不能取得系统蓝牙图标的身份。
+    TrayItem sameName;
+    sameName.tooltip=L"蓝牙设备";
+    BluetoothMenu placement;
+    placement.Arm(sameName,icon,96);
+    CheckTray(!placement.Shown(nullptr,GetTickCount()));
+}
 } // namespace
 
 void TestTrayService() {
     using namespace lume;
+    CheckBluetoothPlacement();
     // 用模拟项目验证过期点击，测试期间不调用任何系统托盘按钮。
     TrayItem pressed;
     pressed.id=9;

@@ -249,11 +249,23 @@ void App::TrayPanel(bool show,int offset) {
     Position(s,layout,true);
     if (!visible) SetForegroundWindow(s.hwnd);
 }
-void App::UseTray(int index,TrayGesture gesture) {
+void App::UseTray(int index,TrayGesture gesture,const Surface* source) {
+    bluetoothMenu_.Cancel();
     if (index<0 || size_t(index)>=model_.trayItems.size()) return;
     const auto item=model_.trayItems[index];
     POINT at{};
     GetCursorPos(&at);
+    RECT anchor{};
+    if (source && TraySurface(source->view) && IsWindowVisible(source->hwnd)) {
+        const auto icon=std::ranges::find_if(source->layout.buttons,[&](const Button& b) {
+            return b.action==Action::Tray && b.index==index;
+        });
+        POINT origin{};
+        if (icon!=source->layout.buttons.end() && ClientToScreen(source->hwnd,&origin)) {
+            anchor=icon->box.pixels(source->Scale(dpi_));
+            OffsetRect(&anchor,origin.x,origin.y);
+        }
+    }
     SetHot(bar_,-1);
     SetHot(trayPanel_,-1);
     if (gesture==TrayGesture::Context) {
@@ -271,7 +283,10 @@ void App::UseTray(int index,TrayGesture gesture) {
         lastTrayId_=item.id;
     }
     // 图标属于某个程序并不代表其主窗口就是托盘操作的目标。只发送给核实过的图标。
-    if (trayService_.Invoke(item,gesture,at)) return;
+    if (trayService_.Invoke(item,gesture,at)) {
+        if (source && gesture!=TrayGesture::DoubleClick) bluetoothMenu_.Arm(item,anchor,source->Scale(dpi_));
+        return;
+    }
     ++trayMisses_;
     ScheduleTray();
 }
@@ -626,7 +641,7 @@ void App::Fire(Surface& s,Button button) {
         }
         break;
     }
-    case Action::Tray: UseTray(button.index,trayDouble_?TrayGesture::DoubleClick:TrayGesture::Click);break;
+    case Action::Tray: UseTray(button.index,trayDouble_?TrayGesture::DoubleClick:TrayGesture::Click,&s);break;
     case Action::TrayMore:
         trayService_.Refresh();
         TrayPanel(!trayPanel_.hwnd || !IsWindowVisible(trayPanel_.hwnd));

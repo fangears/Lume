@@ -319,6 +319,7 @@ void CALLBACK App::OnEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG object,LONG 
         return;
     }
     if (object!=OBJID_WINDOW || child!=CHILDID_SELF) return;
+    if (event==EVENT_OBJECT_SHOW && owner->bluetoothMenu_.Shown(hwnd,time)) ++owner->trayMenusPlaced_;
     ++owner->events_;
     if (event==EVENT_OBJECT_NAMECHANGE) {
         ++owner->names_;
@@ -421,6 +422,7 @@ void App::ChangeSpace() {
     auto next=windows_.CurrentDesktop();
     if (next==space_) return;
     if (next.id!=space_.id) {
+        bluetoothMenu_.Cancel();
         desktopTap_={};
         if (drag_.source) EndDrag(true);
         StackDownloads(false);
@@ -905,6 +907,7 @@ void App::Benchmark(bool status) {
                 static_cast<int>(originals),trayService_.CanExpand(),shell_.Peeking());
         fprintf(output,R"("railMask":%u,"populatedMask":%u,"activeCards":%u,)",mask,populatedMask,activeCards);
         fprintf(output,R"("sideMask":%u,"edgeMask":%u,)",sideMask,edgeMask);
+        fprintf(output,R"("trayMenusPlaced":%u,)",trayMenusPlaced_);
         fprintf(output,R"("reserveMask":%u,"preferredMask":%u,"fullscreenFitted":%d,"fits":%u,"refused":%u,)",
                 reserveMask,preferenceMask,fullScreenFitted_,stageSpace_.Changes(),stageSpace_.Rejections());
         fprintf(output,R"("stageScreens":%zu,"rails":%zu,"cards":%zu,)",sideRails_.size()+1,rails,cards);
@@ -1052,7 +1055,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             if (action==Action::Tray) {
                 const auto item=s.layout.buttons[index].index;
                 if (item>=0 && size_t(item)<model_.trayItems.size() && pressed.trayId &&
-                    pressed.trayId==model_.trayItems[item].id) UseTray(item,TrayGesture::Context);
+                    pressed.trayId==model_.trayItems[item].id) UseTray(item,TrayGesture::Context,&s);
                 if (trayPending_) UpdateTray();
                 return 0;
             }
@@ -1125,6 +1128,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_DPICHANGED:
     case WM_SETTINGCHANGE:
     case barChanged:
+        if (message==WM_DISPLAYCHANGE) bluetoothMenu_.Cancel();
         if (message==barChanged) ++barSignals_;
         if (s.view==View::Board && board_.hwnd) {
             const bool change=message==WM_DISPLAYCHANGE || message==WM_DPICHANGED ||

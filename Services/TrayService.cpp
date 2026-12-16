@@ -812,6 +812,62 @@ struct TrayService::Worker {
     }
 };
 
+void BluetoothMenu::Arm(const TrayItem& item,RECT icon,int dpi) {
+    Cancel();
+    // 折叠区的系统按钮可能返回全零矩形。使用已核实的系统图标标识，不匹配本地化提示文字。
+    constexpr GUID bluetooth{0x6da68f06,0x00f1,0x4e6e,{0x81,0x58,0x7f,0x1f,0xfd,0x4f,0x9d,0xb9}};
+    if (item.registration_.guid!=bluetooth || IsRectEmpty(&icon) || dpi<=0) return;
+    icon_=icon;
+    dpi_=dpi;
+    started_=GetTickCount();
+    GetWindowThreadProcessId(GetShellWindow(),&shell_);
+}
+
+RECT BluetoothMenu::Placement(RECT icon,RECT menu,RECT monitor,int dpi) {
+    RECT visible{};
+    if (dpi<=0 || IsRectEmpty(&menu) || !IntersectRect(&visible,&monitor,&icon)) return {};
+    const auto w=menu.right-menu.left,h=menu.bottom-menu.top;
+    const auto roomX=monitor.right-monitor.left-w,roomY=monitor.bottom-monitor.top-h;
+    if (roomX<0 || roomY<0) return {};
+    const auto margin=MulDiv(6,dpi,96),gap=MulDiv(5,dpi,96);
+    const auto dx=std::min<LONG>(margin,roomX/2),dy=std::min<LONG>(margin,roomY/2);
+    const auto x=std::clamp((visible.left+visible.right-w)/2,monitor.left+dx,monitor.right-dx-w);
+    auto y=visible.bottom+gap;
+    if (y+h>monitor.bottom-dy && visible.top-gap-h>=monitor.top+dy) y=visible.top-gap-h;
+    y=std::clamp(y,monitor.top+dy,monitor.bottom-dy-h);
+    return {x,y,x+w,y+h};
+}
+
+bool BluetoothMenu::Shown(HWND popup,DWORD time) {
+    if (!shell_) return false;
+    // 等待系统区分单击与双击。忽略点击前的排队事件，超时或成功后立即失效。
+    const DWORD lifetime=900+std::min(GetDoubleClickTime(),1500u);
+    if (GetTickCount()-started_>lifetime) {Cancel();return false;}
+    if (time-started_>lifetime) return false;
+    DWORD pid{},current{};
+    const auto thread=GetWindowThreadProcessId(popup,&pid);
+    if (!thread || pid!=shell_ || !IsWindowVisible(popup) ||
+        !GetWindowThreadProcessId(GetShellWindow(),&current) || current!=shell_) return false;
+    GUITHREADINFO gui{sizeof(gui)};
+    wchar_t name[80]{};
+    // 蓝牙图标和原生菜单分属不同线程。只认系统菜单线程此刻声明的蓝牙宿主。
+    if (!GetClassNameW(popup,name,80) || wcscmp(name,L"#32768") ||
+        !GetGUIThreadInfo(thread,&gui) || !(gui.flags&GUI_POPUPMENUMODE) || !gui.hwndMenuOwner ||
+        GetWindowThreadProcessId(gui.hwndMenuOwner,&pid)!=thread || pid!=shell_ ||
+        !GetClassNameW(gui.hwndMenuOwner,name,80) || wcscmp(name,L"BluetoothNotificationAreaIconWindowClass"))
+        return false;
+    Cancel();
+    MONITORINFO monitor{sizeof(monitor)};
+    RECT bounds{};
+    if (!GetMonitorInfoW(MonitorFromRect(&icon_,MONITOR_DEFAULTTONULL),&monitor) ||
+        !GetWindowRect(popup,&bounds)) return false;
+    const auto dest=Placement(icon_,bounds,monitor.rcMonitor,dpi_);
+    if (IsRectEmpty(&dest) || EqualRect(&dest,&bounds) || GetWindowThreadProcessId(popup,nullptr)!=thread)
+        return false;
+    return SetWindowPos(popup,nullptr,dest.left,dest.top,0,0,
+        SWP_ASYNCWINDOWPOS|SWP_NOSIZE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOACTIVATE)!=FALSE;
+}
+
 TrayService::TrayService()=default;
 TrayService::~TrayService() { Stop(); }
 

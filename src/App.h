@@ -95,6 +95,7 @@ private:
     VirtualDesktopInfo space_;
     ShellVisibility shell_;
     TrayService trayService_;
+    BluetoothMenu bluetoothMenu_;
     bool trayPending_{};
     ULONGLONG trayRead_{};
     unsigned trayReloads_{};
@@ -105,7 +106,7 @@ private:
         std::uint64_t trayId{};
     } rightPress_;
     bool trayDouble_{};
-    unsigned trayClicks_{},trayDoubles_{},trayContexts_{},trayMisses_{};
+    unsigned trayClicks_{},trayDoubles_{},trayContexts_{},trayMisses_{},trayMenusPlaced_{};
     BarSpace bars_;
     StageSpace stageSpace_;
     FontCache fonts_;
@@ -167,7 +168,7 @@ private:
     void AddTrayIcon();
     void UpdateTray();
     void ScheduleTray();
-    void UseTray(int index,TrayGesture gesture=TrayGesture::Click);
+    void UseTray(int index,TrayGesture gesture=TrayGesture::Click,const Surface* source=nullptr);
     void TrayPanel(bool show,int offset=0);
     void ShowNativeTray();
     void Menu(POINT at,Surface* source=nullptr,int index=-1);
