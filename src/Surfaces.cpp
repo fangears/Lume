@@ -142,7 +142,7 @@ void App::Render(bool layoutBoard) {
     inLayout_=false;
 }
 
-void App::Board(bool show) {
+void App::Board(bool show,int frontZone) {
     if (drag_.source) EndDrag(true);
     active_=show;
     model_.selectedFile.clear();
@@ -152,6 +152,9 @@ void App::Board(bool show) {
         Control(false);
         RefreshWindows();
         SetForegroundWindow(board_.hwnd);
+        // 分区挤在一起时，创建、重命名和定位都应立即露出目标，保留原有布局。
+        if (auto it=zones_.find(frontZone);it!=zones_.end())
+            SetWindowPos(it->second->hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE);
     } else {
         Render();
         QueueRefresh();

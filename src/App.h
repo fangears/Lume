@@ -188,7 +188,7 @@ private:
     void WatchForeground();
     void ChangeSpace();
     void ScanFiles();
-    void Board(bool show);
+    void Board(bool show,int frontZone=0);
     void Rail(bool show,bool hover=false);
     void ToggleRail(Surface&);
     bool AnyRail() const;

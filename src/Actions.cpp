@@ -222,10 +222,11 @@ void App::AcceptZoneName() {
     int id=input_.id;
     if (!id) id=model_.AddZone(input_.text);
     else if (model_.zones.contains(id)) model_.zones.at(id).title=input_.text;
+    else return;
     if (id) {
         if (!model_.showZones) {model_.showZones=true;ApplyShell();}
         Changed(false);
-        Board(true);
+        Board(true,id);
     }
 }
 
@@ -418,9 +419,7 @@ void App::Menu(POINT at,Surface* source,int index) {
     case C::Locate:
         if (model_.zones.contains(arg)) {
             model_.zones.at(arg).folded=false;
-            Board(true);
-            if (zones_.contains(arg)) SetWindowPos(zones_.at(arg)->hwnd,HWND_TOPMOST,0,0,0,0,
-                                                  SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE);
+            Board(true,arg);
             Changed(false);
         }
         break;

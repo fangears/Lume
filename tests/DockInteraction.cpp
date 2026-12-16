@@ -267,6 +267,21 @@ struct PanelTest {
         app.Save();
         Model saved;
         verify(saved.Load(app.settings_) && saved.zones.at(firstCustom).title==L"最新分区");
+        // 空间不足且重新使用旧编号时，后面的分区可能遮住刚创建的分区。
+        m.width=392;m.height=320;
+        app.work_={0,0,m.width,m.height};
+        verify(m.AddZone(L"保留的分区")==firstCustom+1 && m.RemoveZone(firstCustom));
+        app.RenderZones();
+        app.ZoneName();
+        dialog=shown();
+        verify(SetDlgItemTextW(dialog,102,L"新分区")!=FALSE);
+        finish(dialog,IDOK);
+        verify(m.zones.at(firstCustom).title==L"新分区");
+        const auto created=app.zones_.at(firstCustom)->hwnd;
+        RECT a{},b{},intersection{};
+        verify(GetWindowRect(created,&a) && GetWindowRect(app.zones_.at(firstCustom+1)->hwnd,&b) &&
+               IntersectRect(&intersection,&a,&b));
+        verify(exposed(created));
         std::puts("hidden startup: zone created, refocused, renamed and cancelled");
     }
     void screenEdges() {
