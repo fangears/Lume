@@ -8,13 +8,13 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc
 
 add_library(core STATIC Services/DesktopService.cpp Services/WindowService.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
-  Services/TrayService.cpp Services/TrayRegistration.cpp Services/UpdateFeed.cpp
+  Services/TrayService.cpp Services/TrayRegistration.cpp Services/UpdateFeed.cpp Services/UpdateInstall.cpp
   src/Model.cpp src/Zones.cpp src/Motion.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/ContextMenu.cpp src/SettingsView.cpp)
-set_source_files_properties(src/SettingsView.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
+set_source_files_properties(src/SettingsView.cpp Services/UpdateInstall.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
 set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION=\"${PROJECT_VERSION}\"")
 target_include_directories(core PUBLIC .)
-target_link_libraries(core PUBLIC winhttp bcrypt runtimeobject)
+target_link_libraries(core PUBLIC winhttp bcrypt runtimeobject wintrust crypt32 version)
 target_link_libraries(core PUBLIC shell32 shlwapi user32 ole32 comctl32 dwmapi gdiplus gdi32 msimg32 windowscodecs shcore uuid advapi32 uiautomationcore oleacc oleaut32)
 set(LUME_UI src/App.cpp src/Surfaces.cpp src/DockSurfaces.cpp src/StageSurfaces.cpp src/SettingsWindow.cpp src/Drag.cpp)
 add_executable(Lume WIN32 src/Main.cpp ${LUME_UI} src/Actions.cpp src/Lume.rc)
@@ -31,9 +31,18 @@ if(BUILD_TESTING)
   set_property(TARGET LumeTests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   target_link_libraries(LumeTests PRIVATE core)
   add_test(NAME core COMMAND LumeTests)
-  add_executable(LumeUpdateTests tests/UpdateTests.cpp)
+  add_executable(LumeUpdateTests tests/UpdateTests.cpp src/Lume.rc)
+  target_link_options(LumeUpdateTests PRIVATE /MANIFEST:NO)
+  target_compile_definitions(LumeUpdateTests PRIVATE "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
   target_link_libraries(LumeUpdateTests PRIVATE core)
+  set_property(TARGET LumeUpdateTests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+  add_executable(LumeUpdateNext tests/UpdateNext.cpp tests/UpdateNext.rc)
+  target_link_libraries(LumeUpdateNext PRIVATE core)
+  set_property(TARGET LumeUpdateNext PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
+  add_dependencies(LumeUpdateTests LumeUpdateNext)
   add_test(NAME update COMMAND LumeUpdateTests)
+  add_test(NAME update-portable COMMAND LumeUpdateTests --round-trip)
+  set_tests_properties(update-portable PROPERTIES TIMEOUT 55)
   add_executable(LumeVirtualDesktopIsolation tests/VirtualDesktopIsolation.cpp)
   target_include_directories(LumeVirtualDesktopIsolation PRIVATE .)
   target_link_libraries(LumeVirtualDesktopIsolation PRIVATE oleacc oleaut32)
