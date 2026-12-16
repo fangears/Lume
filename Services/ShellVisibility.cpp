@@ -1,4 +1,5 @@
 #include "ShellVisibility.h"
+#include "ShellOwnership.h"
 #include <dwmapi.h>
 
 #include <memory>
@@ -14,6 +15,9 @@ constexpr wchar_t leftKey[] = L"Lume.ShellVisibility.Left.5";
 constexpr wchar_t rightKey[] = L"Lume.ShellVisibility.Right.8";
 constexpr std::wstring_view guardPrefix = L"--shell-guard=";
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
+using shell::Release;
+using shell::Hide;
+using shell::Recovery;
 
 DWORD ProcessOf(HWND window) {
     DWORD pid{};
@@ -28,7 +32,14 @@ bool ClassIs(HWND window, std::wstring_view name) {
 
 struct Targets {
     HWND taskbar{}, icons{};
-    std::vector<HWND> secondary;
+    std::vector<HWND> secondary, otherLists;
+
+    template<class F> void Each(F action) const {
+        if (icons) action(icons);
+        if (taskbar) action(taskbar);
+        for (const auto h:secondary) action(h);
+        for (const auto h:otherLists) action(h);
+    }
 };
 
 // 资源管理器可能把桌面视图放在程序管理器或独立的壁纸宿主窗口中。
@@ -45,17 +56,32 @@ Targets Locate() {
     HWND side{};
     while ((side=FindWindowExW(nullptr,side,L"Shell_SecondaryTrayWnd",nullptr)))
         if (ProcessOf(side)==pid) result.secondary.push_back(side);
-    auto list = [pid](HWND host) -> HWND {
-        if (ProcessOf(host) != pid) return nullptr;
-        HWND view = FindWindowExW(host, nullptr, L"SHELLDLL_DefView", nullptr);
-        if (!view) return nullptr;
-        HWND icons = FindWindowExW(view, nullptr, L"SysListView32", nullptr);
-        return ProcessOf(icons) == pid ? icons : nullptr;
+    // 更换壁纸宿主时，旧列表和新列表可能同时存在。优先使用可见列表，
+    // 同时保留其他候选用于回收标记，避免第一个隐藏列表挡住归还路径。
+    auto rank=[](HWND item) {
+        if (GetPropW(item,ownerKey) && IsWindowVisible(GetParent(item))) return 2;
+        return IsWindowVisible(item)?1:0;
     };
-    result.icons = list(shell);
+    auto lists = [&](HWND host) {
+        if (ProcessOf(host) != pid) return;
+        HWND view{};
+        while ((view=FindWindowExW(host,view,L"SHELLDLL_DefView",nullptr))) {
+            if (ProcessOf(view)!=pid) continue;
+            HWND icons{};
+            while ((icons=FindWindowExW(view,icons,L"SysListView32",nullptr))) {
+                if (ProcessOf(icons)!=pid) continue;
+                if (!result.icons) result.icons=icons;
+                else if (rank(icons)>rank(result.icons)) {
+                    result.otherLists.push_back(result.icons);
+                    result.icons=icons;
+                } else result.otherLists.push_back(icons);
+            }
+        }
+    };
+    lists(shell);
     HWND worker{};
-    while (!result.icons && (worker = FindWindowExW(nullptr, worker, L"WorkerW", nullptr)))
-        result.icons = list(worker);
+    while ((worker = FindWindowExW(nullptr, worker, L"WorkerW", nullptr)))
+        if (worker!=shell) lists(worker);
     return result;
 }
 
@@ -181,40 +207,51 @@ bool RestoreBottom(HWND window) {
 
 bool Visibility(HWND window, bool show) {
     constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
-    // 外壳无响应时跳过接管。归还请求仍投递给其线程，避免拖住退出。
+    // 外壳无响应时跳过接管。异步显示只代表消息已投递，不能据此撤销恢复标记。
     DWORD_PTR unused{};
-    if (!SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 150, &unused))
-        return show && ShowWindowAsync(window, SW_SHOWNOACTIVATE);
-    if (!SetWindowPos(window, nullptr, 0, 0, 0, 0, flags | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)))
-        return false;
-    return ((GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) != 0) == show;
+    if (SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 120, &unused) &&
+        SetWindowPos(window, nullptr, 0, 0, 0, 0, flags | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)) &&
+        ((GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) != 0) == show)
+        return !show || IsWindowVisible(window);
+    if (show) ShowWindowAsync(window, SW_SHOWNOACTIVATE);
+    return show && IsWindowVisible(window);
 }
 
+} // namespace
+
+namespace shell {
+
 bool Release(HWND window, DWORD pid) {
-    if (!Owns(window, pid)) return true;
+    if (!pid || !Owns(window, pid)) return true;
     const bool inset=SetInset(window,MonitorFromWindow(window,MONITOR_DEFAULTTONULL),0);
     const bool restored=RestoreBottom(window);
-    if (!(GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) && !Visibility(window, true)) return false;
-    if (!restored || !inset) return false;
-    if (Owns(window, pid)) RemovePropW(window, ownerKey);
-    return true;
+    if (!Owns(window,pid)) return true;
+    if (!(GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE)) Visibility(window,true);
+    // 确认父窗口链也已显示。桌面列表恢复后请求重绘，避免壁纸宿主保留空白画面。
+    if (!IsWindowVisible(window) || !restored || !inset) return false;
+    if (ClassIs(window,L"SysListView32"))
+        RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+    if (Owns(window,pid)) RemovePropW(window,ownerKey);
+    return !Owns(window,pid);
 }
 
 // 用户强制结束整棵进程树时，主程序和守护程序可能同时消失。
 // 下次启动仅回收带有本程序标记、且原进程可以确认已经结束的窗口。
-void Reclaim(HWND window, DWORD pid) {
-    if (!window) return;
+Recovery Reclaim(HWND window) {
+    if (!window) return Recovery::Done;
     const auto old = reinterpret_cast<ULONG_PTR>(GetPropW(window, ownerKey));
-    if (!old || old > MAXDWORD || old == pid) return;
+    if (!old) return Recovery::Done;
+    if (old > MAXDWORD || old == GetCurrentProcessId()) return Recovery::InUse;
     const auto previous = static_cast<DWORD>(old);
     Handle process(OpenProcess(SYNCHRONIZE, FALSE, previous), CloseHandle);
     const bool ended = process ? WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0
                                : GetLastError() == ERROR_INVALID_PARAMETER;
-    if (ended) Release(window, previous);
+    if (!ended) return Recovery::InUse;
+    return Release(window,previous)?Recovery::Done:Recovery::Unconfirmed;
 }
 
 bool Hide(HWND window, DWORD pid) {
-    if (!window) return false;
+    if (!window || !pid || !IsWindow(window)) return false;
     if (Hidden(window)) return true;
     // 先登记后隐藏。主进程在任意一步中止时，守护进程都能按所有权恢复。
     if (!Owns(window, pid) &&
@@ -222,6 +259,33 @@ bool Hide(HWND window, DWORD pid) {
     if (Visibility(window, false)) return true;
     Release(window, pid);
     return false;
+}
+
+} // namespace shell
+
+namespace {
+
+// 主程序异常结束时资源管理器可能正在重建桌面。先核对启动时和当前两组句柄，
+// 仅在未确认时短暂重试。正常退出、无残留和存活期间均无周期性检查。
+int RecoverTargets(DWORD owner,const Targets& original={}) {
+    for (const DWORD delay:{0u,50u,150u,350u,750u}) {
+        if (delay) Sleep(delay);
+        const auto current=Locate();
+        auto result=!current.taskbar && !current.icons ? Recovery::Unconfirmed : Recovery::Done;
+        auto restore=[&](HWND target) {
+            const auto state=owner?(Release(target,owner)?Recovery::Done:Recovery::Unconfirmed)
+                                  :shell::Reclaim(target);
+            if (static_cast<int>(state)>static_cast<int>(result)) result=state;
+        };
+        current.Each(restore);
+        original.Each([&](HWND h) {
+            if (h!=current.taskbar && h!=current.icons &&
+                std::ranges::find(current.secondary,h)==current.secondary.end() &&
+                std::ranges::find(current.otherLists,h)==current.otherLists.end()) restore(h);
+        });
+        if (result!=Recovery::Unconfirmed) return static_cast<int>(result);
+    }
+    return static_cast<int>(Recovery::Unconfirmed);
 }
 
 std::wstring EventBase(DWORD pid) {
@@ -252,21 +316,27 @@ bool ShellVisibility::Refresh() {
     const auto next = Locate();
     if (!hideTaskbar_ || taskbar_!=next.taskbar) peeking_=false;
     const auto pid = GetCurrentProcessId();
-    Reclaim(next.taskbar, pid);
-    Reclaim(next.icons, pid);
-    for (auto side:next.secondary) Reclaim(side,pid);
-    for (auto side:secondary_) {
-        if ((!hideTaskbar_ || std::ranges::find(next.secondary,side)==next.secondary.end()) &&
-            !Release(side,pid)) return false;
-    }
-    secondary_=next.secondary;
-    // 丢弃旧句柄前先交还仍存在的旧外壳窗口。外壳重建时句柄可能变化。
-    if ((!hideTaskbar_ || taskbar_ != next.taskbar) && !Release(taskbar_, pid)) return false;
-    if ((!hideIcons_ || icons_ != next.icons) && !Release(icons_, pid)) return false;
+    const auto wanted=[&](HWND window) {
+        return (hideIcons_ && window==next.icons) || (hideTaskbar_ &&
+            (window==next.taskbar || std::ranges::find(next.secondary,window)!=next.secondary.end()));
+    };
+    // 某块屏幕暂时未响应不能阻塞其他屏幕和桌面图标。未完成的旧句柄保留到下一次
+    // 外壳通知或退出，重新接管同一窗口时则取消待归还操作。
+    const auto retire=[&](HWND h) {
+        if (h && !wanted(h) && Owns(h,pid) && std::ranges::find(retired_,h)==retired_.end())
+            retired_.push_back(h);
+    };
+    retire(icons_);
+    retire(taskbar_);
+    for (auto side:secondary_) retire(side);
+    next.Each([&](HWND h){if (Owns(h,pid)) retire(h); else shell::Reclaim(h);});
+    std::erase_if(retired_,[&](HWND h){return wanted(h) || Release(h,pid);});
     taskbar_ = next.taskbar;
     icons_ = next.icons;
+    secondary_=next.secondary;
 
-    const bool needGuard = (hideTaskbar_ && taskbar_ && (IsWindowVisible(taskbar_) || Owns(taskbar_, pid))) ||
+    const bool needGuard = !retired_.empty() ||
+                           (hideTaskbar_ && taskbar_ && (IsWindowVisible(taskbar_) || Owns(taskbar_, pid))) ||
                            (hideIcons_ && icons_ && (IsWindowVisible(icons_) || Owns(icons_, pid))) ||
                            (hideTaskbar_ && std::ranges::any_of(secondary_,[&](auto h){
                                return IsWindowVisible(h) || Owns(h,pid);
@@ -287,17 +357,20 @@ bool ShellVisibility::Refresh() {
             if (Hidden(side)) FreeBottom(side);
         }
     }
-    if (!Owns(taskbar_, pid) && !Owns(icons_, pid) && !sideOwned) StopGuard();
-    return barOk && iconsOk && sideOk;
+    if (!Owns(taskbar_, pid) && !Owns(icons_, pid) && !sideOwned && retired_.empty()) StopGuard();
+    return barOk && iconsOk && sideOk && retired_.empty();
 }
 
 void ShellVisibility::Restore() {
     peeking_ = hideTaskbar_ = hideIcons_ = false;
     const DWORD pid = GetCurrentProcessId();
-    Release(taskbar_, pid);
     Release(icons_, pid);
+    Release(taskbar_, pid);
     for (auto side:secondary_) Release(side,pid);
+    for (auto h:retired_) Release(h,pid);
+    icons_=taskbar_=nullptr;
     secondary_.clear();
+    retired_.clear();
     StopGuard();
 }
 
@@ -357,8 +430,12 @@ bool ShellVisibility::Inset(HWND bar,HMONITOR screen,LONG pixels,bool right) {
     return Owns(bar,GetCurrentProcessId()) && SetInset(bar,screen,pixels,right);
 }
 
-void ShellVisibility::SyncWorkArea() const {
+void ShellVisibility::SyncWorkArea() {
     // 主屏应用栏协商可能触发资源管理器重算所有屏幕的工作区。
+    if (!retired_.empty()) {
+        std::erase_if(retired_,[](HWND h){return Release(h,GetCurrentProcessId());});
+        if (retired_.empty() && !hideTaskbar_ && !hideIcons_) StopGuard();
+    }
     RehideBar(taskbar_);
     for (auto side:secondary_) if (RehideBar(side)) FreeBottom(side);
 }
@@ -412,6 +489,10 @@ void ShellVisibility::StopGuard() {
     guard_ = stop_ = nullptr;
 }
 
+int ShellVisibility::Recover() {
+    return RecoverTargets(0);
+}
+
 int ShellVisibility::Guard(std::wstring_view args) {
     if (!args.starts_with(guardPrefix)) return 4;
     args.remove_prefix(guardPrefix.size());
@@ -428,15 +509,11 @@ int ShellVisibility::Guard(std::wstring_view args) {
     const auto self = ImagePath(GetCurrentProcess());
     if (!parent || self.empty() || self != ImagePath(parent.get())) return 5;
     HANDLE signals[]{parent.get(), stop.get()};
+    const auto original=Locate();
     if (!SetEvent(ready.get())) return 5;
     ready.reset();
     if (WaitForMultipleObjects(2, signals, FALSE, INFINITE) == WAIT_FAILED) return 6;
-    const auto targets = Locate();
-    const bool bar = Release(targets.taskbar, pid);
-    const bool icons = Release(targets.icons, pid);
-    bool sides=true;
-    for (auto side:targets.secondary) if (!Release(side,pid)) sides=false;
-    return bar && icons && sides ? 0 : 6;
+    return RecoverTargets(pid,original);
 }
 
 } // namespace lume

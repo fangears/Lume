@@ -26,7 +26,7 @@ public:
         RECT bounds{};
         int dpi{};
     };
-    void SyncWorkArea() const;
+    void SyncWorkArea();
     // 只有已被本实例和保护进程共同接管的任务栏才能保存临时侧边预留。
     HWND Anchor(HMONITOR screen) const;
     static RECT InsetArea(const MONITORINFO&,LONG savedLeft,LONG savedRight,LONG pixels,bool right);
@@ -38,10 +38,12 @@ public:
 
     // 仅在单实例检查前处理 --shell-guard= 参数，守护进程无界面、无轮询。
     static int Guard(std::wstring_view args);
+    // 只回收已退出实例的标记。0 为成功，5 为仍有进程占用，6 为未能确认恢复。
+    static int Recover();
 
 private:
     HWND taskbar_{}, icons_{};
-    std::vector<HWND> secondary_;
+    std::vector<HWND> secondary_,retired_;
     HANDLE guard_{}, stop_{};
     bool hideTaskbar_{}, hideIcons_{}, peeking_{};
 

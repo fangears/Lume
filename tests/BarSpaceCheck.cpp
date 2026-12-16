@@ -2,6 +2,7 @@
 #include "Services/BarSpace.h"
 #include "Services/StageSpace.h"
 #include "Services/ShellVisibility.h"
+#include "Services/ShellOwnership.h"
 #include <future>
 #include <shellscalingapi.h>
 #include <algorithm>
@@ -9,6 +10,7 @@
 #include <cwchar>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 namespace {
@@ -176,6 +178,60 @@ struct Window {
     HWND hwnd{};
     ~Window() {if (hwnd) DestroyWindow(hwnd);}
 };
+
+// 仅使用测试进程自己的透明宿主和子窗口。模拟宿主临时隐藏、旧实例退出、
+// 用户原本已隐藏图标的情况，不查找或改变真实的资源管理器窗口。
+void RecoveryCheck() {
+    using namespace lume::shell;
+    constexpr wchar_t key[]=L"Lume.ShellVisibility.Owner.2";
+    const DWORD pid=GetCurrentProcessId();
+    Window host{CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,
+        L"STATIC",L"",WS_POPUP,0,0,2,2,nullptr,nullptr,nullptr,nullptr)};
+    Require(host.hwnd && SetLayeredWindowAttributes(host.hwnd,0,0,LWA_ALPHA),"recovery host failed");
+    Window child{CreateWindowExW(0,L"STATIC",L"",WS_CHILD,0,0,1,1,host.hwnd,nullptr,nullptr,nullptr)};
+    const HWND h=child.hwnd;
+    auto show=[](HWND target,bool visible) {
+        constexpr UINT flags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOZORDER;
+        Require(SetWindowPos(target,nullptr,0,0,0,0,flags|(visible?SWP_SHOWWINDOW:SWP_HIDEWINDOW))!=FALSE,
+                "fixture visibility failed");
+    };
+    show(host.hwnd,true);
+    Require(h && Hide(h,pid) && !GetPropW(h,key) && Release(h,pid) && !IsWindowVisible(h),
+            "originally hidden window claimed or shown");
+    show(h,true);
+    Require(IsWindowVisible(h) && Hide(h,pid) && !IsWindowVisible(h) && GetPropW(h,key),
+            "hidden window not protected");
+    Require(Reclaim(h)==Recovery::InUse && Release(h,pid+1) && !IsWindowVisible(h) && GetPropW(h,key),
+            "another instance removed an active marker");
+    show(host.hwnd,false);
+    Require(!Release(h,pid) && GetPropW(h,key),"marker cleared before the host was visible");
+    show(host.hwnd,true);
+    Require(Release(h,pid) && IsWindowVisible(h) && !GetPropW(h,key) && Release(h,pid),
+            "retry or repeat release failed");
+    Require(Hide(h,pid),"could not prepare delayed window");
+    // 主线程暂不处理消息，异步显示请求先返回。仅投递成功时必须保留标记。
+    const bool early=std::async(std::launch::async,[&]{return Release(h,pid);}).get();
+    Require(!early && GetPropW(h,key),"unprocessed asynchronous show lost its marker");
+    Pump(30);
+    Require(Release(h,pid) && IsWindowVisible(h) && !GetPropW(h,key),"delayed visibility not confirmed");
+    // 用结束但仍持有句柄的测试进程模拟旧版标记，避免依赖未占用的进程号。
+    wchar_t file[32768]{};
+    Require(GetModuleFileNameW(nullptr,file,32768)!=0,"test image unavailable");
+    auto cmd=L"\""+std::wstring(file)+L"\" --retired-owner";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    Require(CreateProcessW(file,cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,
+                           &startup,&process)!=FALSE,"old owner fixture failed");
+    CloseHandle(process.hThread);
+    const auto wait=WaitForSingleObject(process.hProcess,5000);
+    show(h,false);
+    const auto marker=reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(process.dwProcessId));
+    const bool restored=wait==WAIT_OBJECT_0 && SetPropW(h,key,marker) && Reclaim(h)==Recovery::Done;
+    CloseHandle(process.hProcess);
+    Require(restored && IsWindowVisible(h) && !GetPropW(h,key),"legacy owner recovery failed");
+    std::puts("Shell ownership, initially hidden windows, retry, and orphan marker recovery passed.");
+}
+
 void VerifyMaximized(HMONITOR screen,RECT work) {
     // 透明、无标题、不激活的本进程窗口。只测量水平边界，保留系统标题栏和阴影。
     // 工具窗口可以忽略系统工作区，需要用普通顶层窗口验证最大化。
@@ -462,6 +518,8 @@ int wmain(int argc,wchar_t** argv) {
     try {
         const std::wstring_view mode=argc>1?argv[1]:L"--logic";
         if (mode==L"--logic") {Logic();return 0;}
+        if (mode==L"--retired-owner") return 0;
+        if (mode==L"--recovery") {RecoveryCheck();return 0;}
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         if (mode==L"--inspect") {Inspect();return 0;}
         if (mode==L"--follow") return Follow();
@@ -478,7 +536,7 @@ int wmain(int argc,wchar_t** argv) {
             Require(width>0 && width<4096,"invalid width");
             return Live(width);
         }
-        std::puts("LumeBarCheck [--logic | --inspect | --maximize | --follow | --fullscreen | --live [width]]");
+        std::puts("LumeBarCheck [--logic | --recovery | --inspect | --maximize | --follow | --fullscreen | --live [width]]");
         return 2;
     } catch (const std::exception& e) {
         std::fprintf(stderr,"BarSpace check failed: %s\n",e.what());
