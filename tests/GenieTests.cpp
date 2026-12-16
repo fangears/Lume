@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <limits>
 #include <source_location>
+#include <string>
+#include <thread>
 
 namespace {
 using lume::Genie;
@@ -29,6 +31,7 @@ void checkShape(RECT from,RECT to,RECT source,int bands) {
             const auto& s=part.source;
             const auto& d=part.destination;
             expectGenie(s.left==source.left && s.right==source.right && s.top==sy && s.bottom>sy);
+            expectGenie(part.opacity<=pose.opacity && (step!=0 || part.opacity==255));
             expectGenie(!IsRectEmpty(&d) && d.top==dy && d.left>=bounds.left && d.top>=bounds.top &&
                         d.right<=bounds.right && d.bottom<=bounds.bottom);
             for (int j=2*i;j<=2*i+2;++j) {
@@ -48,6 +51,101 @@ void checkShape(RECT from,RECT to,RECT source,int bands) {
         if (step==100) expectGenie(pose.outline.front().y==to.top && dy==to.bottom && !pose.opacity);
     }
 }
+
+// 只在新建的私有桌面中创建自己的源窗口。线程切换或身份校验失败时绝不退回用户桌面。
+void privateWindows() {
+    using namespace std::chrono_literals;
+    using lume::Clock;
+    const auto desktopName=L"Lume.Test.Genie."+std::to_wstring(GetCurrentProcessId());
+    auto desk=CreateDesktopW(desktopName.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+    if (!desk) {std::puts("无法创建私有桌面，跳过动效实窗检查。");return;}
+    std::thread worker([&] {
+        if (!SetThreadDesktop(desk)) {std::puts("无法切换测试线程，跳过动效实窗检查。");return;}
+        wchar_t actual[128]{};
+        DWORD length{};
+        expectGenie(GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),UOI_NAME,
+                                               actual,sizeof(actual),&length) && desktopName==actual);
+        MONITORINFO screen{sizeof(screen)};
+        expectGenie(GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&screen)!=FALSE);
+        const auto display=screen.rcMonitor;
+        const LONG w=std::min<LONG>(820,display.right-display.left-40);
+        const LONG h=std::min<LONG>(460,display.bottom-display.top-100);
+        if (w<160 || h<120) return;
+        auto create=[&] {
+            const auto window=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"微光 · 设置测试",
+                WS_OVERLAPPEDWINDOW,display.left+10,display.top+10,w,h,nullptr,nullptr,nullptr,nullptr);
+            expectGenie(window!=nullptr);
+            ShowWindow(window,SW_SHOWNOACTIVATE);
+            UpdateWindow(window);
+            return window;
+        };
+        const auto pid=GetCurrentProcessId();
+        const auto one=create();
+        const RECT target{display.right-70,display.bottom-60,display.right-22,display.bottom-12};
+        RECT origin{};
+        expectGenie(GetWindowRect(one,&origin)!=FALSE);
+        Genie effect;
+        expectGenie(!effect.Start(one,pid,origin,target,true));
+        ShowWindow(one,SW_SHOWMINNOACTIVE);
+        expectGenie(IsIconic(one) && !effect.Start(one,pid,origin,target,false));
+        expectGenie(!effect.Start(one,pid+1,origin,target,true));
+        expectGenie(!effect.Start(one,pid,origin,{},true));
+        BOOL composition{},client{};
+        ANIMATIONINFO animation{sizeof(animation)};
+        if (FAILED(DwmIsCompositionEnabled(&composition)) || !composition || GetSystemMetrics(SM_REMOTESESSION) ||
+            !SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&client,0) || !client ||
+            !SystemParametersInfoW(SPI_GETANIMATION,sizeof(animation),&animation,0) || !animation.iMinAnimate) {
+            expectGenie(!effect.Start(one,pid,origin,target,true));
+            DestroyWindow(one);
+            std::puts("系统不使用动画，已核验跳过转场。");
+            return;
+        }
+        const auto two=create();
+        ShowWindow(two,SW_SHOWMINNOACTIVE);
+        const auto host=[] {return FindWindowW(L"Lume.Genie",nullptr);};
+        const auto before=GetForegroundWindow();
+        WINDOWPLACEMENT saved{sizeof(saved)};
+        expectGenie(GetWindowPlacement(one,&saved)!=FALSE);
+        for (int i=0;i<6;++i) {
+            expectGenie(effect.Start(one,pid,i%2?origin:RECT{},target,true));
+            auto overlay=host();
+            expectGenie(overlay && effect.Active() && effect.Source()==one && IsWindowVisible(overlay));
+            constexpr DWORD styles=WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TRANSPARENT;
+            expectGenie((GetWindowLongPtrW(overlay,GWL_EXSTYLE)&styles)==styles);
+            expectGenie(GetForegroundWindow()==before && !IsWindowEnabled(overlay));
+            const auto start=Clock::now();
+            expectGenie(effect.Start(one,pid,origin,target,true) && host()==overlay);
+            expectGenie(effect.Tick(start+95ms) && effect.Tick(start+157ms));
+            RECT moved=target;
+            OffsetRect(&moved,-85,0);
+            expectGenie(effect.SetLanding(moved) && effect.Tick(start+272ms));
+            RECT shape{};
+            expectGenie(GetWindowRgnBox(overlay,&shape)>NULLREGION && !IsRectEmpty(&shape));
+            expectGenie(IsIconic(one) && GetForegroundWindow()==before);
+            if (i%3==0) {
+                expectGenie(!effect.Start(one,pid,origin,moved,false));
+            } else if (i%3==1) {
+                expectGenie(effect.Start(two,pid,origin,target,true) && effect.Source()==two && IsIconic(one));
+                effect.Stop();
+            } else {
+                expectGenie(!effect.Tick(start+400ms));
+            }
+            expectGenie(!effect.Active() && !effect.Source() && !host());
+            WINDOWPLACEMENT after{sizeof(after)};
+            expectGenie(GetWindowPlacement(one,&after) && EqualRect(&saved.rcNormalPosition,&after.rcNormalPosition));
+        }
+        expectGenie(effect.Start(one,pid,origin,target,true));
+        ShowWindow(one,SW_SHOWNOACTIVATE);
+        expectGenie(!effect.Tick(Clock::now()) && !host());
+        expectGenie(effect.Start(two,pid,origin,target,true));
+        DestroyWindow(two);
+        expectGenie(!effect.Tick(Clock::now()) && !host());
+        DestroyWindow(one);
+        std::puts("已验证私有桌面窗口收起、连续触发、移动落点、提前还原、销毁和中断回收。");
+    });
+    worker.join();
+    expectGenie(CloseDesktop(desk)!=FALSE);
+}
 }
 
 void GenieTests() {
@@ -65,6 +163,10 @@ void GenieTests() {
     expectGenie(top.right-top.left>4*(tail.right-tail.left));
     expectGenie(top.left<middle.left && middle.left<tail.left);
     expectGenie(middle.top>(top.top+tail.bottom)/2);
+    expectGenie(half.strips[0].opacity>half.strips[half.count-1].opacity);
+    const auto neck=Genie::Sample(full,target,src,.61);
+    const auto& end=neck.strips[neck.count-1].destination;
+    expectGenie(end.left==target.left && end.right==target.right && end.bottom<=target.bottom);
     expectGenie(!Genie::Sample({},target,src,.2).count && !Genie::Sample(full,{},src,.2).count);
     expectGenie(!Genie::Sample(full,target,src,std::numeric_limits<double>::quiet_NaN()).count);
     expectGenie(!Genie::Sample({LONG_MIN,LONG_MIN,LONG_MAX,LONG_MAX},target,src,.5).count);
@@ -73,4 +175,5 @@ void GenieTests() {
     expectGenie(!effect.Start(nullptr,0,full,target,true) && !effect.SetLanding(target));
     effect.Stop();
     effect.Stop();
+    privateWindows();
 }

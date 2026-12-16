@@ -54,8 +54,10 @@ Genie::Frame Genie::Sample(RECT from,RECT target,RECT source,double progress,int
     const double t=std::clamp(progress,0.,1.);
     // 靠近图标的一端先加速收窄，远端稍后跟随。跨屏向上收起时上下对调。
     const bool down=target.top+target.bottom>=from.top+from.bottom;
-    const double lead=smooth(t/.63),trail=smooth((t-.055)/.945);
-    const double first=down?trail:lead,last=down?lead:trail;
+    const double lead=smooth(t/.54),trail=smooth((t-.12)/.88);
+    // 先把下沿收窄，再进入图标区域，避免掠过相邻图标。
+    const double approach=smooth(t/.76),follow=smooth((t-.055)/.945);
+    const double first=down?follow:approach,last=down?approach:follow;
     const auto top=mix(from.top,target.top,first);
     const auto bottom=std::max(top+1,mix(from.bottom,target.bottom,last));
     const auto count=std::min({strips,maxStrips,int(height(source)),int(bottom-top)});
@@ -64,10 +66,11 @@ Genie::Frame Genie::Sample(RECT from,RECT target,RECT source,double progress,int
     frame.opacity=static_cast<BYTE>(std::lround(255.*(1.-smooth((t-.865)/.135))));
     // 靠近落点的内容纵向也压缩。映射的导数始终为正，文字和图像不会翻折。
     const auto stretch=.82*(last-first);
+    auto pull=[&](double u) {return std::lerp(trail,lead,smooth((down?u:1.-u)/.86));};
+    auto travel=[&](double u) {return u+stretch*u*(1.-u)*(1.+u-u*u);};
     auto edge=[&](double u) {
-        const auto q=std::lerp(first,last,smooth(u));
-        const auto y=u+stretch*u*(1.-u)*(1.+u-u*u);
-        return Edge{mix(from.left,target.left,q),mix(from.right,target.right,q),mix(top,bottom,y)};
+        const auto q=pull(u);
+        return Edge{mix(from.left,target.left,q),mix(from.right,target.right,q),mix(top,bottom,travel(u))};
     };
     auto vertex=[&](int index,const Edge& e) {
         frame.outline[index]={e.x1,e.y};
@@ -76,10 +79,25 @@ Genie::Frame Genie::Sample(RECT from,RECT target,RECT source,double progress,int
     Edge a=edge(0.);
     vertex(0,a);
     LONG y=source.top;
+    // 按位移较大一侧的轮廓弧长分配条带。弯曲处使用更密的采样，平直的细尾不浪费合成资源。
+    constexpr int resolution=4*maxStrips;
+    std::array<double,resolution+1> length{};
+    const auto reach=std::max(std::abs(from.left-target.left),std::abs(from.right-target.right));
+    auto x0=pull(0.),y0=travel(0.);
+    for (int j=1;j<=resolution;++j) {
+        const double u=double(j)/resolution,x1=pull(u),y1=travel(u);
+        const double dx=reach*(x1-x0),dy=(bottom-top)*(y1-y0);
+        length[j]=length[j-1]+std::sqrt(dx*dx+dy*dy);
+        x0=x1;
+        y0=y1;
+    }
+    int segment=1;
     for (int i=0;i<count;++i) {
-        // 斜率最大处多分配一些采样。相邻条共享边缘，缩到图标时仍至少各占一行。
-        const double s=double(i+1)/count;
-        const double fraction=s+.68*s*(1.-s)*(1.-2.*s)*(lead-trail);
+        const double distance=length.back()*(i+1)/count;
+        while (segment<resolution && length[segment]<distance) ++segment;
+        const double local=(distance-length[segment-1])/(length[segment]-length[segment-1]);
+        const double fraction=(segment-1+local)/resolution;
+        // 相邻条共享边缘，缩到图标时仍至少各占一行。
         const LONG next=std::clamp(mix(source.top,source.bottom,fraction),y+1,source.bottom-(count-i-1));
         const double u=double(next-source.top)/height(source);
         Edge b=edge(u);
@@ -89,8 +107,11 @@ Genie::Frame Genie::Sample(RECT from,RECT target,RECT source,double progress,int
         vertex(2*i+1,mid);
         vertex(2*i+2,b);
         // 条带完整覆盖两端，外缘交给同一曲线生成的窗口裁剪区，避免阶梯状轮廓。
+        const double ratio=double(mid.x2-mid.x1)/width(from);
+        const auto opacity=frame.opacity*(1.-.11*(lead-trail)-.22*smooth((.78-ratio)/.69));
         frame.strips[i]={{source.left,y,source.right,next},
-                         {std::min(a.x1,b.x1),a.y,std::max(a.x2,b.x2),b.y}};
+                         {std::min(a.x1,b.x1),a.y,std::max(a.x2,b.x2),b.y},
+                         static_cast<BYTE>(std::lround(opacity))};
         a=b;
         y=next;
     }
@@ -205,7 +226,8 @@ bool Genie::Start(HWND source,DWORD pid,RECT frame,RECT target,bool enabled) {
 
 bool Genie::Draw(double t) {
     const auto began=Clock::now();
-    auto frame=Sample(frame_,Landing(t),crop_,t,limit_);
+    // 首帧仍是完整矩形，只提交一张。弯曲开始后再启用其余条带。
+    auto frame=Sample(frame_,Landing(t),crop_,t,t>0.?limit_:1);
     if (!frame.count || !frame.opacity) return false;
     for (int i=0;i<frame.points;++i) {
         frame.outline[i].x-=bounds_.left;
@@ -221,7 +243,7 @@ bool Genie::Draw(double t) {
             const auto& strip=frame.strips[i];
             props.dwFlags|=DWM_TNP_RECTSOURCE|DWM_TNP_RECTDESTINATION|DWM_TNP_OPACITY;
             props.fVisible=TRUE;
-            props.opacity=frame.opacity;
+            props.opacity=strip.opacity;
             props.rcSource=strip.source;
             props.rcDestination=strip.destination;
             OffsetRect(&props.rcDestination,-bounds_.left,-bounds_.top);

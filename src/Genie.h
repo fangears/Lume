@@ -10,6 +10,7 @@ public:
     static constexpr int maxStrips=64;
     struct Strip {
         RECT source{},destination{};
+        BYTE opacity{};
     };
     struct Frame {
         std::array<Strip,maxStrips> strips{};
