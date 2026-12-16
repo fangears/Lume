@@ -5,6 +5,7 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <propkey.h>
+#include <objectarray.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -222,8 +223,14 @@ BOOL CALLBACK legacyList(HWND window,LPARAM param) {
     return FALSE;
 }
 
-bool show(const WindowItem& item,const std::atomic_bool* canceled) {
+bool show(const WindowItem& item,const std::atomic_bool* canceled,bool localOnly,std::wstring& verifiedId) {
     const auto started=GetTickCount64();
+    auto selected=item;
+    const auto explicitGroup=explicitId(item.handle);
+    if (!explicitGroup.empty()) selected.appId=explicitGroup;
+    // 窗口本身已提供独立分组或系统确认过的包身份时，本地菜单无需读取任务栏。
+    if (item.handle) verifiedId=selected.appId;
+    if (localOnly && !verifiedId.empty()) return false;
     const auto shell=process(GetShellWindow());
     const auto bar=FindWindowW(L"Shell_TrayWnd",nullptr);
     if (!shell || process(bar)!=shell || !current(item) || stopped(canceled)) return false;
@@ -242,9 +249,6 @@ bool show(const WindowItem& item,const std::atomic_bool* canceled) {
     for (auto property:{UIA_ClassNamePropertyId,UIA_AutomationIdPropertyId,UIA_NamePropertyId,
                         UIA_ProcessIdPropertyId,UIA_IsEnabledPropertyId,UIA_ControlTypePropertyId})
         if (FAILED(cache->AddProperty(property))) return false;
-    auto selected=item;
-    const auto explicitGroup=explicitId(item.handle);
-    if (!explicitGroup.empty()) selected.appId=explicitGroup;
     std::vector<HWND> bars{bar};
     for (HWND other{};(other=FindWindowExW(nullptr,other,L"Shell_SecondaryTrayWnd",nullptr));) {
         if (process(other)!=shell) continue;
@@ -257,19 +261,20 @@ bool show(const WindowItem& item,const std::atomic_bool* canceled) {
         // 任务栏隐藏时，外层窗口可返回空树，直接查询该栏的合成桥仍能取得原按钮。
         auto root=FindWindowExW(taskbar,nullptr,L"Windows.UI.Composition.DesktopWindowContentBridge",nullptr);
         auto found=find(api.Get(),filter.Get(),cache.Get(),root?root:taskbar,shell,false,selected,canceled);
-        if (found.ambiguous) return false;
+        if (found.ambiguous) {verifiedId.clear();return false;}
         if (root && !found.element && IsWindowVisible(taskbar) && !stopped(canceled)) {
             found=find(api.Get(),filter.Get(),cache.Get(),taskbar,shell,false,selected,canceled);
-            if (found.ambiguous) return false;
+            if (found.ambiguous) {verifiedId.clear();return false;}
         }
         if (!found.element && !stopped(canceled)) {
             HWND list{};
             EnumChildWindows(taskbar,legacyList,reinterpret_cast<LPARAM>(&list));
             if (list) found=find(api.Get(),filter.Get(),cache.Get(),list,shell,true,selected,canceled);
-            if (found.ambiguous) return false;
+            if (found.ambiguous) {verifiedId.clear();return false;}
         }
         if (!found.element) continue;
         // 重新取当前属性，拒绝窗口复用、分组变化和失效节点。绝不调用默认单击操作。
+        verifiedId.clear();
         ComPtr<IUIAutomationElement> fresh;
         ComPtr<IUIAutomationElement3> context;
         taskbar::Button identity;
@@ -278,12 +283,16 @@ bool show(const WindowItem& item,const std::atomic_bool* canceled) {
             FAILED(api->CompareElements(found.element.Get(),fresh.Get(),&same)) || !same ||
             !read(fresh.Get(),shell,found.legacy,item.handle,identity) ||
             identity.automationId!=found.identity.automationId || identity.name!=found.identity.name ||
-            identity.controlsTarget!=found.identity.controlsTarget || FAILED(fresh.As(&context)) || !context)
+            identity.controlsTarget!=found.identity.controlsTarget || !current(item) ||
+            process(taskbar)!=shell || explicitId(item.handle)!=explicitGroup)
             return false;
+        verifiedId=identifier(identity.automationId);
+        if (verifiedId.empty()) verifiedId=selected.appId;
+        if (localOnly || FAILED(fresh.As(&context)) || !context) return false;
         Popups before{shell};
         // 给系统响应和核验弹窗留足时间。界面即将回退时不能再发出延迟的请求。
-        if (!before.capture() || !current(item) || process(taskbar)!=shell ||
-            explicitId(item.handle)!=explicitGroup || GetTickCount64()-started>240) return false;
+        if (!before.capture() || !current(item) || process(taskbar)!=shell || GetTickCount64()-started>240)
+            return false;
         return taskbar::Request(canceled,[&] {
             const auto result=context->ShowContextMenu();
             return result==S_OK || result==UIA_E_TIMEOUT;
@@ -291,6 +300,138 @@ bool show(const WindowItem& item,const std::atomic_bool* canceled) {
     }
     return false;
 }
+
+bool historyAllowed() {
+    if (SHRestricted(REST_NORECENTDOCSHISTORY) || SHRestricted(REST_NORECENTDOCSMENU)) return false;
+    DWORD enabled{},size=sizeof(enabled);
+    const auto status=RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",L"Start_TrackDocs",
+        RRF_RT_REG_DWORD,nullptr,&enabled,&size);
+    return status==ERROR_FILE_NOT_FOUND || status==ERROR_PATH_NOT_FOUND || (status==ERROR_SUCCESS && enabled);
+}
+
+constexpr UINT maxDocuments=6;
+std::vector<std::wstring> readList(IApplicationDocumentLists* source,APPDOCLISTTYPE type,
+                                   const std::atomic_bool* canceled) {
+    std::vector<std::wstring> paths;
+    ComPtr<IObjectArray> entries;
+    UINT count{};
+    if (stopped(canceled) || source->GetList(type,maxDocuments,IID_PPV_ARGS(&entries))!=S_OK ||
+        !entries || FAILED(entries->GetCount(&count))) return {};
+    for (UINT i=0;i<std::min(count,maxDocuments) && !stopped(canceled);++i) {
+        ComPtr<IShellItem> item;
+        ComPtr<IShellLinkW> shortcut;
+        // 不解析快捷方式、命令参数或自定义任务。只向系统询问文件系统路径。
+        if (FAILED(entries->GetAt(i,IID_PPV_ARGS(&item))) || !item || SUCCEEDED(item.As(&shortcut))) continue;
+        PWSTR raw{};
+        if (FAILED(item->GetDisplayName(SIGDN_FILESYSPATH,&raw)) || !raw) continue;
+        std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)> release(raw,CoTaskMemFree);
+        if (wcsnlen_s(raw,2049)<=2048) paths.emplace_back(raw);
+    }
+    return paths;
+}
+
+std::vector<TaskbarDocument> documents(const std::wstring& id,const std::atomic_bool* canceled) {
+    // 省略身份会退回到当前进程的记录，不允许以此替代选中的应用。
+    if (id.empty() || stopped(canceled) || !historyAllowed()) return {};
+    ComPtr<IApplicationDocumentLists> lists;
+    if (FAILED(CoCreateInstance(CLSID_ApplicationDocumentLists,nullptr,CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(&lists))) || !lists || lists->SetAppID(id.c_str())!=S_OK) return {};
+    const auto recent=readList(lists.Get(),ADLT_RECENT,canceled);
+    const auto frequent=readList(lists.Get(),ADLT_FREQUENT,canceled);
+    if (stopped(canceled)) return {};
+    return taskbar::Documents(recent,frequent);
+}
+
+bool deviceName(Text part) {
+    auto stem=part.substr(0,part.find(L'.'));
+    while (stem.ends_with(L' ')) stem.remove_suffix(1);
+    if (stem.size()==4 && (equal(stem.substr(0,3),L"COM") || equal(stem.substr(0,3),L"LPT")))
+        return Text(L"0123456789¹²³").find(stem.back())!=Text::npos;
+    return equal(stem,L"CON") || equal(stem,L"PRN") || equal(stem,L"AUX") ||
+           equal(stem,L"NUL") || equal(stem,L"CONIN$") || equal(stem,L"CONOUT$");
+}
+
+TaskbarResult request(const WindowItem& item,const std::atomic_bool* canceled,
+                      bool localOnly,bool readDocuments) noexcept {
+    if (stopped(canceled) || !current(item)) return {};
+    const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    if (FAILED(hr)) return {};
+    TaskbarResult result;
+    try {
+        std::wstring id;
+        result.shown=show(item,canceled,localOnly,id);
+        if (readDocuments && !result.shown && !id.empty() && !stopped(canceled) && current(item)) {
+            result.documents=documents(id,canceled);
+            if (stopped(canceled) || !current(item)) result.documents.clear();
+        }
+    } catch (...) {}
+    CoUninitialize();
+    return result;
+}
+}
+
+bool IsTaskbarDocument(const std::wstring& path) noexcept {
+    const Text value=path;
+    if (value.size()<6 || value.size()>2048 || value.substr(1,2)!=L":\\" ||
+        !((value[0]>=L'A' && value[0]<=L'Z') || (value[0]>=L'a' && value[0]<=L'z')) ||
+        value.find_first_of(L":/\"<>|?*",3)!=value.npos) return false;
+    const auto dot=value.rfind(L'.');
+    if (dot==value.npos || dot<=value.rfind(L'\\')+1) return false;
+    constexpr Text extensions[]{L".txt",L".md",L".log",L".pdf",L".rtf",L".docx",L".xlsx",L".pptx",
+        L".csv",L".tsv",L".odt",L".ods",L".odp",L".epub"};
+    if (std::ranges::none_of(extensions,[&](auto ext) {return equal(ext,value.substr(dot));})) return false;
+    for (size_t i=3;i<value.size();++i) {
+        const auto c=value[i];
+        if (c<32 || (c>=127 && c<=159) || (c>=0x2028 && c<=0x202e) ||
+            (c>=0x2066 && c<=0x2069) || IS_LOW_SURROGATE(c)) return false;
+        if (IS_HIGH_SURROGATE(c) && (++i==value.size() || !IS_LOW_SURROGATE(value[i]))) return false;
+    }
+    const wchar_t drive[]{value[0],L':',0},root[]{value[0],L':',L'\\',0};
+    wchar_t device[512]{};
+    if (!QueryDosDeviceW(drive,device,512) || !Text(device).starts_with(L"\\Device\\HarddiskVolume") ||
+        GetDriveTypeW(root)!=DRIVE_FIXED) return false;
+    // 逐级检查目录属性，遇到目录联接等立即停止，避免跟随链接去访问网络或下载占位文件。
+    wchar_t prefix[2049]{};
+    std::copy(value.begin(),value.end(),prefix);
+    constexpr DWORD excluded=FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_DEVICE |
+        FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+    size_t start=3;
+    for (size_t i=3;i<=value.size();++i) {
+        if (i<value.size() && value[i]!=L'\\') continue;
+        const auto part=value.substr(start,i-start);
+        if (part.empty() || part.size()>255 || part.back()==L' ' || part.back()==L'.' || deviceName(part))
+            return false;
+        prefix[i]=0;
+        const auto attr=GetFileAttributesW(prefix);
+        if (attr==INVALID_FILE_ATTRIBUTES || (attr&excluded)) return false;
+        if (i==value.size()) return !(attr&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_HIDDEN|
+                                            FILE_ATTRIBUTE_SYSTEM|FILE_ATTRIBUTE_TEMPORARY));
+        if (!(attr&FILE_ATTRIBUTE_DIRECTORY)) return false;
+        prefix[i]=L'\\';
+        start=i+1;
+    }
+    return false;
+}
+
+std::vector<TaskbarDocument> taskbar::Documents(std::span<const std::wstring> recent,
+                                                std::span<const std::wstring> frequent) {
+    std::vector<TaskbarDocument> result;
+    auto append=[&](std::span<const std::wstring> paths,bool often) {
+        for (const auto& path:paths.first(std::min<size_t>(paths.size(),maxDocuments))) {
+            if (std::ranges::any_of(result,[&](const auto& d){return equal(d.path,path);}) ||
+                !IsTaskbarDocument(path)) continue;
+            result.push_back({path.substr(path.rfind(L'\\')+1),path,often});
+        }
+    };
+    append(recent,false);
+    const auto firstFrequent=result.size();
+    append(frequent,true);
+    // 两组有重叠时优先列为最近项目。为独有的常用项目留两个位置，其余空位互补。
+    const auto recentLimit=maxDocuments-std::min<size_t>(2,result.size()-firstFrequent);
+    if (firstFrequent>recentLimit) result.erase(result.begin()+recentLimit,result.begin()+firstFrequent);
+    if (result.size()>maxDocuments) result.resize(maxDocuments);
+    return result;
 }
 
 int taskbar::Select(const WindowItem& item,std::span<const Button> buttons) {
@@ -310,12 +451,11 @@ int taskbar::Select(const WindowItem& item,std::span<const Button> buttons) {
 }
 
 bool ShowTaskbarMenu(const WindowItem& item,const std::atomic_bool* canceled) noexcept {
-    if (stopped(canceled) || !current(item)) return false;
-    const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-    if (FAILED(hr)) return false;
-    bool shown{};
-    try {shown=show(item,canceled);} catch (...) {}
-    CoUninitialize();
-    return shown;
+    return request(item,canceled,false,false).shown;
+}
+
+TaskbarResult RequestTaskbarMenu(const WindowItem& item,const std::atomic_bool* canceled,
+                                 bool localOnly) noexcept {
+    return request(item,canceled,localOnly,true);
 }
 } // namespace lume
