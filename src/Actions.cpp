@@ -659,7 +659,8 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
         }
     }
     if (s.view==View::Rail && !join && !minimize && stage_.Enabled() && !switchingSpace_) {
-        stage_.Select(item,apps,space_.id,exact || s.stack);
+        const bool inDock=model_.showDock && (model_.dockScreens || model_.OnScreen(item,nullptr));
+        stage_.Select(item,apps,space_.id,exact || s.stack,!inDock);
         if (s.stack) {
             s.stack=nullptr;
             s.strip.offset=0;

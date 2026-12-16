@@ -118,7 +118,12 @@ std::vector<int> Model::Applications(HMONITOR screen,HWND stack) const {
         }
         const auto previous=std::ranges::find_if(apps,[&](int i){return SameApp(item,windows[i]);});
         if (previous==apps.end()) apps.push_back(index);
-        else if (item.stageParked && !windows[*previous].stageParked) *previous=index;
+        else {
+            const auto& prior=windows[*previous];
+            // 同一应用在前台时，仍须用一张卡片代表没有程序坞入口的已收起窗口。
+            if ((item.stageParked && !prior.stageParked) ||
+                (item.isMinimized && !prior.isMinimized && !prior.stageParked)) *previous=index;
+        }
     };
     // 先按最近激活记录选择同屏代表，再补上本次启动后尚未激活的应用。
     for (auto handle:recent) {
@@ -350,7 +355,8 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
     }
     // 单独挑选后仍被收起的兄弟窗口要继续有入口。预测整体切换时整组退出侧栏。
     auto covered=[&](int i,const WindowItem& front) {
-        return SameApp(windows[i],front) && (foregroundOverride || !windows[i].stageParked);
+        const auto& w=windows[i];
+        return SameApp(w,front) && (foregroundOverride || (!w.stageParked && !w.isMinimized));
     };
     if (foreground!=windows.end() && OnScreen(*foreground,screen))
         std::erase_if(apps,[&](int i){return covered(i,*foreground);});

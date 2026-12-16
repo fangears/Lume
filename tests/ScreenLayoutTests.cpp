@@ -82,7 +82,16 @@ void CheckStacks(HMONITOR a,HMONITOR b) {
     CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{1,3});
     m.showDock=false;
     CheckScreen(m.Dock().buttons.empty() && m.Rail(true,b,650).count==1);
+    m.SetWindows({one,three});
+    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{1});
+    two.stageParked=false;
+    m.SetWindows({one,two,three,remote});
+    const auto together=m.Rail(true,a,650);
+    CheckScreen(together.count==1 && together.buttons[0].stackSize==2);
+    CheckScreen(Switches(m.Rail(true,a,650,0,nullptr,two.handle))==std::vector<int>{1,2});
     m.showDock=true;
+    m.SetWindows({one,two,three,remote});
+    CheckScreen(!m.Rail(true,a,650).count && m.minimized.size()==3);
     m.dockScreens=false;
     CheckScreen(m.Rail(true,b,650).count==1);
 }

@@ -300,7 +300,7 @@ void StageManager::MarkParked(std::span<WindowItem> items,const GUID& desktop) {
 }
 
 void StageManager::Select(const WindowItem& target,std::span<const WindowItem> items,
-                          const GUID& desktop,bool single) {
+                          const GUID& desktop,bool single,bool includeMinimized) {
     if (!state_ || !target.monitor || !ThreadOf(target.handle,target.processId)) return;
     auto& state=*state_;
     const Scope scope{target.monitor,desktop};
@@ -309,7 +309,7 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
     state.singlePid=single?target.processId:0;
     state.last=nullptr;
     if (single) return;
-    // 后排窗口先还原，主窗口由调用方最后激活。用户单独最小化的窗口不跟随。
+    // 后排窗口先还原，主窗口由调用方最后激活。已列在程序坞的最小化窗口不跟随。
     for (const auto& item:items) {
         if (item.handle==target.handle || item.monitor!=target.monitor || !SameApp(target,item) ||
             !ThreadOf(item.handle,item.processId)) continue;
@@ -321,6 +321,9 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
                 record.phase=Parked::Restoring;
                 record.sent=GetTickCount64();
             }
+        } else if (includeMinimized && item.isMinimized && IsIconic(item.handle) &&
+                   Ordinary(item.handle) && state.InScope(item.handle,scope,true)) {
+            ShowWindowAsync(item.handle,SW_SHOWNOACTIVATE);
         } else if (!item.isMinimized && !IsIconic(item.handle) && Ordinary(item.handle) &&
                    state.InScope(item.handle,scope,true)) {
             SetWindowPos(item.handle,HWND_TOP,0,0,0,0,SWP_NOACTIVATE|SWP_NOOWNERZORDER|
