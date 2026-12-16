@@ -111,7 +111,9 @@ struct Model {
     int width = 1280, height = 780;
     int dockBottom{};
     int barHeight{28};
-    bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{true};
+    bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{};
+    bool showDock{true},showMenuBar{true},autoZones{};
+    bool HideNativeTaskbar() const {return showDock && hideTaskbar;}
     bool overlay{}, systemHidden{}, stageMode{};
     bool dockScreens{true},dockDesktops{true},dockMagnify{true};
     bool stageAnimations{true},parkOnDesktop{true},zoneCounts{true};
@@ -184,6 +186,7 @@ struct Model {
     Layout Downloads(int center) const;
 
     void Classify();
+    std::wstring ZoneTitle(int id) const;
     int AddZone(std::wstring name);
     bool RemoveZone(int id);
     bool MergeCategory(int id,bool merge);

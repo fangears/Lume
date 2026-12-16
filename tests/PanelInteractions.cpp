@@ -341,6 +341,7 @@ struct PanelTest {
             expect(requestedName && app.model_.zones.size()==count);
         }
         auto& m=app.model_;
+        m.autoZones=m.showZones=true;
         m.files={{L"Doc2.md",L"Doc2.md",L"文档",{},4,1,10},{L"Doc10.txt",L"Doc10.txt",L"文档",{},5,3,5}};
         auto id=m.AddZone(L"临时分区");
         for (const auto& item:m.files) expect(m.Assign(item.path,id));

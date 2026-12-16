@@ -76,6 +76,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         add(s,3,note);
     for (auto s:{L"海边.jpg",L"雪山.jpg",L"湖畔.jpg"}) add(s,4,photos);
     m.zones.at(4).folded=true;
+    m.autoZones=true;
     m.Classify();
     if (!m.overlay && !narrow) {
         m.zones.at(1).placement={350,80,472,228};

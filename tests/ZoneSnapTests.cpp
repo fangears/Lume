@@ -23,6 +23,7 @@ ZoneSnap begin(Model& m,int id,bool resize=false) {
 }
 void edges() {
     Model m;
+    m.autoZones=true;
     m.width=1600;m.height=1000;
     const int id=m.AddZone(L"示例");
     auto& source=m.zones.at(id);
@@ -72,6 +73,7 @@ void edges() {
 }
 void folded() {
     Model m;
+    m.autoZones=true;
     const int id=m.AddZone(L"叠放");
     auto& source=m.zones.at(id);
     source.placement={70,120,300,354};
@@ -90,6 +92,8 @@ void folded() {
 }
 void automaticColumns(bool right) {
     Model m;
+    m.autoZones=true;
+    m.stageMode=true;
     m.stageDisplays={{nullptr,123,L"主屏"}};
     m.SetStagePosition(0,right?StageSide::Right:StageSide::Left);
     m.width=1600;m.height=1000;
@@ -143,6 +147,7 @@ void automaticColumns(bool right) {
 }
 void keepAdaptive() {
     Model m;
+    m.autoZones=true;
     m.height=860;
     m.zones.at(1).folded=true;
     const int id=m.AddZone(L"叠放");
@@ -158,6 +163,7 @@ void keepAdaptive() {
 }
 void limitedSpace() {
     Model m;
+    m.autoZones=true;
     m.width=998;
     const int id=m.AddZone(L"项目");
     m.zones.at(id).placement={100,428,472,146};

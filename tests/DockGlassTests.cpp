@@ -154,6 +154,7 @@ void compareZones(int dpi) {
     Model model;
     model.desktopReady=true;
     model.files={{L"样本",L"旅行计划",L"文件夹",{}}};
+    model.autoZones=true;
     model.Classify();
     auto& z=model.zones.at(1);
     FontCache fonts;

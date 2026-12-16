@@ -95,6 +95,7 @@ void CheckSides(HMONITOR a,HMONITOR b,HMONITOR c) {
     CheckScreen(!m.StageOnRight(0) && !m.StageOnRight(2));
     m.stageDisplays[1].key=0;
     CheckScreen(!m.SetStagePosition(1,StageSide::Right) && m.stageSides.empty());
+    m.stageMode=m.autoZones=true;
     const auto before=m.Zones().front().bounds;
     CheckScreen(m.SetStagePosition(0,StageSide::Right));
     CheckScreen(m.Zones().front().bounds.x==m.width-before.right());

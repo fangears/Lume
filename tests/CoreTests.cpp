@@ -40,6 +40,7 @@ void TestZoneSnap();
 
 void Layouts() {
     Model m;
+    m.autoZones=true;
     m.desktopReady=true;
     for (int w:{400,480,600,768,940,950,1024,1280,1920,2560}) {
         for (int h:{400,600,720,1032,1440}) {
@@ -149,6 +150,7 @@ void AdjacentZones() {
     // 桌面两侧镜像时都应留在第一行，不能让整列下移一格。
     for (bool right:{false,true}) {
         Model m;
+        m.stageMode=m.autoZones=true;
         m.width=2560;m.height=984;m.dockBottom=1052;
         m.stageDisplays={{nullptr,13,L"主屏"}};
         if (right) CHECK(m.SetStagePosition(0,StageSide::Right));
@@ -185,6 +187,7 @@ void ZoneSettings() {
     TestZoneSnap();
     namespace fs=std::filesystem;
     Model model;
+    model.autoZones=true;
     model.files={{L"样品 1.txt",L"样品",L"文档",{}},{L"测试",L"测试",L"文件夹",{}}};
     model.Classify();
     CHECK(!model.Assign(L"不存在",1));

@@ -4,6 +4,7 @@
 namespace lume::menu {
 namespace {
 void restoreCategories(const Model& m,std::vector<Entry>& rows) {
+    if (!m.autoZones) return;
     Entry restore{Command::RestoreCategory,L"恢复自动分区"};
     for (int i=1;i<otherZone;++i) {
         const auto& zone=m.zones.at(i);
@@ -35,13 +36,13 @@ std::vector<Entry> zoneMenu(const Model& m,const Zone& zone,int renaming) {
     using enum Command;
     std::vector<Entry> rows;
     rows.push_back({Add,L"新建分区…",0,false,m.zones.size()<64});
-    rows.push_back({Rename,L"重命名分区…"});
+    if (zone.id!=otherZone || m.autoZones) rows.push_back({Rename,L"重命名分区…"});
     if (zone.id!=otherZone) {
         Entry remove{Remove,L"删除分区",0,false,renaming!=zone.id};
         if (zone.id<otherZone)
-            remove.children.push_back({Remove,L"保留文件并归入「"+m.zones.at(otherZone).title+L"」"});
+            remove.children.push_back({Remove,L"保留文件并归入「"+m.ZoneTitle(otherZone)+L"」"});
         else if (!zone.files.empty())
-            remove.children.push_back({Remove,L"保留文件并按类型归类"});
+            remove.children.push_back({Remove,m.autoZones?L"保留文件并按类型归类":L"保留文件并移回「未分区」"});
         rows.push_back(std::move(remove));
     }
     restoreCategories(m,rows);
@@ -106,7 +107,7 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         } else rows.push_back(std::move(options));
     };
     auto stage=[&] {
-        add(ToggleRail,s.railOpen?L"收起本屏预览":L"展开本屏预览");
+        add(ToggleRail,s.railOpen?L"收起本屏预览":L"展开本屏预览",0,false,m.stageMode);
         add(ToggleStage,L"自动收起同屏其他应用",0,m.stageMode);
         reserve();
     };
@@ -115,7 +116,7 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         restoreCategories(m,rows);
         Entry options{Locate,L"定位分区"};
         for (const auto& [id,z]:m.zones)
-            if (id>=firstCustom || !z.files.empty()) options.children.push_back({Locate,z.title,id});
+            if (id>=firstCustom || !z.files.empty()) options.children.push_back({Locate,m.ZoneTitle(id),id});
         if (!options.children.empty()) rows.push_back(std::move(options));
         add(Arrange,L"自动排列分区");
         add(FoldAll,L"全部叠放");
@@ -172,9 +173,10 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
             line();
             Entry options{ZoneTo,L"移入分区"};
             for (const auto& [id,z]:m.zones)
-                if (!z.merged) options.children.push_back({ZoneTo,z.title,id,id==s.zone,id!=s.zone});
+                if (!z.merged && (m.autoZones || id>=otherZone))
+                    options.children.push_back({ZoneTo,m.ZoneTitle(id),id,id==s.zone,id!=s.zone});
             rows.push_back(std::move(options));
-            add(Automatic,L"按文件类型归类",0,!m.assigned.contains(m.files[index].path));
+            if (m.autoZones) add(Automatic,L"按文件类型归类",0,!m.assigned.contains(m.files[index].path));
             line();
             // 内容排满时也有分区入口，保留文件自身的常用操作。
             rows.push_back({ZoneActions,L"所在分区",0,false,true,zoneMenu(m,zone->second,s.renaming)});
@@ -216,6 +218,10 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         case Action::Start: add(Start,L"打开开始菜单");break;
         case Action::None:
             add(SystemBar,m.hideTaskbar?L"显示系统任务栏":L"隐藏系统任务栏");
+            if (!m.showMenuBar) {
+                add(Settings,L"设置…");
+                add(Exit,L"退出微光并恢复系统桌面");
+            }
             break;
         default: break;
         }

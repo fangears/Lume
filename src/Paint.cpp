@@ -230,7 +230,7 @@ void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointe
     const Color highlight=dark?RGB(255,255,255):RGB(21,41,72);
     const Color color=material.frosted?ink:accent;
     const Color drop=dark?RGB(174,255,231):RGB(0,68,55);
-    const auto& title=it->second.title;
+    const auto title=m.ZoneTitle(l.zone);
     const int browse=it->second.browse;
     const bool preview=l.collapsed && browse>=0 && browse<l.count;
     if (l.collapsed && l.count) {

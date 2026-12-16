@@ -24,6 +24,7 @@ void valid(const std::vector<menu::Entry>& popup) {
 }
 void TestContextMenus() {
     Model model;
+    model.autoZones=true;
     const auto primary=reinterpret_cast<HMONITOR>(UINT_PTR{1}),side=reinterpret_cast<HMONITOR>(UINT_PTR{2});
     model.displays={primary,side};
     auto mock=[&](UINT_PTR n,std::wstring name,HMONITOR monitor) {

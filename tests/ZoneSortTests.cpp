@@ -15,6 +15,7 @@ void TestZoneSort() {
     namespace fs=std::filesystem;
     using K=ZoneSort;
     Model m;
+    m.autoZones=true;
     // 延续扫描结果的默认顺序。快捷方式的显示名没有扩展名，同名项来自不同桌面。
     m.files={
         {L"E:\\A.v1",L"A.v1",L"文件夹",{},5,3,0},
@@ -95,6 +96,7 @@ void TestZoneSort() {
     check(restored.files.size()==3 && copy.zones.at(otherZone).files.size()==1 && copy.zones.at(id).files.size()==1);
     check(copy.files[restored.files.front()].name==L"Doc2.txt");
     Model empty;
+    empty.autoZones=true;
     check(empty.MergeCategory(1,true) && empty.Zones().front().zone==otherZone);
     check(empty.MergeCategory(1,false) && empty.Zones().front().zone==1);
     // 在已使用的模型中重载旧格式，不留下已删除分区的归类或排序偏好。

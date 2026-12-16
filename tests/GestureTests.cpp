@@ -64,6 +64,7 @@ int App::Run(bool,bool,Clock::time_point,Startup) {
     active_=true;
     model_.files={{L"测试项目.txt",L"测试项目",L"文档",{}}};
     int id=model_.AddZone(L"临时分区");
+    model_.autoZones=true;
     model_.Classify();
     model_.zones.at(id).folded=true;
     auto surface=[&](int z,HWND hwnd)->Surface&{

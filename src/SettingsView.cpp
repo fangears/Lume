@@ -7,7 +7,7 @@ namespace lume {
 namespace {
 using Option=SettingsView::Option;
 using Page=SettingsView::Page;
-constexpr const wchar_t* names[]={L"程序坞",L"台前调度",L"桌面分区",L"软件更新"};
+constexpr const wchar_t* names[]={L"程序坞与顶栏",L"台前调度",L"桌面分区",L"软件更新"};
 static_assert(std::size(names)==SettingsView::navCount);
 constexpr int screenHeight=58;
 constexpr int appearanceHeight=56;
@@ -86,7 +86,8 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     hero={left,top,span,height>=590?126:height>=540?96:0};
     if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
     // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
-    if (page==Page::Zones) hero.h=height>=590?126:height>=552?104:88;
+    if (page==Page::Zones) hero.h=height>=590?92:height>=552?68:56;
+    if (page==Page::Dock && hero.h) hero.h=height>=590?96:80;
     const int gap=height>=420?22:14;
     const int padding=height>=420 && (page!=Page::Zones || height>=590)?26:(page==Page::Updates?10:12);
     if (page==Page::Updates) {
@@ -111,12 +112,14 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         groups.back().area.h+=size;
     };
     if (page==Page::Dock) {
-        group(L"显示范围");
-        row(Option::Screens,L"显示其他屏幕上的应用",L"程序坞只显示在主屏，同一应用合并为一个图标。",m.dockScreens);
-        row(Option::Desktops,L"显示其他虚拟桌面上的应用",L"右击应用图标可按桌面选择窗口。",m.dockDesktops);
-        group(L"外观与交互");
-        row(Option::Magnify,L"指针悬停时放大图标",{},m.dockMagnify);
-        row(Option::SystemBar,L"显示系统任务栏",L"关闭后，仍可以从顶栏使用托盘图标。",!m.hideTaskbar);
+        group(L"桌面栏");
+        row(Option::Dock,L"显示底部程序坞",L"关闭后恢复系统任务栏。",m.showDock);
+        row(Option::MenuBar,L"显示顶部状态栏",{},m.showMenuBar);
+        row(Option::SystemBar,L"同时显示系统任务栏",{},!m.HideNativeTaskbar(),m.showDock);
+        group(L"程序坞");
+        row(Option::Screens,L"显示其他屏幕上的应用",{},m.dockScreens,m.showDock);
+        row(Option::Desktops,L"显示其他虚拟桌面上的应用",L"右击应用图标可按桌面选择窗口。",m.dockDesktops,m.showDock);
+        row(Option::Magnify,L"指针悬停时放大图标",{},m.dockMagnify,m.showDock);
     } else if (page==Page::Stage) {
         group(L"窗口切换");
         row(Option::Stage,L"台前调度",L"切换应用时，自动收起同一屏幕上的其他应用。",m.stageMode);
@@ -152,7 +155,8 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         else y+=29;
     } else if (page==Page::Zones) {
         group(L"桌面显示");
-        row(Option::Zones,L"显示桌面分区",L"按类型整理桌面文件，保留原始文件位置。",m.showZones);
+        row(Option::Zones,L"显示桌面分区",L"按自己的习惯分组，文件保留在原位置。",m.showZones);
+        row(Option::AutoZones,L"将未分配的文件按类型分区",{},m.autoZones,m.showZones);
         const int step=std::clamp((span-110)/3,72,108);
         Box segment{left+span-16-3*step,y+(appearanceHeight-36)/2,step,36};
         for (auto style:{ZoneStyle::Frosted,ZoneStyle::Light,ZoneStyle::Dark}) {
@@ -164,7 +168,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         groups.back().area.h+=appearanceHeight;
         row(Option::Counts,L"在分区标题旁显示项目数量",{},m.zoneCounts,m.showZones);
         group(L"整理文件");
-        row(Option::Manage,L"管理桌面分区",L"拖动分区可自动对齐，右击标题可排序或重命名。",false);
+        row(Option::Manage,L"管理桌面分区",{},false);
         row(Option::NewZone,L"新建分区",{},false,m.zones.size()<64);
     } else {
         const bool enabled=update.phase!=UpdatePhase::Applying;

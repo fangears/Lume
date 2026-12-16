@@ -256,7 +256,7 @@ void TestTopPanels() {
     m.desktopAction=DesktopAction::Restore;
     m.stageMode=true;
     m.systemHidden=true;
-    m.showZones=false;
+    m.showZones=true;
     const auto changed=ControlPanel(m);
     verify(button(changed,Action::Desktop).tip==L"还原窗口");
     for (auto a:{Action::Stage,Action::ZoneVisibility,Action::SystemBar}) {
