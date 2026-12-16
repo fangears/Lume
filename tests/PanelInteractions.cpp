@@ -319,13 +319,13 @@ struct PanelTest {
         }
         auto& m=app.model_;
         m.files={{L"Doc2.md",L"Doc2.md",L"文档",{},4,1,10},{L"Doc10.txt",L"Doc10.txt",L"文档",{},5,3,5}};
-        const auto id=m.AddZone(L"临时分区");
+        auto id=m.AddZone(L"临时分区");
         for (const auto& item:m.files) expect(m.Assign(item.path,id));
         m.desktopReady=true;
         app.RenderZones();
-        const auto h=app.zones_.at(id)->hwnd;
         auto select=[&](Action action,std::vector<std::wstring> path,bool more=false) {
             auto& s=*app.zones_.at(id);
+            const auto h=s.hwnd;
             POINT at{6,60};
             if (action!=Action::None) {
                 const auto it=std::ranges::find(s.layout.buttons,action,&Button::action);
@@ -388,12 +388,25 @@ struct PanelTest {
         restored.files=m.files;
         expect(restored.Load(app.settings_) && restored.zones.at(id).order==z.order &&
                restored.zones.at(id).files==z.files);
-        select(Action::Menu,{L"删除分区（保留文件）"},true);
-        expect(!IsWindow(h) && !app.zones_.contains(id) && !m.zones.contains(id) && m.assigned.empty());
+        const auto custom=app.zones_.at(id)->hwnd;
+        select(Action::Menu,{L"删除分区",L"保留文件并按类型归类"},true);
+        expect(!IsWindow(custom) && !app.zones_.contains(id) && !m.zones.contains(id) && m.assigned.empty());
         expect(m.files.size()==2 && m.zones.at(3).files==std::vector<int>{0,1});
         expect(IsWindowVisible(app.zones_.at(3)->hwnd)!=FALSE);
         app.Save();
         expect(restored.Load(app.settings_) && !restored.zones.contains(id) && restored.zones.at(3).files.size()==2);
+        id=3;
+        select(Action::Move,{L"删除分区",L"保留文件并归入「其他」"});
+        expect(!IsWindowVisible(app.zones_.at(id)->hwnd) && m.zones.at(id).merged);
+        id=otherZone;
+        expect(IsWindowVisible(app.zones_.at(id)->hwnd) && m.zones.at(id).files.size()==2);
+        app.Save();
+        expect(restored.Load(app.settings_) && restored.zones.at(3).merged &&
+               restored.zones.at(id).files==m.zones.at(id).files);
+        select(Action::File,{L"所在分区",L"恢复自动分区",L"文档"});
+        expect(IsWindowVisible(app.zones_.at(3)->hwnd) && !m.zones.at(3).merged &&
+               m.zones.at(3).files.size()==2 && !IsWindowVisible(app.zones_.at(id)->hwnd));
+        app.Save();
     }
     void dockMenu() {
         auto& m=app.model_;

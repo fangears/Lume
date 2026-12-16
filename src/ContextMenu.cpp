@@ -3,6 +3,15 @@
 
 namespace lume::menu {
 namespace {
+void restoreCategories(const Model& m,std::vector<Entry>& rows) {
+    Entry restore{Command::RestoreCategory,L"恢复自动分区"};
+    for (int i=1;i<otherZone;++i) {
+        const auto& zone=m.zones.at(i);
+        if (zone.merged) restore.children.push_back({Command::RestoreCategory,zone.title,i});
+    }
+    if (!restore.children.empty()) rows.push_back(std::move(restore));
+}
+
 Entry orderMenu(const Zone& zone) {
     using enum Command;
     Entry options{SortBy,L"排序方式"};
@@ -27,8 +36,15 @@ std::vector<Entry> zoneMenu(const Model& m,const Zone& zone,int renaming) {
     std::vector<Entry> rows;
     rows.push_back({Add,L"新建分区…",0,false,m.zones.size()<64});
     rows.push_back({Rename,L"重命名分区…"});
-    if (zone.id>=firstCustom)
-        rows.push_back({Remove,zone.files.empty()?L"删除分区":L"删除分区（保留文件）",0,false,renaming!=zone.id});
+    if (zone.id!=otherZone) {
+        Entry remove{Remove,L"删除分区",0,false,renaming!=zone.id};
+        if (zone.id<otherZone)
+            remove.children.push_back({Remove,L"保留文件并归入「"+m.zones.at(otherZone).title+L"」"});
+        else if (!zone.files.empty())
+            remove.children.push_back({Remove,L"保留文件并按类型归类"});
+        rows.push_back(std::move(remove));
+    }
+    restoreCategories(m,rows);
     rows.push_back({Separator});
     rows.push_back(orderMenu(zone));
     rows.push_back({Fold,zone.folded?L"展开分区":L"收起为叠放"});
@@ -96,6 +112,7 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
     };
     auto board=[&] {
         add(Add,L"新建分区…",0,false,m.zones.size()<64);
+        restoreCategories(m,rows);
         Entry options{Locate,L"定位分区"};
         for (const auto& [id,z]:m.zones)
             if (id>=firstCustom || !z.files.empty()) options.children.push_back({Locate,z.title,id});
@@ -148,13 +165,14 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         if (s.view==View::Rail && !m.stageDisplays.empty() && s.screen>=0) {line();reserve();}
     } else if (s.view==View::Zone) {
         const auto zone=m.zones.find(s.zone);
-        if (zone==m.zones.end()) return {};
+        if (zone==m.zones.end() || zone->second.merged) return {};
         if (action==Action::File) {
             if (index<0 || size_t(index)>=m.files.size()) return {};
             file();
             line();
             Entry options{ZoneTo,L"移入分区"};
-            for (const auto& [id,z]:m.zones) options.children.push_back({ZoneTo,z.title,id,id==s.zone,id!=s.zone});
+            for (const auto& [id,z]:m.zones)
+                if (!z.merged) options.children.push_back({ZoneTo,z.title,id,id==s.zone,id!=s.zone});
             rows.push_back(std::move(options));
             add(Automatic,L"按文件类型归类",0,!m.assigned.contains(m.files[index].path));
             line();

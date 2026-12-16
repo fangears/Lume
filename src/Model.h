@@ -16,6 +16,7 @@ constexpr std::array<std::wstring_view, 6> categories{
     L"全部", L"文件夹", L"应用", L"文档", L"图片", L"其他"
 };
 inline constexpr int firstCustom=static_cast<int>(categories.size());
+inline constexpr int otherZone=firstCustom-1;
 inline constexpr int zoneGap=14;
 
 enum class View { Board, Zone, Dock, Rail, MenuBar, Control, Calendar, Downloads, TrayPanel };
@@ -84,6 +85,7 @@ struct Zone {
     std::vector<int> files;
     int browse{-1};
     ZoneOrder order;
+    bool merged{}; // 自动分区可暂时并入“其他”，保留原名称、位置和手动归类。
     bool Browse(int step);
 };
 
@@ -179,6 +181,7 @@ struct Model {
     void Classify();
     int AddZone(std::wstring name);
     bool RemoveZone(int id);
+    bool MergeCategory(int id,bool merge);
     bool Assign(const std::wstring& path, int target);
     bool SetZoneOrder(int id,ZoneOrder next);
     void Arrange();

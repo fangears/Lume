@@ -182,7 +182,7 @@ void TestContextMenus() {
     check(View::Dock,Action::Trash,0,0,{C::Trash});
     check(View::Dock,Action::Rail,0,0,{});
     for (auto hit:{Action::Move,Action::None,Action::Resize,Action::Menu,Action::Fold})
-        check(View::Zone,hit,0,1,{C::Add,C::Rename,C::SortBy,C::Fold,C::Arrange,C::ZoneAppearance,C::ZoneSettings});
+        check(View::Zone,hit,0,1,{C::Add,C::Rename,C::Remove,C::SortBy,C::Fold,C::Arrange,C::ZoneAppearance,C::ZoneSettings});
     for (const auto style:{ZoneStyle::Frosted,ZoneStyle::Light,ZoneStyle::Dark}) {
         model.zoneStyle=style;
         const auto rows=menu::Build(model,{View::Zone,{{},Action::Menu},1});

@@ -360,7 +360,7 @@ void App::Menu(POINT at,Surface* source,int index) {
                 HMENU sub=CreatePopupMenu();
                 if (!sub) continue;
                 self(self,sub,e.children);
-                if (!AppendMenuW(parent,MF_POPUP,reinterpret_cast<UINT_PTR>(sub),menuText(e.label).c_str()))
+                if (!AppendMenuW(parent,MF_POPUP|(e.enabled?0:MF_GRAYED),reinterpret_cast<UINT_PTR>(sub),menuText(e.label).c_str()))
                     DestroyMenu(sub);
                 continue;
             }
@@ -468,7 +468,11 @@ void App::Menu(POINT at,Surface* source,int index) {
     case C::Add: ZoneName();break;
     case C::Rename: ZoneName(zone);break;
     case C::Remove:
-        if (zone!=query.renaming && model_.RemoveZone(zone)) Changed();
+        if (zone!=query.renaming && (zone<firstCustom?model_.MergeCategory(zone,true):model_.RemoveZone(zone)))
+            Changed();
+        break;
+    case C::RestoreCategory:
+        if (model_.MergeCategory(arg,false)) Changed();
         break;
     case C::Fold: Fire(*source,{{},Action::Fold,zone});break;
     case C::FoldAll:case C::UnfoldAll:

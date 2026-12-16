@@ -6,7 +6,7 @@ namespace lume::menu {
 enum class Command {
     Separator, Window, Minimize, Group, Separate, Reveal, Open,
     Add, Arrange, FoldAll, UnfoldAll, Locate, Rename, Remove, Fold, ZoneTo, Automatic, Stacks, ZoneAppearance,
-    ZoneActions, ZoneSettings, SortBy, SortDirection,
+    ZoneActions, ZoneSettings, RestoreCategory, SortBy, SortDirection,
     Personal, Downloads, Pictures, Documents, OpenDesktop, Trash, Recent, Start,
     ToggleRail, ToggleStage, ReserveMenu, ReserveScreen, PositionMenu, PositionAuto, PositionLeft, PositionRight,
     Control, Settings, Exit, Clock, DateSettings, Today, TaskbarSettings,

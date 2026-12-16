@@ -77,6 +77,26 @@ void TestZoneSort() {
         check(copy.files[copy.zones.at(id).files[i]].path==m.files[zone.files[i]].path);
     check(copy.RemoveZone(id) && copy.zones.at(3).files.size()==3);
     check(copy.AddZone(L"新建")==id && copy.zones.at(id).order==ZoneOrder{});
+    // 删除自动分区后，“其他”接收原有和新增项目，恢复时尊重期间的手动调整。
+    const auto title=copy.zones.at(3).title=L"资料";
+    const auto placement=copy.zones.at(3).placement=Box{38,125,332,258};
+    check(copy.SetZoneOrder(3,{K::Modified,true}));
+    check(copy.MergeCategory(3,true) && !copy.MergeCategory(3,true));
+    check(!copy.MergeCategory(otherZone,true) && !copy.MergeCategory(id,true));
+    check(copy.zones.at(3).files.empty() && copy.zones.at(otherZone).files.size()==4);
+    copy.files.push_back({L"new.doc",L"new.doc",L"文档",{},10,8,16});
+    copy.Classify();
+    check(copy.zones.at(otherZone).files.size()==5);
+    check(!copy.Assign(L"new.doc",3) && copy.Assign(L"new.doc",id));
+    check(copy.Save(file.wstring()) && copy.Load(file.wstring()));
+    check(copy.zones.at(3).merged && copy.MergeCategory(3,false));
+    const auto& restored=copy.zones.at(3);
+    check(restored.title==title && restored.placement==placement && restored.order==ZoneOrder{K::Modified,true});
+    check(restored.files.size()==3 && copy.zones.at(otherZone).files.size()==1 && copy.zones.at(id).files.size()==1);
+    check(copy.files[restored.files.front()].name==L"Doc2.txt");
+    Model empty;
+    check(empty.MergeCategory(1,true) && empty.Zones().front().zone==otherZone);
+    check(empty.MergeCategory(1,false) && empty.Zones().front().zone==1);
     // 在已使用的模型中重载旧格式，不留下已删除分区的归类或排序偏好。
     check(Model{}.Save(file.wstring()) && copy.Load(file.wstring()));
     check(!copy.zones.contains(id) && copy.assigned.empty() && copy.zones.at(5).order==ZoneOrder{});

@@ -21,7 +21,7 @@ int columns(int width) { return std::max(1,(width-20)/88); }
 int category(const DesktopItem& file) {
     for (int id=1;id<firstCustom;++id)
         if (categories[id]==file.category) return id;
-    return firstCustom-1;
+    return otherZone;
 }
 
 // 仅重排分区持有的索引。打开文件、拖放和其他分区始终引用原始快照。
@@ -93,8 +93,8 @@ void Model::Classify() {
     for (auto& [id,zone]:zones) {zone.files.clear();zone.browse=-1;}
     for (int i=0;i<static_cast<int>(files.size());++i) {
         const auto it=assigned.find(files[i].path);
-        int id=it!=assigned.end() && zones.contains(it->second)?it->second:category(files[i]);
-        zones.at(id).files.push_back(i);
+        auto& dest=zones.at(it!=assigned.end() && zones.contains(it->second)?it->second:category(files[i]));
+        (dest.merged?zones.at(otherZone):dest).files.push_back(i);
     }
     for (auto& [id,zone]:zones) {
         // 后台扫描已经生成默认顺序，不在界面线程重复排序。
@@ -127,9 +127,18 @@ bool Model::RemoveZone(int id) {
     Classify();
     return true;
 }
+
+bool Model::MergeCategory(int id,bool merge) {
+    // 内置分类仍要接收新文件。保留它的规则，恢复时不影响用户在此期间移走的文件。
+    if (id<=0 || id>=otherZone || zones.at(id).merged==merge) return false;
+    zones.at(id).merged=merge;
+    Classify();
+    return true;
+}
+
 bool Model::Assign(const std::wstring& path,int target) {
     auto it=std::find_if(files.begin(),files.end(),[&](const auto& f){return f.path==path;});
-    if (it==files.end() || (target && !zones.contains(target))) return false;
+    if (it==files.end() || (target && (!zones.contains(target) || zones.at(target).merged))) return false;
     if (!target || category(*it)==target) assigned.erase(path);
     else assigned.insert_or_assign(path,target);
     if (target) zones.at(target).folded=false;
@@ -203,8 +212,9 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
         } else result.push_back(ZoneView(zone,rect));
         used.push_back(result.back().bounds);
     };
+    const int placeholder=zones.at(1).merged?otherZone:1;
     for (auto& [id,zone]:zones) {
-        if (id<firstCustom && zone.files.empty() && !(files.empty() && id==1)) continue;
+        if (zone.merged || (id<firstCustom && zone.files.empty() && !(files.empty() && id==placeholder))) continue;
         if (zone.placement.w) {
             place(zone,ClampZone(zone.placement,zone.folded));
             if (mirror) used.back().x=width-used.back().right();
@@ -282,6 +292,7 @@ bool Model::Save(const std::wstring& path) const {
     for (const auto& [id,z]:zones) {
         auto b=z.placement;
         fwprintf(f,L"Z %d %d %d %d %d %d\t%ls\n",id,z.folded,b.x,b.y,b.w,b.h,z.title.c_str());
+        if (z.merged) fwprintf(f,L"Merged\t%d\n",id);
         if (z.order!=ZoneOrder{} && size_t(z.order.key)<std::size(sortKeys))
             fwprintf(f,L"Sort %d %d\t%ls\n",id,z.order.descending,sortKeys[size_t(z.order.key)].data());
     }
@@ -328,6 +339,10 @@ bool Model::Load(const std::wstring& path) {
         } else if (!wcscmp(text,L"ZoneStyle")) {
             if (!wcscmp(start,L"Light")) zoneStyle=ZoneStyle::Light;
             else if (!wcscmp(start,L"Dark")) zoneStyle=ZoneStyle::Dark;
+        } else if (!wcscmp(text,L"Merged")) {
+            wchar_t* end{};
+            const auto merged=wcstol(start,&end,10);
+            if (!*end && merged>0 && merged<otherZone) zones.at(merged).merged=true;
         } else if (!wcscmp(text,L"P")) {
             auto file=wcschr(start,L'\t');
             if (!file) continue;
