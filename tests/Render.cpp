@@ -3,6 +3,7 @@
 #include "src/TopPanels.h"
 #include "src/DockGlass.h"
 #include "src/StageView.h"
+#include "src/ZoneSnap.h"
 #include "SampleScene.h"
 #include <objidl.h>
 #include <gdiplus.h>
@@ -107,6 +108,21 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     m.MoveDockItem(0,{0,true});
     m.stageMode=true;
     m.stageDisplays={{nullptr,1,L"主屏"},{nullptr,2,L"屏幕 2"}};
+    if (panel==10) {
+        // 使用真实拖动算法，从右侧仅剩 6 像素、顶边差 5 像素的位置吸附。
+        const int id=m.AddZone(L"设计项目");
+        for (auto name:{L"项目资料",L"设计稿",L"设计说明.md",L"待办事项.txt"})
+            m.Assign(name,id);
+        m.SetZoneOrder(id,ZoneOrder::For(ZoneSort::Type));
+        const Box start=m.zones.at(id).placement={50,426,narrow?320:472,146};
+        const auto layouts=m.Zones(true);
+        const auto first=std::ranges::find(layouts,1,&Layout::zone)->bounds;
+        ZoneSnap move(m,*std::ranges::find(layouts,id,&Layout::zone),false);
+        for (const auto& layout:layouts) move.Include(layout);
+        const auto landed=move.Preview(first.x-6-start.right(),first.y+5-start.y);
+        if (!move.Finish(m,false) || landed.right()+zoneGap!=first.x || landed.y!=first.y ||
+            m.zones.at(id).placement!=landed) return 5;
+    }
     if (panel==6) {
         m.trayItems=currentIcons();
         if (m.trayItems.empty()) return 77;
@@ -160,7 +176,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     if (m.overlay) draw(View::Board,m.Board());
     if (panel!=6) {
         for (auto& zone:m.Zones()) draw(View::Zone,zone);
-        draw(View::Rail,m.Rail(true,main,m.height));
+        draw(View::Rail,m.Rail(panel!=10 || !narrow,main,m.height));
     }
     const auto dock=m.Dock();
     const auto downloads=std::ranges::find(dock.buttons,Action::Downloads,&Button::action);

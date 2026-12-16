@@ -6,10 +6,6 @@
 
 namespace lume {
 namespace {
-void clipSurface(const Surface& s,int w,int h,int d) {
-    auto clip=CreateRoundRectRgn(0,0,w+1,h+1,d,d);
-    if (clip && !SetWindowRgn(s.hwnd,clip,FALSE)) DeleteObject(clip);
-}
 void zoneOpacity(HWND hwnd,ZoneStyle style,const DockPalette& palette) {
     const BYTE want=ZoneMaterial(style,&palette).Opacity();
     BYTE current{};
@@ -49,8 +45,7 @@ void App::Position(Surface& s,Layout layout,bool force) {
     if (w<=0 || h<=0) return;
     s.layout=std::move(layout);
     const bool resize=w!=old.right-old.left || h!=old.bottom-old.top;
-    if ((resize || !visible || force) && s.view!=View::MenuBar)
-        clipSurface(s,w,h,MulDiv(2*Radius(s.view,s.layout),dpi,96));
+    if ((resize || !visible || force) && s.view!=View::MenuBar) s.Clip(w,h,dpi);
     if (!EqualRect(&r,&old) || !visible || force) {
         HWND after=HWND_TOPMOST;
         // 系统的“显示桌面”会把壁纸层临时抬到普通窗口上方。
@@ -77,7 +72,7 @@ void App::SetZoneStyle(ZoneStyle style) {
     }
 }
 
-void App::RenderZones() {
+void App::RenderZones(const Surface* adjusted) {
     if (drag_.source) return;
     for (auto it=zones_.begin();it!=zones_.end();) {
         if (model_.zones.contains(it->first)) {++it; continue;}
@@ -91,6 +86,12 @@ void App::RenderZones() {
     }
     for (auto& layout:layouts) {
         auto& s=zones_[layout.zone];
+        // 移动或调整大小期间文件快照被冻结。松手后只更新有几何变化的邻居，
+        // 避免给整张桌面重设标题、裁剪区域和层级。
+        if (adjusted && s && s.get()!=adjusted) {
+            Position(*s,std::move(layout));
+            continue;
+        }
         const std::wstring title=L"Lume · "+model_.zones.at(layout.zone).title;
         if (!s) {
             s=std::make_unique<Surface>(this,View::Zone);

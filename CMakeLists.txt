@@ -14,7 +14,7 @@ add_library(core STATIC Services/DesktopService.cpp Services/WindowService.cpp S
 set_source_files_properties(src/SettingsView.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
 set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION=\"${PROJECT_VERSION}\"")
 target_include_directories(core PUBLIC .)
-target_link_libraries(core PUBLIC shell32 user32 ole32 comctl32 dwmapi gdiplus gdi32 msimg32 windowscodecs shcore uuid advapi32 uiautomationcore oleacc oleaut32)
+target_link_libraries(core PUBLIC shell32 shlwapi user32 ole32 comctl32 dwmapi gdiplus gdi32 msimg32 windowscodecs shcore uuid advapi32 uiautomationcore oleacc oleaut32)
 set(LUME_UI src/App.cpp src/Surfaces.cpp src/DockSurfaces.cpp src/StageSurfaces.cpp src/SettingsWindow.cpp src/Drag.cpp)
 add_executable(Lume WIN32 src/Main.cpp ${LUME_UI} src/Actions.cpp src/Lume.rc)
 target_link_libraries(Lume PRIVATE core gdiplus gdi32)

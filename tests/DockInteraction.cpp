@@ -364,6 +364,66 @@ struct PanelTest {
         verify(exposed(created));
         std::puts("hidden startup: zone created, refocused, renamed and cancelled");
     }
+    void zoneDrag(int dpi) {
+        app.settings_=settings.path.wstring();
+        app.dpi_=dpi;
+        app.work_={0,0,MulDiv(1160,dpi,96),MulDiv(510,dpi,96)};
+        m.width=1160;m.height=510;m.dockBottom=578;
+        m.desktopReady=true;
+        app.palette_.transparent=false;
+        verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
+        for (int i=0;i<8;++i)
+            m.files.push_back({std::to_wstring(i),L"样品",i<7?L"文件夹":L"应用"});
+        m.Classify();
+        const int id=m.AddZone(L"项目");
+        const Box start=m.zones.at(id).placement={84,275,320,146};
+        app.RenderZones();
+        auto& source=*app.zones_.at(id);
+        const auto& neighbor=*app.zones_.at(1);
+        const auto first=neighbor.layout.bounds,second=app.zones_.at(2)->layout.bounds;
+        const Box snapped{first.x-start.w-zoneGap,first.y,start.w,start.h};
+        auto bounds=[&](const Surface& s,Box expected,std::source_location loc=std::source_location::current()) {
+            RECT r{},want=expected.pixels(dpi);
+            verify(GetWindowRect(s.hwnd,&r)!=FALSE);
+            if (s.layout.bounds!=expected || !EqualRect(&r,&want)) {
+                std::fprintf(stderr,"dpi=%d zone=%d, expected=(%ld %ld %ld %ld), actual=(%ld %ld %ld %ld)\n",
+                    dpi,s.layout.zone,want.left,want.top,want.right,want.bottom,r.left,r.top,r.right,r.bottom);
+                verify(false,loc);
+            }
+        };
+        auto preview=[&](Action what,int dx,int dy) {
+            const auto& buttons=source.layout.buttons;
+            auto it=std::ranges::find(buttons,what,&Button::action);
+            verify(it!=buttons.end());
+            app.Press(source,at(it->box,dpi));
+            verify(app.drag_.source==&source && app.drag_.button.action==what);
+            POINT p=app.drag_.point;
+            app.DragMotion({p.x+MulDiv(dx,dpi,96),p.y+MulDiv(dy,dpi,96)});
+            verify(app.drag_.snap && app.drag_.moved);
+        };
+        for (bool cancel:{true,false}) {
+            UpdateWindow(neighbor.hwnd);
+            preview(Action::Move,snapped.x-start.x+8,snapped.y-start.y+5);
+            bounds(source,snapped);
+            verify(m.zones.at(id).placement==start);
+            if (cancel) SendMessageW(source.hwnd,WM_CANCELMODE,0,0);
+            else app.EndDrag();
+            verify(!app.drag_.source && !GetCapture() && !m.zones.at(1).placement.w);
+            bounds(source,cancel?start:snapped);
+            bounds(neighbor,first);
+            bounds(*app.zones_.at(2),second);
+            verify(!GetUpdateRect(neighbor.hwnd,nullptr,FALSE));
+        }
+        preview(Action::Resize,6,first.h-snapped.h-5);
+        const Box aligned{snapped.x,snapped.y,snapped.w,first.h};
+        bounds(source,aligned);
+        app.EndDrag();
+        bounds(source,aligned);
+        bounds(neighbor,first);
+        app.Save();
+        Model restored;
+        verify(restored.Load(app.settings_) && restored.zones.at(id).placement==aligned);
+    }
     void screenEdges() {
         enumerate(m);
         verify(!m.displays.empty());
@@ -644,6 +704,8 @@ int wmain(int argc,wchar_t** argv) {
             PanelTest{}.firstOpen();
             checkMonitorFocus();
             PanelTest{}.screenEdges();
+            for (int dpi:{96,120,144,192}) PanelTest{}.zoneDrag(dpi);
+            std::puts("zone windows: snap, cancel, resize and unchanged neighbors at four scales");
             for (int dpi:{96,120,144,192}) PanelTest{}.run(dpi,event);
         }
     } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}

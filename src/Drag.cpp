@@ -122,12 +122,22 @@ void App::DragMotion(POINT p) {
         SetCursor(LoadCursorW(nullptr,action==Action::Resize?IDC_SIZENWSE:IDC_SIZEALL));
         if (s.layout.bounds==box) return;
         if (action==Action::Move) {
-            s.layout.bounds=box;
             const RECT r=box.pixels(dpi);
+            const int width=r.right-r.left,height=r.bottom-r.top;
+            // 非整数缩放时，两端各自取整可能让同宽高的预览相差一个像素。
+            // 只有实际尺寸变化时才更新裁剪，保证松手前后四条边都在原处。
+            bool resize=false;
+            if (dpi%96) {
+                const auto prev=s.layout.bounds.pixels(dpi);
+                resize=width!=prev.right-prev.left || height!=prev.bottom-prev.top;
+            }
+            s.layout.bounds=box;
+            if (resize) s.Clip(width,height,dpi);
             SetWindowPos(s.hwnd,active_?HWND_TOPMOST:HWND_TOP,work_.left+r.left,work_.top+r.top,
-                         0,0,SWP_NOACTIVATE|SWP_NOSIZE);
+                         width,height,SWP_NOACTIVATE|(resize?0:SWP_NOSIZE));
             // 移动即时跟手，同一帧内的多次移动只更新一次壁纸取色。
             if (model_.zoneStyle==ZoneStyle::Frosted && palette_.transparent) clock_.Request();
+            else if (resize) InvalidateRect(s.hwnd,nullptr,FALSE);
         } else Position(s,model_.ZoneView(model_.zones.at(s.layout.zone),box));
     }
 }
@@ -170,8 +180,8 @@ void App::EndDrag(bool cancel) {
                 })) SetForegroundWindow(drag.previous);
         }
     } else if (drag.snap) {
-        if (drag.snap->Finish(model_,cancel)) Changed();
-        else RenderZones();
+        if (drag.snap->Finish(model_,cancel)) Changed(false);
+        RenderZones(&s);
     } else if (!cancel && drag.moved && drag.target) {
         if (action==Action::File && model_.Assign(drag.path,drag.target)) Changed();
         if (action==Action::Switch) SwitchTo(s,drag.button.index,drag.button.box,true);

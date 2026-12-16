@@ -41,6 +41,11 @@ struct Surface {
     int wheel{};
     ShellVisibility::DisplayBand band{};
     int Scale(int primary) const { return band.dpi?band.dpi:primary; }
+    void Clip(int w,int h,int dpi) const {
+        const int d=MulDiv(2*Radius(view,layout),dpi,96);
+        auto clip=CreateRoundRectRgn(0,0,w+1,h+1,d,d);
+        if (clip && !SetWindowRgn(hwnd,clip,FALSE)) DeleteObject(clip);
+    }
     explicit Surface(App* owner,View type):app(owner),view(type) {}
 };
 
@@ -183,7 +188,7 @@ private:
     void ApplyShell();
     void Position(Surface&,Layout,bool force=false);
     void Render(bool layoutBoard=true);
-    void RenderZones();
+    void RenderZones(const Surface* adjusted=nullptr);
     void RefreshWindows(bool force=true);
     void QueueRefresh(bool immediate=false);
     void RememberDesktopTap(DWORD eventTime);
