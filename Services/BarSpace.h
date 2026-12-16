@@ -18,11 +18,14 @@ public:
         int width{}; // 逻辑像素，零或从请求列表中删除即释放。
         HWND anchor{}; // 由外壳服务提供的、已接管的本屏任务栏。
         bool right{};
+        bool operator==(const SideRequest&) const=default;
         RECT Proposal(const MONITORINFO&, RECT available, const RECT& previous, int dpi) const;
     };
+    enum class Update { Request, Notification };
     // 返回值表示主屏顶底栏是否就绪。各屏侧边占位独立，以 Side 的结果为准。
     bool Apply(HWND target, UINT message, int dpi, bool systemHidden,
-               std::span<const SideRequest> sides={},bool showMenu=true,bool showDock=true);
+               std::span<const SideRequest> sides={},bool showMenu=true,bool showDock=true,
+               Update update=Update::Request);
     // 在工作区变化后复核已有窗口。启动后可额外核对一次慢应用迟到的尺寸还原。
     bool Settle(bool verifyWindows=false);
     bool Failed() const {return failed_;}
@@ -35,6 +38,7 @@ public:
     RECT Side(HMONITOR screen) const;
     // 同时核对本次申请和系统实际工作区。申请应答本身不代表已生效。
     bool SideReady(HMONITOR screen) const;
+    bool SideUnavailable(HMONITOR screen) const;
     bool Right(HMONITOR screen) const;
 
 private:

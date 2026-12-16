@@ -216,14 +216,14 @@ private:
     StageManager::DesktopResults startupParks_;
     void CheckStartup();
     void NotifyProblem(const wchar_t* message);
-    void WorkArea();
+    void WorkArea(BarSpace::Update update=BarSpace::Update::Request);
     bool ReadReservations(bool settled);
     void SyncSurfaceBounds();
     void UpdateStageSpace();
     void SetReserve(size_t index,bool enable);
     void SetStageSide(size_t index,StageSide side);
     void SetZoneStyle(ZoneStyle style);
-    void ApplyShell();
+    void ApplyShell(BarSpace::Update update=BarSpace::Update::Request);
     void ApplyVisibility();
     void DropReservations();
     void SetBarRunning(bool dock,bool enabled);

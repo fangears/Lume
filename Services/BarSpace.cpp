@@ -108,6 +108,9 @@ bool BarSpace::SideReady(HMONITOR screen) const {
         IsRectEmpty(&info.rcWork)) return false;
     return found->right?info.rcWork.right==found->accepted.left:info.rcWork.left==found->accepted.right;
 }
+bool BarSpace::SideUnavailable(HMONITOR screen) const {
+    return std::ranges::any_of(sideChecks_,[&](const auto& c){return c.request.screen==screen && c.unavailable;});
+}
 bool BarSpace::Right(HMONITOR screen) const {
     const auto found=std::ranges::find(sides_,screen,&Slot::screen);
     return found!=sides_.end() && found->right && !IsRectEmpty(&found->accepted);
@@ -343,7 +346,7 @@ bool BarSpace::CheckSides() {
 }
 
 bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
-                     std::span<const SideRequest> sides,bool showMenu,bool showDock) {
+                     std::span<const SideRequest> sides,bool showMenu,bool showDock,Update update) {
     if (busy_) return false;
     failed_=true;
     if (!target || !message || dpi <= 0) return false;
@@ -380,9 +383,18 @@ bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
     if (!menuOk) Release(menu_);
     const bool dockOk=!showDock || ApplyBand(dock_,ABE_BOTTOM,primary,monitor,dpi,systemHidden,bottom_);
     if (!dockOk) Release(dock_);
+    // 占位本身会触发工作区变更。重复通知不可重置同一请求的等待时间或重试次数。
+    // 显示器变更、外壳重启或用户主动重试时按新请求处理。
+    std::vector<SideCheck> previous;
+    if (update==Update::Notification) previous.swap(sideChecks_);
     sideChecks_.clear();
     for (const auto& request:sides) {
         if (!request.screen || wanted(request.screen)!=&request) continue;
+        const auto prior=std::ranges::find(previous,request,&SideCheck::request);
+        if (prior!=previous.end() && (prior->unavailable || prior->retries || !SideReady(request.screen))) {
+            sideChecks_.push_back(*prior);
+            continue;
+        }
         sideChecks_.push_back({request});
         ApplySide(request,primary,dpi);
     }

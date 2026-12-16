@@ -330,11 +330,11 @@ void App::ApplyVisibility() {
     model_.systemHidden=shell_.TaskbarHidden();
 }
 
-void App::ApplyShell() {
+void App::ApplyShell(BarSpace::Update update) {
     SyncDesktop();
     ApplyVisibility();
     if (!hideMs_) hideMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-    WorkArea();
+    WorkArea(update);
 }
 
 void App::DropReservations() {
@@ -348,7 +348,7 @@ void App::DropReservations() {
     NotifyProblem(L"部分窗口未能适配工作区，已撤下占位并交还系统任务栏。请在设置中重新开启需要的栏。");
 }
 
-void App::WorkArea() {
+void App::WorkArea(BarSpace::Update update) {
     ++areas_;
     dpi_=static_cast<int>(lume::dpi::Window(board_.hwnd));
     if (!dpi_) dpi_=96;
@@ -375,7 +375,7 @@ void App::WorkArea() {
     // 每次失败至少移除一个未获得位置的栏。归还系统任务栏后，剩余栏按新工作区重新申请。
     for (;;) {
         reserved_=bars_.Apply(board_.hwnd,barChanged,dpi_,model_.systemHidden,requests,
-                              model_.showMenuBar,model_.showDock);
+                              model_.showMenuBar,model_.showDock,update);
         const auto top=bars_.Top(),bottom=bars_.Bottom();
         const bool missingTop=model_.showMenuBar && (bars_.Failed() || IsRectEmpty(&top));
         const bool missingBottom=model_.showDock && (bars_.Failed() || IsRectEmpty(&bottom));
@@ -408,7 +408,7 @@ bool App::ReadReservations(bool settled) {
             const auto* rail=i?RailFor(screen):&rail_;
             const bool pinned=rail?rail->strip.pinned:rail_.strip.pinned;
             if (!pinned) states[i]=Collapsed;
-            else if (pauseSideSpace_) states[i]=Unavailable;
+            else if (pauseSideSpace_ || bars_.SideUnavailable(screen)) states[i]=Unavailable;
             else if (!bars_.SideReady(screen)) states[i]=settled?Unavailable:Checking;
         }
     }
@@ -1168,7 +1168,8 @@ void App::Timer(UINT_PTR timer) {
         if (preparing_!=Preparing::Ready) {SetTimer(board_.hwnd,timer,180,nullptr);break;}
         if (drag_.source || menuOpen_) SetTimer(board_.hwnd,timer,180,nullptr);
         else {
-            ApplyShell();
+            if (timer==ShellRefresh) KillTimer(board_.hwnd,DisplayRefresh);
+            ApplyShell(timer==ShellRefresh?BarSpace::Update::Request:BarSpace::Update::Notification);
             RefreshWindows();
             if (!watchingFiles_) Benchmark();
         }
@@ -1607,10 +1608,10 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (s.view==View::Board && board_.hwnd) {
             const bool change=message==WM_DISPLAYCHANGE || message==WM_DPICHANGED ||
                 (message==WM_SETTINGCHANGE && (w==SPI_SETDESKWALLPAPER || palette_.ReadSettings()));
-            if (preparing_!=Preparing::Ready && (message==WM_DISPLAYCHANGE || message==WM_DPICHANGED))
-                startupAreaChanged_=true;
+            const bool displays=message==WM_DISPLAYCHANGE || message==WM_DPICHANGED;
+            if (preparing_!=Preparing::Ready && displays) startupAreaChanged_=true;
             if (change) SetTimer(board_.hwnd,GlassRefresh,200,nullptr);
-            SetTimer(board_.hwnd,DisplayRefresh,160,nullptr);
+            SetTimer(board_.hwnd,displays?ShellRefresh:DisplayRefresh,160,nullptr);
         }
         break;
     case WM_TIMER:

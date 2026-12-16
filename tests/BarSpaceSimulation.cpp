@@ -267,6 +267,10 @@ void RejectedSide() {
         Require(!bars.Settle() && !bars.Failed(),"no independent side retry");
         const auto attempts=denials;
         for(int i=0;i<5;++i) Require(!bars.Settle() && denials==attempts,"busy retry");
+        // 每次撤销或重建占位都可能再次收到工作区通知，不可重置等待期和重试次数。
+        auto notify=[&] {return bars.Apply(reinterpret_cast<HWND>(UINT_PTR{2}),WM_APP+123,96,false,
+                                            rails,true,true,BarSpace::Update::Notification);};
+        Require(notify() && notify() && denials==attempts,"work area notification restarted retry");
         if (!denied) refused=98;
         for (int i=0;i<10;++i) {
             tick+=80;
@@ -282,6 +286,8 @@ void RejectedSide() {
         const auto completed=denials;
         tick+=1000;
         Require(bars.Settle() && denials==completed && denials<=3,"permanent rejection kept retrying");
+        Require(notify() && bars.Settle() && denials==completed,"work area notification revived failed side");
+        Require(bars.SideUnavailable(monitor)==denied && !bars.SideUnavailable(secondary),"unavailable monitor mismatch");
         if(denied) {
             refused=98;
             Require(apply() && bars.SideReady(monitor),"retry required toggling off first");
