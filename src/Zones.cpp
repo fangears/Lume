@@ -202,12 +202,28 @@ Layout Model::ZoneView(Zone& zone,Box rect) const {
     out.collapsed=zone.folded;
     if (out.collapsed) out.bounds.h=header;
     const int w=rect.w,h=rect.h;
+    out.buttons.reserve(zone.folded?3:11+std::min(out.count,columns(w)*(h/row+2)));
+    // 标题按钮先命中，边框和圆角次之，标题其余区域都能拖动。叠放仍可单击展开。
     out.buttons.push_back({{w-42,8,34,34},Action::Fold,id,zone.folded?L"展开分区":L"折叠分区"});
     out.buttons.push_back({{w-78,8,34,34},Action::Menu,id,L"分区操作"});
-    out.buttons.push_back({{0,0,w-78,header},Action::Move,id,
+    if (!zone.folded) {
+        constexpr int edge=7,corner=16;
+        auto resize=[&](int hit,Box area) {
+            out.buttons.push_back({area,Action::Resize,hit,L"拖动调整大小"});
+        };
+        // 侧边位于文件视口之外，四角加宽以覆盖圆角内侧，右下仍对应原有抓手。
+        resize(HTBOTTOMRIGHT,{w-corner,h-foot,corner,foot});
+        resize(HTBOTTOMLEFT,{0,h-foot,corner,foot});
+        resize(HTTOPLEFT,{0,0,corner,corner});
+        resize(HTTOPRIGHT,{w-corner,0,corner,corner});
+        resize(HTLEFT,{0,corner,edge,h-corner-foot});
+        resize(HTRIGHT,{w-edge,corner,edge,h-corner-foot});
+        resize(HTTOP,{corner,0,w-2*corner,edge});
+        resize(HTBOTTOM,{corner,h-edge,w-2*corner,edge});
+    }
+    out.buttons.push_back({{0,0,w,header},Action::Move,id,
         zone.folded?L"滚动浏览叠放，单击展开":L"拖动标题移动分区，双击折叠"});
     if (zone.folded) return out;
-    out.buttons.push_back({{w-15,h-15,15,15},Action::Resize,id,L"拖动调整大小"});
     out.viewport={10,header,w-20,h-header-foot};
     const int cols=out.columns=columns(w);
     const int cell=out.viewport.w/cols;

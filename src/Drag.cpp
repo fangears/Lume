@@ -112,14 +112,15 @@ void App::DragMotion(POINT p) {
         drag_.target=target;
         SetCursor(LoadCursorW(nullptr,target?IDC_HAND:IDC_NO));
     } else {
+        const int hit=action==Action::Resize?drag_.button.index:HTCAPTION;
         if (!drag_.snap) {
-            auto snap=std::make_unique<ZoneSnap>(model_,s.layout,action==Action::Resize);
+            auto snap=std::make_unique<ZoneSnap>(model_,s.layout,hit);
             for (const auto& [id,other]:zones_)
                 if (other.get()!=&s && IsWindowVisible(other->hwnd)) snap->Include(other->layout);
             drag_.snap=std::move(snap);
         }
         const auto box=drag_.snap->Preview(dx,dy);
-        SetCursor(LoadCursorW(nullptr,action==Action::Resize?IDC_SIZENWSE:IDC_SIZEALL));
+        SetCursor(LoadCursorW(nullptr,ZoneResizeCursor(hit)));
         if (s.layout.bounds==box) return;
         if (action==Action::Move) {
             const RECT r=box.pixels(dpi);

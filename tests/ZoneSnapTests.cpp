@@ -15,11 +15,57 @@ const Layout& find(const std::vector<Layout>& layouts,int id) {
     expect(it!=layouts.end());
     return *it;
 }
-ZoneSnap begin(Model& m,int id,bool resize=false) {
+ZoneSnap begin(Model& m,int id,int hit) {
     const auto layouts=m.Zones(true);
-    ZoneSnap drag(m,find(layouts,id),resize);
+    ZoneSnap drag(m,find(layouts,id),hit);
     for (const auto& other:layouts) drag.Include(other);
     return drag;
+}
+ZoneSnap begin(Model& m,int id,bool resize=false) {
+    return begin(m,id,resize?HTBOTTOMRIGHT:HTCAPTION);
+}
+struct Handle {int code,x,y;LPCWSTR cursor;};
+const Handle handles[]{
+    {HTLEFT,-1,0,IDC_SIZEWE},{HTRIGHT,1,0,IDC_SIZEWE},
+    {HTTOP,0,-1,IDC_SIZENS},{HTBOTTOM,0,1,IDC_SIZENS},
+    {HTTOPLEFT,-1,-1,IDC_SIZENWSE},{HTTOPRIGHT,1,-1,IDC_SIZENESW},
+    {HTBOTTOMLEFT,-1,1,IDC_SIZENESW},{HTBOTTOMRIGHT,1,1,IDC_SIZENWSE}
+};
+void resizeHandles() {
+    Model m;
+    const int id=m.AddZone(L"项目");
+    auto& z=m.zones.at(id);
+    m.files.push_back({L"1.txt",L"文件",L"文档"});
+    expect(m.Assign(m.files.front().path,id));
+    for (int width:{224,321,472}) {
+        z.placement={40,160,width,146};
+        const auto layout=find(m.Zones(),id);
+        const int w=layout.bounds.w,h=layout.bounds.h;
+        auto at=[&](int x,int y)->const Button& {
+            const int i=layout.Hit(x,y);
+            expect(i>=0);
+            return layout.buttons[i];
+        };
+        expect(std::ranges::count(layout.buttons,Action::Resize,&Button::action)==8);
+        for (const auto& b:layout.buttons) {
+            const auto box=b.box;
+            expect(&at(box.x+box.w/2,box.y+box.h/2)==&b);
+        }
+        for (const auto& [code,x,y,cursor]:handles) {
+            // 圆角从内侧抓取。直边取最外一列或一行。
+            const int inset=x && y?7:0;
+            const auto& b=at(x<0?inset:x>0?w-1-inset:w/2,y<0?inset:y>0?h-1-inset:h/2);
+            expect(b.action==Action::Resize && b.index==code && ZoneResizeCursor(code)==cursor);
+        }
+        expect(at(28,25).action==Action::Move && at(w-35,45).action==Action::Move);
+        expect(at(w-13,10).action==Action::Fold && at(w-66,15).action==Action::Menu);
+        expect(at(16,51).action==Action::File && at(16,51).index==0);
+        z.folded=true;
+        const auto folded=find(m.Zones(),id);
+        const auto title=folded.Hit(4,25);
+        expect(folded.buttons.size()==3 && title>=0 && folded.buttons[title].action==Action::Move);
+        z.folded=false;
+    }
 }
 void edges() {
     Model m;
@@ -274,6 +320,7 @@ void limitedSpace() {
 }
 }
 void TestZoneSnap() {
+    resizeHandles();
     edges();
     folded();
     automaticColumns(false);

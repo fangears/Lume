@@ -7,10 +7,42 @@ namespace lume {
 namespace {
 constexpr int alignRange=10,releaseExtra=6,touchTolerance=5;
 
+enum class Grip { Move,Fixed,First,Last };
+struct Direction {Grip x,y;LPCWSTR cursor;};
+Direction direction(int hit) noexcept {
+    using enum Grip;
+    switch (hit) {
+    case HTLEFT:        return {First,Fixed,IDC_SIZEWE};
+    case HTRIGHT:       return {Last,Fixed,IDC_SIZEWE};
+    case HTTOP:         return {Fixed,First,IDC_SIZENS};
+    case HTBOTTOM:      return {Fixed,Last,IDC_SIZENS};
+    case HTTOPLEFT:     return {First,First,IDC_SIZENWSE};
+    case HTTOPRIGHT:    return {Last,First,IDC_SIZENESW};
+    case HTBOTTOMLEFT:  return {First,Last,IDC_SIZENESW};
+    case HTBOTTOMRIGHT: return {Last,Last,IDC_SIZENWSE};
+    default:            return {Move,Move,IDC_SIZEALL};
+    }
+}
+
 struct Axis {
-    int value,low,high,held;
+    Grip grip;
+    int start,end,value,low,high,held;
     int target{-1};
     std::pair<bool,int> score{};
+    Axis(Grip mode,int first,int last,int delta,int minimum,int begin,int limit,int hold)
+        :grip(mode),start(first),end(last),held(hold) {
+        // 左、上沿移动时把右、下沿钉住。仅拖一条边时另一轴不跟手、不参与吸附。
+        low=grip==Grip::Last?start+minimum:begin;
+        high=grip==Grip::First?end-minimum:grip==Grip::Move?limit-(end-start):limit;
+        high=std::max(low,high);
+        value=grip==Grip::Fixed?start:std::clamp((grip==Grip::Last?end:start)+delta,low,high);
+    }
+    int origin(int coordinate) const {return grip==Grip::Last?start:coordinate;}
+    int size(int coordinate) const {
+        if (grip==Grip::First) return end-coordinate;
+        if (grip==Grip::Last) return coordinate-start;
+        return end-start;
+    }
     void offer(int coordinate,int reach,int across,bool facing=false) {
         const int candidate=std::clamp(coordinate,low,high);
         const bool retained=candidate==held;
@@ -22,15 +54,17 @@ struct Axis {
         const auto cost=std::pair{!facing,retained?-1:distance};
         if (target<0 || cost<score) {score=cost;target=candidate;}
     }
-    void consider(int first,int last,int length,int across,bool resize) {
-        // 相对的两边留出自动排列所用的间距。调整大小时左上角始终不动。
-        const int before=first-zoneGap-(resize?0:length);
+    void consider(int first,int last,int across) {
+        if (grip==Grip::Fixed) return;
+        // 整体移动时以起边为基准；缩放时只把活动边与邻居对齐或留出间距。
+        const int length=grip==Grip::Move?end-start:0;
+        const int before=first-zoneGap-length;
         const bool facing=across<-touchTolerance;
-        offer(before,zoneGap+(value>before?touchTolerance:0),across,facing);
-        if (!resize) offer(last+zoneGap,zoneGap+(value<last+zoneGap?touchTolerance:0),across,facing);
+        if (grip!=Grip::First) offer(before,zoneGap+(value>before?touchTolerance:0),across,facing);
+        if (grip!=Grip::Last) offer(last+zoneGap,zoneGap+(value<last+zoneGap?touchTolerance:0),across,facing);
         if (across<-touchTolerance-releaseExtra) return;
-        if (!resize) offer(first,alignRange,across);
-        offer(last-(resize?0:length),alignRange,across);
+        if (grip!=Grip::Last) offer(first,alignRange,across);
+        if (grip!=Grip::First) offer(last-length,alignRange,across);
     }
     int apply(int& hold) const {
         hold=target;
@@ -42,9 +76,11 @@ bool overlap(Box a,Box b) {
 }
 } // namespace
 
-ZoneSnap::ZoneSnap(const Model& m,const Layout& source,bool resize)
+LPCWSTR ZoneResizeCursor(int hit) noexcept {return direction(hit).cursor;}
+
+ZoneSnap::ZoneSnap(const Model& m,const Layout& source,int hit)
     :initial_(m.ClampZone(source.bounds,source.collapsed)),area_(m.ClampZone({0,0,m.width,m.height})),minimum_(m.ClampZone({})),
-     id_(source.zone),resize_(resize && !source.collapsed) {
+     id_(source.zone),hit_(source.collapsed?HTCAPTION:hit) {
     const auto& zone=m.zones.at(id_);
     offset_=zone.offset;
     browse_=zone.browse;
@@ -61,30 +97,30 @@ void ZoneSnap::Include(const Layout& other) {
 }
 Box ZoneSnap::Preview(int dx,int dy) {
     const auto start=initial_;
+    const auto grip=direction(hit_);
+    if (grip.x==Grip::Fixed) dx=0;
+    if (grip.y==Grip::Fixed) dy=0;
     if (!dx && !dy) {
         heldX_=heldY_=-1;
         return current_=start;
     }
-    const int left=resize_?start.x+minimum_.w:area_.x;
-    const int top=resize_?start.y+minimum_.h:area_.y;
-    const int right=area_.right()-(resize_?0:start.w);
-    const int bottom=std::max(top,area_.bottom()-(resize_?0:start.h));
-    Axis x{std::clamp((resize_?start.right():start.x)+dx,left,right),left,right,heldX_};
-    Axis y{std::clamp((resize_?start.bottom():start.y)+dy,top,bottom),top,bottom,heldY_};
+    Axis x{grip.x,start.x,start.right(),dx,minimum_.w,area_.x,area_.right(),heldX_};
+    Axis y{grip.y,start.y,start.bottom(),dy,minimum_.h,area_.y,area_.bottom(),heldY_};
     // 每一帧都从按下时的原始位置计算，拉脱后立即恢复正常跟手。
-    const Box raw=resize_?Box{start.x,start.y,x.value-start.x,y.value-start.y}:Box{x.value,y.value,start.w,start.h};
+    auto bounds=[&](int px,int py) {
+        return Box{x.origin(px),y.origin(py),x.size(px),y.size(py)};
+    };
+    const Box raw=bounds(x.value,y.value);
     for (const auto& peer:peers_) {
         const auto b=peer.bounds;
         const int horizontal=std::max(raw.x-b.right(),b.x-raw.right());
         const int vertical=std::max(raw.y-b.bottom(),b.y-raw.bottom());
-        x.consider(b.x,b.right(),raw.w,vertical,resize_);
-        y.consider(b.y,b.bottom(),raw.h,horizontal,resize_);
+        x.consider(b.x,b.right(),vertical);
+        y.consider(b.y,b.bottom(),horizontal);
     }
-    // 没有相邻分区时也能贴齐顶边。单纯横移或调整大小时保持原有纵坐标。
-    if (!resize_ && dy && y.target<0) y.offer(top,alignRange,0);
-    const int px=x.apply(heldX_),py=y.apply(heldY_);
-    current_=resize_?Box{start.x,start.y,px-start.x,py-start.y}:Box{px,py,start.w,start.h};
-    return current_;
+    if ((grip.y==Grip::Move || grip.y==Grip::First) && dy && y.target<0)
+        y.offer(area_.y,alignRange,0);
+    return current_=bounds(x.apply(heldX_),y.apply(heldY_));
 }
 bool ZoneSnap::Finish(Model& m,bool cancel) {
     auto& source=m.zones.at(id_);
