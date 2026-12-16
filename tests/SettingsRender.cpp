@@ -145,6 +145,10 @@ bool draw(const std::filesystem::path& out) {
     if (!save(out/L"stage-retry.png",m,Page::Stage,824,610,96,false) ||
         !save(out/L"stage-retry-night.png",m,Page::Stage,480,370,120,true,999)) return false;
     m.reservations.clear();
+    m.missionKeys[0]={MOD_CONTROL|MOD_ALT|MOD_SHIFT,VK_MULTIPLY};
+    m.missionKeys[1]={};
+    if (!save(out/L"mission-long.png",m,Page::Mission,480,370,120,false)) return false;
+    m.missionKeys=defaultMissionKeys;
     return taskMenu(out/L"task-menu.png",96,false) && taskMenu(out/L"task-menu-night.png",144,true) &&
            updates(out,m) &&
            save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&

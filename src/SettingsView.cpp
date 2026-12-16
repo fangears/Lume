@@ -628,11 +628,11 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 const Box pill{r.right()-w-16,y-16,w,32};
                 const int span=pill.x-r.x-24;
                 p.text({r.x+17,y-22,span,24},row.name,14,ink);
-                p.text({r.x+17,y+1,span,19},unavailable?L"快捷键不可用，请重设。":row.detail,12,
+                p.text({r.x+17,y+1,span,19},unavailable?L"组合不可用，请重设。":row.detail,12,
                     unavailable?(dark?0xffffbf63:0xffa45106):muted);
                 p.fill(pill,8,editing?blue:dark?0xff393c42:0xfff3f6fc);
                 p.edge(pill,8,over || editing?blue:dark?0xff53555b:0xffdce3ef);
-                p.text(pill,key,w<150?13:14,editing?0xffffffff:ink,true,false,true);
+                p.text(pill,key,key.size()>20?12:w<150?13:14,editing?0xffffffff:ink,true,false,true);
             } else if (row.option==Option::RetryReserve) {
                 if (over) p.fill({r.x,y-15,r.w,30},8,down?0x221181ff:0x0f1181ff);
                 p.text(r,row.name,13,blue,true,false,true);

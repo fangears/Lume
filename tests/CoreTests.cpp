@@ -189,7 +189,7 @@ void ZoneSettings() {
     Model model;
     CHECK(model.missionKeys==defaultMissionKeys && model.genieEffect && model.missionMotion);
     MissionKey temp{};
-    for (const auto* bad:{L"",L"000",L"00000",L"00GG",L"0800",L"00FF",L"0041",L"0441",L"0344",L"0357",L"037B"})
+    for (const auto* bad:{L"",L"000",L"00000",L"00GG",L"0800",L"00FF",L"0041",L"0441",L"0344",L"0357",L"037B",L"0173"})
         CHECK(!temp.Parse(bad) && !temp.key);
     CHECK(temp.Parse(L"024B") && temp.Label()==L"Ctrl + K");
     model.missionKeys={temp,MissionKey{}};

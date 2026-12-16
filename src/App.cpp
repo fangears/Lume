@@ -137,7 +137,9 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     MSG msg{};
     while (clock_.Next(msg)) {
         if (!msg.hwnd && msg.message==FrameClock::Pulse) {Frame();continue;}
-        TranslateMessage(&msg);
+        // 录制时只需要按键消息。Alt 组合转换出的字符会在录制结束后误触系统菜单。
+        if (!(msg.hwnd==settingsWindow_ && preferences_ && preferences_->recording>=0 &&
+              (msg.message==WM_KEYDOWN || msg.message==WM_SYSKEYDOWN))) TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
     for (auto event:powerEvents) if (event) UnregisterPowerSettingNotification(event);
@@ -1231,7 +1233,7 @@ void App::Timer(UINT_PTR timer) {
         }
         break;
     case TipDelay: {
-        if (menuOpen_ || drag_.source) break;
+        if (menuOpen_ || drag_.source || mission_.Active()) break;
         auto show=[&](Surface& s) {
             auto i=s.pointer.hot;
             if (i<0 || i>=static_cast<int>(s.layout.buttons.size()) || !inside(s.hwnd)) return false;
@@ -1239,6 +1241,8 @@ void App::Timer(UINT_PTR timer) {
             if (b.tip.empty() || (b.action==Action::File && b.tip.size()<9)) return false;
             auto t=tooltip(board_.hwnd);
             tipText_=b.tip;
+            if (b.action==Action::Mission && missionHotkeys_[0])
+                tipText_=L"调度中心  ·  "+model_.missionKeys[0].Label()+L"  ·  右键设置快捷键";
             t.lpszText=tipText_.data();
             auto pos=(b.icon.w?b.icon:b.box).pixels(s.Scale(dpi_));
             POINT pt{pos.left,pos.top};
@@ -1461,7 +1465,11 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             trayDouble_=false;
             if (trayPending_) UpdateTray();
         }
-        if (s.view==View::Dock) {dockBackgroundPressed_=false;AimDock(s);}
+        if (s.view==View::Dock) {
+            if (rightPress_.surface==&s) rightPress_={};
+            dockBackgroundPressed_=false;
+            AimDock(s);
+        }
         if (s.view==View::Rail) {
             if (s.layout.collapsed) s.edgeLatched=false;
             else KillTimer(s.hwnd,RailHover);
@@ -1524,7 +1532,10 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_CAPTURECHANGED:
         // 跨过拖动阈值时转为前台捕获，系统也会给同一个窗口发捕获变更。
         if (message==WM_CAPTURECHANGED && reinterpret_cast<HWND>(l)==s.hwnd) return 0;
-        if (s.view==View::Dock) dockBackgroundPressed_=false;
+        if (s.view==View::Dock) {
+            if (rightPress_.surface==&s) rightPress_={};
+            dockBackgroundPressed_=false;
+        }
         if (drag_.source==&s) EndDrag(true);
         if (TraySurface(s.view)) {
             if (rightPress_.surface==&s) rightPress_={};
@@ -1537,7 +1548,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_RBUTTONDOWN:case WM_RBUTTONDBLCLK: {
         taskMenu_.canceled=true;
         dockPreview_.Hide();
-        if (!TraySurface(s.view)) break;
+        if (!TraySurface(s.view) && s.view!=View::Dock) break;
         lastTrayId_=0;
         rightPress_={&s};
         const int i=IndexAt(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
@@ -1570,11 +1581,17 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             }
             if (action==Action::TrayMore) {Fire(s,s.layout.buttons[index]);return 0;}
         }
-        if (s.view==View::Dock && index>=0 && s.layout.buttons[index].action==Action::Mission) {
-            SetHot(dock_,-1);
-            AimDock(dock_);
-            OpenSettings(SettingsView::Page::Mission);
-            return 0;
+        if (s.view==View::Dock) {
+            const bool down=rightPress_.surface==&s && rightPress_.action==Action::Mission;
+            const bool up=index>=0 && s.layout.buttons[index].action==Action::Mission;
+            rightPress_={};
+            if (down!=up) return 0;
+            if (up) {
+                SetHot(dock_,-1);
+                AimDock(dock_);
+                OpenSettings(SettingsView::Page::Mission);
+                return 0;
+            }
         }
         if (s.view==View::DockEdge) {
             if (ClientToScreen(s.hwnd,&p)) Menu(p,&dock_,-1);

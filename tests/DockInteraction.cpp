@@ -797,6 +797,14 @@ struct PanelTest {
             auto p=at(it->icon,app.dpi_);
             return MAKELPARAM(p.x,p.y);
         };
+        const auto otherPoint=at(dock.layout.buttons[1].icon,app.dpi_);
+        const auto start=MAKELPARAM(otherPoint.x,otherPoint.y);
+        app.Dispatch(dock,WM_RBUTTONDOWN,MK_RBUTTON,start);
+        app.Dispatch(dock,WM_RBUTTONUP,0,hit());
+        app.Dispatch(dock,WM_RBUTTONDOWN,MK_RBUTTON,hit());
+        app.Dispatch(dock,WM_CANCELMODE,0,0);
+        app.Dispatch(dock,WM_RBUTTONUP,0,hit());
+        verify(!app.settingsWindow_ && !app.mission_.Active());
         app.Dispatch(dock,WM_RBUTTONDOWN,MK_RBUTTON,hit());
         app.Dispatch(dock,WM_RBUTTONUP,0,hit());
         using Page=SettingsView::Page;
@@ -821,6 +829,8 @@ struct PanelTest {
         set(VK_ESCAPE);
         verify(view.recording<0 && app.settingsWindow_==settingsWindow);
         press(0);
+        app.RecordMissionKey({MOD_ALT,VK_F4});
+        verify(view.recording==0 && !view.keyError.empty() && m.missionKeys==defaultMissionKeys);
         app.RecordMissionKey({MOD_CONTROL|MOD_ALT,'D'});
         verify(view.recording==0 && !view.keyError.empty() && m.missionKeys==defaultMissionKeys);
         set(VK_F20);

@@ -14,6 +14,7 @@ struct MissionKey {
     bool Valid() const {
         if (!key) return !modifiers; // 空绑定表示仅保留图标入口。
         if ((modifiers&~UINT(MOD_CONTROL|MOD_SHIFT|MOD_ALT)) || key==VK_F12) return false;
+        if (modifiers==MOD_ALT && key==VK_F4) return false; // 保留关闭窗口的按键。
         if (key>=VK_F1 && key<=VK_F24) return true;
         if (!(modifiers&(MOD_CONTROL|MOD_ALT))) return false;
         return (key>='A' && key<='Z') || (key>='0' && key<='9') ||

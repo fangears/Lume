@@ -28,7 +28,9 @@ void App::RecordMissionKey(MissionKey key) {
     if (key.key==VK_ESCAPE) v.EndRecording();
     else {
         if (!key.modifiers && (key.key==VK_BACK || key.key==VK_DELETE)) key={};
-        if (!key.Valid()) v.keyError=L"请使用 Ctrl（控制键）或 Alt（交替键）组合，也可按功能键。";
+        if (key.key==VK_F12 || (key.modifiers==MOD_ALT && key.key==VK_F4))
+            v.keyError=L"此键为系统操作保留，请换一组。";
+        else if (!key.Valid()) v.keyError=L"可加 Ctrl（控制键）、Alt（交替键）或使用功能键。";
         else if (key.Reserved()) v.keyError=L"该组合已用于桌面分区或台前调度，请换一组。";
         else if (key.key && key==model_.missionKeys[1-index]) v.keyError=L"两种摊开方式需要不同的快捷键。";
         else if (!BindMissionKey(index,key)) v.keyError=L"系统未接受此组合，原设置已保留。请换一组。";
