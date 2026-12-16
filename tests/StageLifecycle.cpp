@@ -140,6 +140,11 @@ void run() {
             EqualRect(&left,&first) && EqualRect(&right,&second));
     choose(2,false);
     windows.check(0b10100);
+    // 用户从程序坞还原手动最小化的第三扇窗口，两扇调度中的窗口必须留在侧栏。
+    choose(3,true);
+    windows.check(0b11000);
+    require(items[0].stageParked && items[1].stageParked && !items[3].stageParked);
+    ShowWindow(manual,SW_SHOWMINNOACTIVE);
     choose(1,true);
     windows.check(0b10010);
     require(items[0].stageParked && !items[1].stageParked && !items[3].stageParked);

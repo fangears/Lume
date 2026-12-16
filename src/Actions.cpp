@@ -658,7 +658,9 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
             if (minimized || leaving || transitioning) TransitionTo(leaving,from,&item,to);
         }
     }
-    if (s.view==View::Rail && !join && !minimize && stage_.Enabled() && !switchingSpace_) {
+    // 从程序坞点击单张缩略图或菜单里指定的窗口，也只还原所选窗口。
+    if ((s.view==View::Rail || (s.view==View::Dock && exact)) && !join && !minimize &&
+        stage_.Enabled() && !switchingSpace_) {
         const bool inDock=model_.showDock && (model_.dockScreens || model_.OnScreen(item,nullptr));
         stage_.Select(item,apps,space_.id,exact || s.stack,!inDock);
         if (s.stack) {
