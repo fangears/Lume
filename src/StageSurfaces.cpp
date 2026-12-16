@@ -217,26 +217,31 @@ void App::AutoRails() {
     });
     if (changed) Render(false);
 }
+void App::RevealEdge(Surface& s,POINT cursor) {
+    if (s.strip.open || !s.layout.count || !s.layout.collapsed || !IsWindowVisible(s.hwnd)) return;
+    // 允许从细条稍稍向屏内回移，穿过接缝进入另一块屏幕则取消。
+    RECT target{};
+    if (!GetWindowRect(s.hwnd,&target)) return;
+    const int reach=MulDiv(14,s.Scale(dpi_),96);
+    if (s.layout.rightRail) target.left-=reach;
+    else target.right+=reach;
+    if (!PtInRect(&target,cursor)) return;
+    // 直接用本屏最近的窗口快照起动。窗口复核不阻塞首帧，也无需重画其他屏幕。
+    ArmRail(s,true,true);
+    RenderRail(s,false);
+    QueueRefresh();
+}
+
 void App::RailTimer(Surface& s,UINT_PTR id) {
     KillTimer(s.hwnd,id);
     if (menuOpen_ || drag_.source) return;
-    if (id==RailHover && !s.strip.open && s.layout.collapsed && IsWindowVisible(s.hwnd)) {
-        // 允许从细条稍稍向屏内回移，穿过接缝进入另一块屏幕则取消。
+    if (id==RailHover) {
         POINT p{};
-        RECT target{};
-        if (!GetCursorPos(&p) || !GetWindowRect(s.hwnd,&target) ||
-            (GetAsyncKeyState(VK_LBUTTON)&0x8000) || (GetAsyncKeyState(VK_RBUTTON)&0x8000)) return;
-        const int reach=MulDiv(14,s.Scale(dpi_),96);
-        if (s.layout.rightRail) target.left-=reach;
-        else target.right+=reach;
-        if (!PtInRect(&target,p)) return;
-        RefreshWindows(false);
-        if (!s.layout.count || !s.layout.collapsed) return;
-        ArmRail(s,true,true);
-        Render(false);
+        if (GetCursorPos(&p) && !(GetAsyncKeyState(VK_LBUTTON)&0x8000) &&
+            !(GetAsyncKeyState(VK_RBUTTON)&0x8000)) RevealEdge(s,p);
     } else if (id==RailLeave && s.strip.open && !inside(s) && (!s.strip.pinned || OverlapsStage(s))) {
         ArmRail(s,false);
-        Render(false);
+        RenderRail(s,false);
     }
 }
 

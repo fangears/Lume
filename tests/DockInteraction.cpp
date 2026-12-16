@@ -1,4 +1,4 @@
-// 只在独立桌面测试真实的程序坞窗口。子进程只发出启动成功的信号，不打开其他应用。
+// 只在独立桌面测试程序坞与台前调度窗口。子进程只发出启动成功的信号，不打开其他应用。
 #include "src/App.h"
 #include <imm.h>
 #include <objidl.h>
@@ -13,7 +13,7 @@ namespace lume {
 namespace {
 constexpr wchar_t signalName[]=L"LUME_DOCK_TEST_CHILD";
 void verify(bool ok,std::source_location loc=std::source_location::current()) {
-    if (!ok) throw std::runtime_error("程序坞交互失败，第 "+std::to_string(loc.line())+" 行");
+    if (!ok) throw std::runtime_error("桌面交互失败，第 "+std::to_string(loc.line())+" 行");
 }
 const Button& item(const Layout& layout,int slot) {
     const auto it=std::ranges::find(layout.buttons,slot,&Button::dockSlot);
@@ -30,10 +30,7 @@ struct PrivateSettings {
     PrivateSettings() {verify(!std::filesystem::exists(path));}
     ~PrivateSettings() {std::error_code ec;std::filesystem::remove(path,ec);}
 };
-// 使用隔离桌面中本线程的真实窗口，不改变用户桌面的前台。窗口身份分别模拟两个应用，
-// 监视器、焦点和最小化状态均来自系统。单屏设备仍会运行常规的多屏模型测试。
-void checkMonitorFocus() {
-    Model m;
+void enumerate(Model& m) {
     EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR screen,HDC,LPRECT,LPARAM data)->BOOL {
         auto& screens=*reinterpret_cast<std::vector<HMONITOR>*>(data);
         MONITORINFO info{sizeof(info)};
@@ -43,6 +40,12 @@ void checkMonitorFocus() {
         }
         return TRUE;
     },reinterpret_cast<LPARAM>(&m.displays));
+}
+// 使用隔离桌面中本线程的真实窗口，不改变用户桌面的前台。窗口身份分别模拟两个应用，
+// 监视器、焦点和最小化状态均来自系统。单屏设备仍会运行常规的多屏模型测试。
+void checkMonitorFocus() {
+    Model m;
+    enumerate(m);
     if (m.displays.size()<2) {std::puts("physical dual-monitor check unavailable");return;}
     std::vector<WindowItem> items(2);
     for (int i=0;i<2;++i) {
@@ -100,6 +103,83 @@ struct PanelTest {
     Surface& dock=app.dock_;
     Model& m=app.model_;
     std::wstring self;
+    void screenEdges() {
+        enumerate(m);
+        verify(!m.displays.empty());
+        app.settings_=settings.path.wstring();
+        app.animations_=true;
+        verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
+        verify(app.Create(app.rail_,L"Lume.DockCheck.Rail",L""));
+        app.dpi_=GetDpiForWindow(app.board_.hwnd);
+        std::vector<WindowItem> items;
+        for (auto screen:m.displays) {
+            const auto index=static_cast<int>(items.size());
+            const auto& r=m.stageDisplays.emplace_back(StageDisplay::Describe(screen,index)).bounds;
+            if (!index) app.work_=r;
+            auto& w=items.emplace_back();
+            w.monitor=screen;
+            w.appName=L"台前调度测试 "+std::to_wstring(index);
+            w.exePath=L"C:\\Demo\\Edge"+std::to_wstring(index)+L".exe";
+            w.handle=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",w.appName.c_str(),WS_POPUP,
+                (r.left+r.right)/2-200,(r.top+r.bottom)/2-120,400,240,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            verify(w.handle!=nullptr);
+            GetWindowThreadProcessId(w.handle,&w.processId);
+            ShowWindow(w.handle,SW_SHOWNOACTIVATE);
+        }
+        m.SetWindows(items);
+        app.CreateRails();
+        app.EachRail([&](Surface& s) {
+            s.strip.pinned=false;
+            app.RenderRail(s,true);
+        });
+        for (size_t i=0;i<items.size();++i) {
+            auto* rail=app.RailFor(items[i].monitor);
+            verify(rail!=nullptr);
+            auto& s=*rail;
+            for (auto side:{StageSide::Auto,StageSide::Left,StageSide::Right}) {
+                m.SetStagePosition(i,side);
+                app.RenderRail(s,true);
+                const bool right=m.StageOnRight(i);
+                const auto& band=s.band.bounds;
+                RECT edge{};
+                verify(s.layout.collapsed && s.layout.count==1 && !s.strip.Count());
+                verify(IsWindowVisible(s.strip.Overlay()) && GetWindowRect(s.hwnd,&edge));
+                verify(right?edge.right==band.right:edge.left==band.left);
+                const POINT p{right?edge.right-1:edge.left,(edge.top+edge.bottom)/2};
+                verify(WindowFromPoint(p)==s.hwnd);
+                verify(WindowFromPoint({p.x,edge.top+1})==s.hwnd);
+                const LONG inward=right?-1:1;
+                app.RevealEdge(s,{p.x-inward,p.y});
+                app.RevealEdge(s,{p.x+inward*MulDiv(32,s.band.dpi,96),p.y});
+                verify(!app.AnyRail());
+                const auto expected=app.CardFor(items[i],nullptr);
+                app.RevealEdge(s,{p.x+inward*MulDiv(12,s.band.dpi,96),p.y});
+                verify(s.strip.open && s.strip.slide.duration && !s.layout.collapsed);
+                app.EachRail([&](Surface& other){verify(&s==&other || other.layout.collapsed);});
+                const auto start=s.strip.slide.began;
+                app.MoveRail(s,start+std::chrono::milliseconds(60));
+                RECT partial{};
+                verify(GetWindowRect(s.hwnd,&partial)!=FALSE);
+                verify(right?partial.left<p.x && partial.right>band.right:partial.left<band.left && partial.right>p.x);
+                s.strip.slide.began-=std::chrono::seconds(1);
+                app.Frame();
+                const auto shown=s.strip.Origin(items[i].handle);
+                verify(!IsRectEmpty(&shown) && EqualRect(&expected,&shown));
+                verify(WindowFromPoint({(shown.left+shown.right)/2,(shown.top+shown.bottom)/2})==s.hwnd);
+                app.ArmRail(s,false);
+                s.strip.slide.began-=std::chrono::seconds(1);
+                app.Frame();
+                verify(s.layout.collapsed && !s.strip.Count() && WindowFromPoint(p)==s.hwnd);
+                std::printf("monitor=%zu dpi=%d %s edge=%ld width=%ld\n",i,s.band.dpi,right?"right":"left",p.x,edge.right-edge.left);
+            }
+        }
+        m.SetWindows({});
+        app.EachRail([&](Surface& s) {
+            app.RenderRail(s,true);
+            verify(!IsWindowVisible(s.hwnd) && !s.strip.Overlay());
+        });
+        for (const auto& w:items) DestroyWindow(w.handle);
+    }
     void firstOpen() {
         // 在任何面板调用显示函数前，验证静默启动后的第一次显式设置请求。
         app.work_={0,0,980,740};
@@ -268,6 +348,7 @@ int wmain() {
     try {
         PanelTest{}.firstOpen();
         checkMonitorFocus();
+        PanelTest{}.screenEdges();
         for (int dpi:{96,120,144,192}) PanelTest{}.run(dpi,event);
     } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetEnvironmentVariableW(signalName,nullptr);
