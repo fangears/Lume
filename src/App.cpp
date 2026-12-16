@@ -464,6 +464,7 @@ void App::SetBarRunning(bool dock,bool enabled) {
         model_.trayItems.clear();
         trayRead_=0;
     }
+    if (!model_.showDock && !model_.showMenuBar) reveal_.Restore();
     if (!dock) ClockTick();
 }
 

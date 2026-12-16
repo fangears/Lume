@@ -12,6 +12,7 @@ class DesktopReveal {
 public:
     DesktopAction Next(std::span<const WindowItem> current, const GUID& desktop, bool stage);
     bool Run(DesktopAction action, std::span<const WindowItem> current, const GUID& desktop);
+    bool Toggle(std::span<const WindowItem> current,const GUID& desktop);
     void Restore();
     ~DesktopReveal();
 private:

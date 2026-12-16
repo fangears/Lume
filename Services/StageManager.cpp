@@ -158,6 +158,13 @@ bool DesktopReveal::Run(DesktopAction action, std::span<const WindowItem> items,
     return first!=nullptr;
 }
 
+bool DesktopReveal::Toggle(std::span<const WindowItem> items,const GUID& desktop) {
+    // 置顶窗口或模态对话框可以留在屏幕上。再次点击时仍按本次收起记录归还，
+    // 绝不能把“没有可收起的窗口”解释成用户选择了控制中心的“还原全部”。
+    const auto action=Next(items,desktop,false);
+    return (action==DesktopAction::Show || action==DesktopAction::Restore) && Run(action,items,desktop);
+}
+
 DesktopReveal::~DesktopReveal() { Restore(); }
 
 void DesktopReveal::Restore() {
@@ -239,8 +246,8 @@ struct StageManager::State {
     static bool Restore(HWND window, const Parked& record) {
         // 连续启用和关闭时，按同一消息队列的顺序抵消尚未完成的收起。
         // 确认收起后，用户自己展开过的窗口不再由本模块恢复。
-        return (IsIconic(window) || (record.Pending() && window != GetForegroundWindow())) &&
-               ShowWindowAsync(window, SW_SHOWNOACTIVATE);
+        // 原前台也可能还没处理“显示桌面”的收起消息，归还时同样需要排队抵消。
+        return (IsIconic(window) || record.Pending()) && ShowWindowAsync(window, SW_SHOWNOACTIVATE);
     }
 
     ~State() {

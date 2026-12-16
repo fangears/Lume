@@ -159,7 +159,17 @@ void run() {
     DesktopReveal reveal;
     focus=a;
     windows.refresh(stage);
-    require(reveal.Run(DesktopAction::Show,items,desktop));
+    require(reveal.Toggle(items,desktop));
+    windows.check(0b10000);
+    // 仍有未参与收起的可见窗口，不能影响再次点击归还。
+    windows.refresh(stage);
+    require(reveal.Toggle(items,desktop));
+    windows.check(0b10111);
+    windows.refresh(stage);
+    require(reveal.Toggle(items,desktop));
+    windows.check(0b10000);
+    windows.refresh(stage);
+    require(!reveal.Toggle(std::span(items).subspan(3,1),GUID{23}));
     windows.check(0b10000);
     reveal.Restore();
     reveal.Restore();
@@ -172,6 +182,20 @@ void run() {
     require(stage.Prepare(items,desktop,focus,interrupted) && interrupted.submitted==2);
     stage.SetEnabled(false);
     windows.check(0b10111);
+    // 原前台仍在等待异步收起时立刻退出，确保不会在退出后才执行最小化。
+    stage.SetEnabled(true);
+    focus=a;
+    windows.refresh(stage);
+    StageManager::DesktopResults rapid;
+    require(stage.ShowDesktop(items,desktop,rapid) && rapid.submitted==3);
+    focus=a;
+    stage.SetEnabled(false);
+    windows.check(0b10111);
+    // 已经全部由用户最小化，没有本次记录，空白点击不能擅自“还原全部”。
+    for (auto h:{a,b,c}) ShowWindow(h,SW_SHOWMINNOACTIVE);
+    windows.refresh(stage);
+    require(!reveal.Toggle(std::span(items).first(4),desktop));
+    windows.check(0b10000);
 }
 }
 int main() {

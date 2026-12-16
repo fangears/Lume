@@ -705,9 +705,7 @@ void App::ShowDesktop() {
         Render(false);
     } else {
         // 不启用台前调度，也不还原用户原先自行最小化的应用。
-        const bool clear=std::ranges::all_of(model_.windows,&WindowItem::isMinimized);
-        if (!clear || model_.desktopAction==DesktopAction::Restore)
-            reveal_.Run(clear?DesktopAction::Restore:DesktopAction::Show,model_.windows,space_.id);
+        reveal_.Toggle(model_.windows,space_.id);
     }
     QueueRefresh(true);
 }
