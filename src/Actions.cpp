@@ -550,10 +550,8 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
     const auto& apps=model_.windows;
     auto item=apps[index];
     const auto active=std::find_if(apps.begin(),apps.end(),[](auto& a){return a.isActive;});
-    if (join && active!=apps.end()) {
+    if (join && stage_.Enabled() && active!=apps.end()) {
         if (active->monitor!=item.monitor || switchingSpace_ || space_.id==GUID{}) return;
-        stage_.SetEnabled(true);
-        if (!model_.stageMode) {model_.stageMode=true; RefreshGlass();WorkArea();Changed(false);}
         stage_.Join(*active,item,space_.id);
     }
     auto* local=RailFor(item.monitor);
@@ -628,14 +626,15 @@ void App::Fire(Surface& s,Button button) {
     case Action::Control: Control(!IsWindowVisible(control_.hwnd));break;
     case Action::Settings: OpenSettings();break;
     case Action::SystemBar:
+        if (!model_.showDock) break;
         model_.hideTaskbar=!model_.hideTaskbar;
         ApplyShell();Render();Changed(false);InvalidateRect(control_.hwnd,nullptr,FALSE);break;
     case Action::ZoneVisibility:
         model_.showZones=!model_.showZones;
+        if (!model_.showZones) active_=false;
         ApplyShell();Render();Changed(false);InvalidateRect(control_.hwnd,nullptr,FALSE);break;
     case Action::Overview:
         if (active_) Board(false);
-        Rail(false);
         launch(board_.hwnd,L"shell:::{3080F90E-D7AD-11D9-BD98-0000947B0257}");
         break;
     case Action::Exit:PostQuitMessage(0);break;
@@ -655,20 +654,11 @@ void App::Fire(Surface& s,Button button) {
             }
         }
         break;
-    case Action::Rail: Rail(!AnyRail());break;
-    case Action::Stage:
-        stage_.SetEnabled(!stage_.Enabled());
-        model_.stageMode=stage_.Enabled();
-        if (model_.stageMode) RefreshGlass();
-        else {StopTransition();stageBackgrounds_.clear();}
-        WorkArea();
-        Changed(false);
-        if (active_) Board(false);
-        if (stage_.Enabled()) Rail(true);
-        else AutoRails();
-        if (stage_.Enabled()) SetTimer(board_.hwnd,StageLayout,1700,nullptr);
-        RefreshWindows();
+    case Action::Rail:
+        if (stage_.Enabled()) Rail(!AnyRail());
+        else OpenSettings(SettingsView::Page::Stage);
         break;
+    case Action::Stage: SetStageEnabled(!stage_.Enabled());break;
     case Action::Desktop: {
         if (switchingSpace_ || space_.id!=windows_.CurrentDesktop().id) break;
         if (active_) Board(false);

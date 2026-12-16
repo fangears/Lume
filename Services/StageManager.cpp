@@ -255,6 +255,34 @@ void StageManager::SetEnabled(bool enabled) {
     else state_.reset();
 }
 
+bool StageManager::Prepare(std::span<const WindowItem> items,const GUID& desktop,HWND foreground,
+                           DesktopResults& results) {
+    if (!state_ || !state_->manager || desktop==GUID{} || !foreground ||
+        foreground!=GetForegroundWindow()) return false;
+    auto& state=*state_;
+    std::unordered_map<HMONITOR,const WindowItem*> leads;
+    for (const auto& item:items) {
+        if (!item.isMinimized && item.monitor && (item.isActive || item.stillOnStage))
+            leads.try_emplace(item.monitor,&item);
+    }
+    for (const auto& item:items) {
+        const auto lead=leads.find(item.monitor);
+        if (lead==leads.end() || item.isMinimized || item.handle==foreground ||
+            Together(item,*lead->second,desktop) || !Ordinary(item.handle)) continue;
+        // 跳过固定到全部桌面的窗口，绝不跨虚拟桌面收起。
+        const Scope scope{item.monitor,desktop};
+        if (!state.InScope(item.handle,scope,true)) continue;
+        if (!state.Park(item,scope,foreground,GetForegroundWindow,false)) {
+            if (IsWindowVisible(item.handle) && !IsIconic(item.handle)) return false;
+            continue;
+        }
+        const auto& record=state.parked.at(item.handle);
+        results.waiting.push_back({item.handle,record.pid,record.thread,record.sent});
+        ++results.submitted;
+    }
+    return true;
+}
+
 bool StageManager::Enabled() const { return state_ != nullptr; }
 
 bool StageManager::JustParked(const WindowItem& item,const GUID& desktop) const {

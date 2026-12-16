@@ -5,7 +5,7 @@
 
 namespace lume {
 void App::LoadPinIcons() {
-    if (closing_ || iconWorker_.joinable()) return;
+    if (closing_ || !model_.showDock || iconWorker_.joinable()) return;
     for (auto& pin:model_.pins) {
         if (pin.icon || pin.requested) continue;
         pin.requested=true;
@@ -50,6 +50,7 @@ void App::RefreshGlass() {
     if (glassWorker_.joinable()) {refreshGlass_=true; return;}
     if (!palette_.transparent || closing_) return;
     const bool withStage=model_.stageMode && model_.stageAnimations && animations_;
+    if (!model_.showDock && !model_.showZones && !active_ && !withStage) {palette_.bands.clear();return;}
     glassWorker_=std::thread([this,withStage] {
         const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
         pendingStage_.clear();

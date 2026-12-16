@@ -70,7 +70,7 @@ bool App::Create(Surface& s,LPCWSTR name,LPCWSTR title) {
     return s.hwnd!=nullptr;
 }
 
-int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) {
+int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup startup) {
     started_=started;
     profile_=profile;
     owner=this;
@@ -92,7 +92,7 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) 
 
     const UINT mod=MOD_CONTROL|MOD_ALT|MOD_NOREPEAT;
     model_.shortcut=!!RegisterHotKey(board_.hwnd,1,mod,'D');
-    railKey_=!!RegisterHotKey(board_.hwnd,2,mod,'W');
+    if (model_.stageMode) railKey_=!!RegisterHotKey(board_.hwnd,2,mod,'W');
 
     taskbarCreated_=RegisterWindowMessageW(L"TaskbarCreated");
     AddTrayIcon();
@@ -110,30 +110,25 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) 
     windows_.WatchDesktops(board_.hwnd,spaceChanged);
     auto sinceStart=[this]{return std::chrono::duration<double,std::milli>(Clock::now()-started_).count();};
     initMs_=sinceStart();
-    ScanFiles();
+    // 启动只挂载桌面层，管理面板由用户显式召唤，不能覆盖已有应用或抢走焦点。
+    preparing_=Preparing::Area;
+    launch_=startup;
+    SyncDesktop();
     palette_.ReadSettings();
-    RefreshGlass();
-    shell_.Apply(model_.hideTaskbar,false);
+    LoadPinIcons();
+    if (!shell_.Apply(model_.HideNativeTaskbar(),false) && model_.HideNativeTaskbar()) {
+        model_.hideTaskbar=false;
+        shell_.Apply(false,false);
+        NotifyProblem(L"未能安全接管系统任务栏，已保留系统任务栏。可在设置中重试。");
+    }
     model_.systemHidden=shell_.TaskbarHidden();
     hideMs_=sinceStart();
-    WorkArea(true);
+    WorkArea();
     shellMs_=sinceStart();
-    active_=!quiet;
-    stage_.SetEnabled(model_.stageMode);
-    RefreshWindows();
-    SetTimer(board_.hwnd,StageLayout,340,nullptr);
-    SetTimer(board_.hwnd,TrayStart,560,nullptr);
-    renderMs_=sinceStart();
-    if (active_) {
-        SetForegroundWindow(board_.hwnd);
-        UpdateWindow(board_.hwnd);
-    }
+    RefreshGlass();
+    preparingSince_=GetTickCount();
+    if (!SetTimer(board_.hwnd,StartupCheck,40,nullptr)) return 3;
     ClockTick();
-    UpdateWindow(dock_.hwnd);
-    UpdateWindow(bar_.hwnd);
-    firstPaint_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-    LoadPinIcons();
-    desktop_.Watch(board_.hwnd,filesChanged);
     auto watch=[&](DWORD first,DWORD last) {
         auto hook=SetWinEventHook(first,last,nullptr,OnEvent,0,0,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
         if (hook) hooks_.push_back(hook);
@@ -147,7 +142,6 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) 
     watch(EVENT_OBJECT_NAMECHANGE,EVENT_OBJECT_NAMECHANGE);
     updates_.Initialize(board_.hwnd,settings_,model_.autoUpdate);
     if (startup==Startup::UpdateFailed) updates_.Fail(L"更新未完成，已恢复原版本。请检查文件是否被占用。");
-    if (startup!=Startup::Normal) PostMessageW(board_.hwnd,openSettings,startup!=Startup::Settings,0);
     if (model_.autoUpdate && !profile) SetTimer(board_.hwnd,FirstUpdate,30000,nullptr);
     MSG msg{};
     while (clock_.Next(msg)) {
@@ -162,6 +156,7 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) 
 App::~App() {
     closing_=true;
     owner=nullptr;
+    ReleaseShell();
     if (settingsWindow_) DestroyWindow(settingsWindow_);
     trayService_.Stop();
     if (drag_.source) EndDrag(true);
@@ -178,13 +173,7 @@ App::~App() {
     if (iconWorker_.joinable()) iconWorker_.join();
     if (downloadWorker_.joinable()) downloadWorker_.join();
     Save();
-    StopTransition();
-    ClearPreviews();
-    stageSpace_.Restore();
-    stage_.SetEnabled(false);
     windows_.WatchDesktops(nullptr,0);
-    bars_.Restore();
-    shell_.Restore();
     if (calendar_.hwnd && IsWindow(calendar_.hwnd)) DestroyWindow(calendar_.hwnd);
     for (auto& [id,s]:zones_) if (s->hwnd) DestroyWindow(s->hwnd);
     for (auto& [screen,s]:sideRails_) if (s->hwnd) DestroyWindow(s->hwnd);
@@ -212,14 +201,110 @@ void App::AddTrayIcon() {
 }
 
 
+void App::ReleaseShell() {
+    // 先交还桌面，再等待图标、文件、托盘等后台任务。
+    StopTransition();
+    ClearPreviews();
+    stageSpace_.Restore();
+    stage_.SetEnabled(false);
+    bars_.Restore();
+    shell_.Restore();
+}
+
+void App::SyncDesktop() {
+    const bool need=model_.showZones || active_;
+    if (need==watchingFiles_) return;
+    watchingFiles_=need;
+    desktop_.Watch(need?board_.hwnd:nullptr,need?filesChanged:0);
+    if (need) ScanFiles();
+    else {
+        KillTimer(board_.hwnd,FileRefresh);
+        model_.desktopReady=false;
+        scanAgain_=false;
+    }
+}
+
+void App::NotifyProblem(const wchar_t* message) {
+    NOTIFYICONDATAW data{sizeof(data)};
+    data.hWnd=board_.hwnd;
+    data.uID=1;
+    data.uFlags=NIF_INFO;
+    data.dwInfoFlags=NIIF_WARNING;
+    wcscpy_s(data.szInfoTitle,L"微光 · 部分功能未启用");
+    wcsncpy_s(data.szInfo,message,_TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY,&data);
+    if (preparing_!=Preparing::Ready && launch_==Startup::Normal) launch_=Startup::Settings;
+}
+
+void App::CheckStartup() {
+    if (preparing_==Preparing::Ready || closing_) return;
+    auto retry=[&] {return SetTimer(board_.hwnd,StartupCheck,50,nullptr)!=0;};
+    if (preparing_==Preparing::Area) {
+        shell_.SyncWorkArea();
+        const bool settled=bars_.Settle();
+        if (!settled && !bars_.Failed() && GetTickCount()-preparingSince_<800 && retry()) return;
+        if (!reserved_ || !settled) {
+            // 系统拒绝某条栏时仅撤下该栏。无法确认应用边界时同时释放上下栏。
+            const bool missingTop=model_.showMenuBar && IsRectEmpty(&menuBounds_);
+            const bool missingBottom=model_.showDock && IsRectEmpty(&dockBounds_);
+            if (!settled || missingTop) model_.showMenuBar=false;
+            if (!settled || missingBottom) model_.showDock=false;
+            if (!settled) model_.stageMode=false;
+            bars_.Restore();
+            shell_.Apply(model_.HideNativeTaskbar(),false);
+            model_.systemHidden=shell_.TaskbarHidden();
+            WorkArea();
+            NotifyProblem(L"部分窗口未能适配工作区，已撤下受影响的栏。请检查窗口状态后在设置中重新开启。");
+        }
+        preparing_=Preparing::Windows;
+        stage_.SetEnabled(model_.stageMode);
+        if (model_.stageMode) {
+            const auto foreground=GetForegroundWindow();
+            auto items=windows_.Snapshot();
+            model_.PreserveFront(items,nullptr,true);
+            if (space_.id!=windows_.CurrentDesktop().id ||
+                !stage_.Prepare(items,space_.id,foreground,startupParks_))
+                ++startupParks_.unconfirmed;
+        }
+    }
+    if (startupParks_.Pending()) {
+        startupParks_.Observe();
+        if (startupParks_.Pending() && retry()) return;
+    }
+    if (startupParks_.Pending() || startupParks_.unconfirmed || startupParks_.superseded) {
+        stage_.SetEnabled(false);
+        model_.stageMode=false;
+        WorkArea();
+        NotifyProblem(L"台前调度未能确认所有窗口已收起，已撤回本次收窗。可在设置中手动开启。");
+    }
+    if (!model_.stageMode && railKey_) {
+        UnregisterHotKey(board_.hwnd,2);
+        railKey_=false;
+    }
+    preparing_=Preparing::Ready;
+    if (model_.stageMode) EachRail([](Surface& s){s.strip.open=true;});
+    RefreshWindows();
+    AutoRails();
+    renderMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
+    if (model_.showMenuBar) {
+        UpdateWindow(bar_.hwnd);
+        SetTimer(board_.hwnd,TrayStart,100,nullptr);
+    }
+    if (model_.showDock) UpdateWindow(dock_.hwnd);
+    firstPaint_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
+    if (launch_!=Startup::Normal) PostMessageW(board_.hwnd,openSettings,launch_!=Startup::Settings,0);
+    if (model_.desktopReady || !watchingFiles_) Benchmark();
+}
+
 void App::ApplyShell() {
-    shell_.Apply(model_.hideTaskbar,model_.showZones && model_.desktopReady);
+    SyncDesktop();
+    shell_.Apply(model_.HideNativeTaskbar(),model_.showZones && model_.desktopReady && !model_.files.empty() && shell_.IconsHidden());
     if (!hideMs_) hideMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
     model_.systemHidden=shell_.TaskbarHidden();
     WorkArea();
 }
 
-void App::WorkArea(bool provisional) {
+void App::WorkArea() {
     ++areas_;
     dpi_=static_cast<int>(GetDpiForWindow(board_.hwnd));
     if (!dpi_) dpi_=96;
@@ -243,11 +328,12 @@ void App::WorkArea(bool provisional) {
         if (model_.stageMode && pinned && model_.ReserveStage(i))
             requests.push_back({screen,StageSpace::width,shell_.Anchor(screen),model_.StageOnRight(i)});
     }
-    reserved_=provisional || bars_.Apply(board_.hwnd,barChanged,dpi_,model_.systemHidden,requests);
-    if (!provisional) {
-        shell_.SyncWorkArea();
-        stageSpace_.Reconcile(bars_);
-    }
+    reserved_=bars_.Apply(board_.hwnd,barChanged,dpi_,model_.systemHidden,requests,
+                                         model_.showMenuBar,model_.showDock);
+    if (!reservedMs_) reservedMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
+    shell_.SyncWorkArea();
+    stageSpace_.Reconcile(bars_);
+    if (preparing_==Preparing::Ready) SetTimer(board_.hwnd,BarSettled,180,nullptr);
     MONITORINFO monitor{sizeof(monitor)};
     GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&monitor);
     work_=monitor.rcWork;
@@ -260,30 +346,68 @@ void App::WorkArea(bool provisional) {
     }
     menuBounds_=bars_.Top();
     dockBounds_=bars_.Bottom();
-    if (provisional) {
-        // 先按原有工作区提交首帧。正式的外壳空间协商可能同步等待其他桌面工具。
-        menuBounds_=dockBounds_=work_;
-        menuBounds_.bottom=menuBounds_.top+MulDiv(28,dpi_,96);
-        if (model_.systemHidden) dockBounds_.bottom=monitor.rcMonitor.bottom;
-        dockBounds_.top=dockBounds_.bottom-MulDiv(68,dpi_,96);
-        work_.top=menuBounds_.bottom;
-        work_.bottom=dockBounds_.top;
-    } else if (!reserved_) {
-        dockBounds_=work_;
-        if (model_.systemHidden) dockBounds_.bottom=monitor.rcMonitor.bottom;
-        dockBounds_.top=dockBounds_.bottom-MulDiv(68,dpi_,96);
-    } else {
-        // 外壳更新工作区的通知可能晚于应用栏的位置协商。
-        work_.top=menuBounds_.bottom;
-        work_.bottom=dockBounds_.top;
-    }
+    // 两条栏分别采用协商结果。未就绪的栏不允许覆盖已有窗口。
+    if (!IsRectEmpty(&menuBounds_)) work_.top=menuBounds_.bottom;
+    if (!IsRectEmpty(&dockBounds_)) work_.bottom=dockBounds_.top;
     model_.width=MulDiv(work_.right-work_.left,96,dpi_);
     model_.height=MulDiv(work_.bottom-work_.top,96,dpi_);
-    model_.dockBottom=MulDiv(dockBounds_.bottom-work_.top,96,dpi_);
-    model_.barHeight=reserved_?MulDiv(menuBounds_.bottom-menuBounds_.top,96,dpi_):28;
+    model_.dockBottom=model_.showDock?MulDiv(dockBounds_.bottom-work_.top,96,dpi_):0;
+    model_.barHeight=IsRectEmpty(&menuBounds_)?0:MulDiv(menuBounds_.bottom-menuBounds_.top,96,dpi_);
     CreateRails();
     RefreshSettings();
-    if (!provisional) SetTimer(board_.hwnd,StageLayout,180,nullptr);
+    if (preparing_==Preparing::Ready && model_.stageMode) SetTimer(board_.hwnd,StageLayout,180,nullptr);
+}
+
+void App::SetStageEnabled(bool enabled) {
+    if (enabled==stage_.Enabled()) return;
+    desktopTap_={};
+    StopTransition();
+    ClearPreviews();
+    EachRail([&](Surface& s){s.strip.open=enabled;s.strip.pinned=true;});
+    if (enabled) {
+        railKey_=!!RegisterHotKey(board_.hwnd,2,MOD_CONTROL|MOD_ALT|MOD_NOREPEAT,'W');
+    } else {
+        if (railKey_) UnregisterHotKey(board_.hwnd,2);
+        railKey_=false;
+        for (auto id:{DesktopSettled,StageLayout,FullscreenSettled}) KillTimer(board_.hwnd,id);
+        parkResults_={};
+        stageSpace_.Restore();
+        stageBackgrounds_.clear();
+    }
+    model_.stageMode=enabled;
+    stage_.SetEnabled(enabled);
+    if (enabled) RefreshGlass();
+    Changed(false);
+    UpdateStageSpace();
+}
+
+void App::SetBarEnabled(bool dock,bool enabled) {
+    bool& current=dock?model_.showDock:model_.showMenuBar;
+    if (current==enabled) return;
+    current=enabled;
+    if (dock) {
+        if (enabled) LoadPinIcons();
+        else {StackDownloads(false);HideDock(dock_);}
+    } else if (enabled) {
+        UpdateBattery(BatteryState::Read());
+        SetTimer(board_.hwnd,TrayStart,100,nullptr);
+    } else {
+        Calendar(false);
+        Control(false);
+        TrayPanel(false);
+        SetHot(bar_,-1);
+        rightPress_={};
+        KillTimer(board_.hwnd,TrayStart);
+        KillTimer(board_.hwnd,TrayRefresh);
+        bluetoothMenu_.Cancel();
+        trayService_.Stop();
+        model_.trayItems.clear();
+        trayRead_=0;
+    }
+    Changed(false);
+    ApplyShell();
+    RefreshGlass();
+    RefreshWindows();
 }
 
 void App::UpdateStageSpace() {
@@ -364,8 +488,8 @@ void CALLBACK App::OnEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG object,LONG 
     if (event==EVENT_OBJECT_DESTROY && std::ranges::any_of(owner->model_.trayItems,
         [&](const auto& item){return item.IsCallback(hwnd);})) owner->ScheduleTray();
     if (event==EVENT_OBJECT_LOCATIONCHANGE && hwnd!=GetForegroundWindow()) return;
-    if (event==EVENT_SYSTEM_FOREGROUND || event==EVENT_SYSTEM_MOVESIZEEND ||
-        event==EVENT_OBJECT_LOCATIONCHANGE) SetTimer(owner->board_.hwnd,StageLayout,240,nullptr);
+    if (owner->stage_.Enabled() && (event==EVENT_SYSTEM_FOREGROUND || event==EVENT_SYSTEM_MOVESIZEEND ||
+        event==EVENT_OBJECT_LOCATIONCHANGE)) SetTimer(owner->board_.hwnd,StageLayout,240,nullptr);
     if (event>=EVENT_OBJECT_CREATE) {
         if (event==EVENT_OBJECT_DESTROY || event==EVENT_OBJECT_HIDE || event==EVENT_OBJECT_CLOAKED) {
 
@@ -444,6 +568,7 @@ void App::ChangeSpace() {
         ClearPreviews();
         StopTransition();
         active_=false;
+        SyncDesktop();
         framedWindow_=nullptr;
         dock_.motion.Clear();
         model_.recent.clear();
@@ -471,7 +596,7 @@ void App::RefreshWindows(bool force) {
     }
     KillTimer(board_.hwnd,WindowsRefresh);
     refreshQueued_=false;
-    if (drag_.source || menuOpen_) return;
+    if (preparing_!=Preparing::Ready || drag_.source || menuOpen_) return;
     const auto fg=GetForegroundWindow();
     const bool keepDesktop=desktopFront_ && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd ||
         fg==bar_.hwnd || fg==trayPanel_.hwnd || fg==dock_.hwnd ||
@@ -486,7 +611,7 @@ void App::RefreshWindows(bool force) {
     const auto current=fg?MonitorFromWindow(fg,MONITOR_DEFAULTTONULL):nullptr;
     const auto side=bars_.Side(current);
     auto result=StageSpace::Result::Native;
-    if (current && !IsRectEmpty(&side) && !shellFocused && !switchingSpace_ && !active_ &&
+    if (stage_.Enabled() && current && !IsRectEmpty(&side) && !shellFocused && !switchingSpace_ && !active_ &&
         (nativeFull || stageSpace_.Count())) {
         DWORD pid{};
         if (GetWindowThreadProcessId(fg,&pid) && pid!=GetCurrentProcessId() && fg==GetForegroundWindow())
@@ -514,7 +639,7 @@ void App::RefreshWindows(bool force) {
     WatchForeground();
     ++snapshots_;
     std::vector<WindowItem> others;
-    auto next=windows_.Snapshot(model_.dockDesktops && space_.count!=1?&others:nullptr);
+    auto next=windows_.Snapshot(model_.showDock && model_.dockDesktops && space_.count!=1?&others:nullptr);
     // 自己的日历等临时面板获得焦点时，保留其下方的应用身份和侧栏筛选。
     if (fg && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd || fg==trayPanel_.hwnd) && !active_) {
         for (const auto& old:model_.windows) if (old.isActive && !old.isMinimized) {
@@ -550,7 +675,7 @@ void App::RefreshWindows(bool force) {
     RECT previousFrame{},arrival{};
     bool wasMinimized=false;
     const auto target=focus==next.end()?nullptr:focus->handle;
-    if (animations_ && model_.stageAnimations && !switchingSpace_ && (!screen || fitted) && !active_) {
+    if (stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_ && (!screen || fitted) && !active_) {
         const auto local=clicked?clicked:target?focus->monitor:nullptr;
         for (const auto& item:model_.windows) {
             if ((item.isActive || (clicked && item.stillOnStage && item.handle==priorWindow)) &&
@@ -729,7 +854,7 @@ void App::Save() {
 
 void App::ScheduleTray() {
     // 同一次应用启动会连续创建窗口和图标，稍候等外壳排好位置再读取，最多每 2.5 秒一次。
-    if (closing_) return;
+    if (closing_ || !model_.showMenuBar) return;
     const auto age=GetTickCount64()-trayRead_;
     SetTimer(board_.hwnd,TrayRefresh,age<2200?static_cast<UINT>(2500-age):300,nullptr);
 }
@@ -785,15 +910,17 @@ void App::Timer(UINT_PTR timer) {
         if (active_ && !menuOpen_ && !drag_.source) {
             DWORD pid{};
             GetWindowThreadProcessId(GetForegroundWindow(),&pid);
-            if (pid && pid!=GetCurrentProcessId()) {active_=false; Render();}
+            if (pid && pid!=GetCurrentProcessId()) {active_=false; SyncDesktop();Render();}
         }
         RefreshWindows(false);
         break;
     case TrayStart:
+        if (!model_.showMenuBar) break;
         trayRead_=GetTickCount64();
         trayService_.Start(board_.hwnd,trayChanged,trayInvalidated);
         break;
     case TrayRefresh:
+        if (!model_.showMenuBar) break;
         ++trayReloads_;
         trayRead_=GetTickCount64();
         trayService_.Refresh();
@@ -816,7 +943,7 @@ void App::Timer(UINT_PTR timer) {
     case GlassRefresh: RefreshGlass();break;
     case TimeChanged:
         // 和分钟变化共用一次唤醒，兼容不发电量通知的驱动。
-        UpdateBattery(BatteryState::Read());
+        if (model_.showMenuBar) UpdateBattery(BatteryState::Read());
         ClockTick();
         if (Clock::now()-started_<std::chrono::seconds(30)) break;
         [[fallthrough]];
@@ -837,14 +964,24 @@ void App::Timer(UINT_PTR timer) {
         restoring_=nullptr;
         break;
     }
+    case StartupCheck: CheckStartup();break;
     case ShellRefresh:
     case DisplayRefresh:
+        if (preparing_!=Preparing::Ready) {SetTimer(board_.hwnd,timer,180,nullptr);break;}
         if (drag_.source || menuOpen_) SetTimer(board_.hwnd,timer,180,nullptr);
-        else {ApplyShell(); RefreshWindows();}
+        else {
+            ApplyShell();
+            RefreshWindows();
+            if (!watchingFiles_) Benchmark();
+        }
         break;
-    case FileRefresh: ScanFiles(); break;
+    case FileRefresh: if (watchingFiles_) ScanFiles(); break;
     case StageLayout: AutoRails(); break;
-    case BarSettled: shell_.SyncWorkArea(); break;
+    case BarSettled:
+        shell_.SyncWorkArea();
+        if (preparing_==Preparing::Ready && !bars_.Settle() && !bars_.Failed())
+            SetTimer(board_.hwnd,BarSettled,80,nullptr);
+        break;
     case TipDelay: {
         if (menuOpen_ || drag_.source) break;
         auto show=[&](Surface& s) {
@@ -1191,15 +1328,16 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         } else Board(false);
         return 0;
     case WM_ENDSESSION:
-        if (w) {Save(); stageSpace_.Restore(); bars_.Restore(); shell_.Restore(); PostQuitMessage(0);}
+        if (w) {closing_=true;ReleaseShell();Save();PostQuitMessage(0);}
         return 0;
     case WM_HOTKEY:
+        if (preparing_!=Preparing::Ready) return 0;
         if (w==1) Board(!active_);
         else if (w==2) Rail(!AnyRail());
         return 0;
     case WM_TIMECHANGE: if (s.view==View::Board) ClockTick(); break;
     case WM_POWERBROADCAST:
-        if (s.view==View::Board && !closing_ &&
+        if (s.view==View::Board && model_.showMenuBar && !closing_ &&
             (w==PBT_POWERSETTINGCHANGE || w==PBT_APMPOWERSTATUSCHANGE ||
              w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND))
             UpdateBattery(BatteryState::Read());
@@ -1244,16 +1382,18 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (w==1) {++trayMisses_;ScheduleTray();}
         else UpdateTray();
         return 0;
-    case openBoard: Board(true); return 0;
+    case openBoard: if (preparing_!=Preparing::Ready) {launch_=Startup::Settings;return 0;}
+        if (model_.showZones) Board(true); else OpenSettings(); return 0;
     case UpdateService::changed: if (s.view==View::Board) UpdateChanged(); return 0;
     case openSettings:
+        if (preparing_!=Preparing::Ready) {launch_=w?Startup::Updates:Startup::Settings;return 0;}
         if (!menuOpen_ && !drag_.source) {
             if (w) OpenSettings(SettingsView::Page::Updates);
             else OpenSettings();
         }
         return 0;
     case setReserve:
-        if (w && w<=model_.stageDisplays.size() && (l==0 || l==1) &&
+        if (stage_.Enabled() && w && w<=model_.stageDisplays.size() && (l==0 || l==1) &&
             model_.ReserveStage(w-1)!=(l!=0) && !menuOpen_ && !drag_.source) ToggleReserve(w-1);
         return 0;
     case openRail:
@@ -1286,8 +1426,11 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         model_.files=std::move(pendingFiles_);
         model_.desktopReady=true;
         model_.Classify();
+        if (preparing_!=Preparing::Ready) {
+            if (scanAgain_) {scanAgain_=false;ScanFiles();}
+            return 0;
+        }
         if (initial) {
-            shell_.Apply(model_.hideTaskbar,model_.showZones);
             RenderZones();
             for (auto& [id,zone]:zones_) UpdateWindow(zone->hwnd);
             if (active_) {
@@ -1295,19 +1438,17 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
                 UpdateWindow(board_.hwnd);
             }
             readyMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-            const auto previous=work_;
-            WorkArea();
-            reservedMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-            if (!EqualRect(&previous,&work_) || !reserved_ || stage_.Enabled()) RefreshWindows();
+
         } else Render();
         Benchmark();
         if (scanAgain_) {scanAgain_=false;ScanFiles();}
         return 0;
     }
     case tray:
+        if (preparing_!=Preparing::Ready) {launch_=Startup::Settings;return 0;}
         if (l==NIN_BALLOONUSERCLICK && updates_.Status().phase==UpdatePhase::Available)
             OpenSettings(SettingsView::Page::Updates);
-        if (l==WM_LBUTTONUP) Board(!active_);
+        if (l==WM_LBUTTONUP) {if (model_.showZones || active_) Board(!active_);else OpenSettings();}
         if (l==WM_RBUTTONUP) {
             POINT p{};
             GetCursorPos(&p);

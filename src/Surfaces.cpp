@@ -19,7 +19,7 @@ void App::Position(Surface& s,Layout layout,bool force) {
     RECT r=layout.bounds.pixels(dpi);
     const auto& container=s.band.screen?s.band.bounds:work_;
     OffsetRect(&r,container.left,container.top);
-    if (s.view==View::MenuBar && reserved_) r=menuBounds_;
+    if (s.view==View::MenuBar && !IsRectEmpty(&menuBounds_)) r=menuBounds_;
     const bool visible=IsWindowVisible(s.hwnd);
     if (s.view==View::Zone && (force || !visible)) zoneOpacity(s.hwnd,model_.zoneStyle,palette_);
     if (s.view==View::Control || s.view==View::Calendar) {
@@ -92,17 +92,36 @@ void App::RenderZones(const Surface* adjusted) {
             Position(*s,std::move(layout));
             continue;
         }
-        const std::wstring title=L"Lume · "+model_.zones.at(layout.zone).title;
+        const std::wstring title=L"Lume · "+model_.ZoneTitle(layout.zone);
         if (!s) {
             s=std::make_unique<Surface>(this,View::Zone);
             if (!Create(*s,L"Lume.Zone",title.c_str())) { zones_.erase(layout.zone); continue; }
         } else SetWindowTextW(s->hwnd,title.c_str());
         Position(*s,std::move(layout),true);
     }
+    // 必须先有可见且可操作的替代分区。创建失败不能让桌面只剩壁纸。
+    if (model_.showZones && model_.desktopReady && board_.hwnd && watchingFiles_) {
+        const bool ready=!model_.files.empty() && !layouts.empty() &&
+            std::ranges::all_of(layouts,[&](const Layout& l) {
+                const auto it=zones_.find(l.zone);
+                return it!=zones_.end() && IsWindowVisible(it->second->hwnd);
+            });
+        if (ready!=shell_.IconsHidden()) shell_.Apply(model_.HideNativeTaskbar(),ready);
+        if (!model_.files.empty() && (!ready || !shell_.IconsHidden())) {
+            model_.showZones=false;
+            active_=false;
+            SyncDesktop();
+            shell_.Apply(model_.HideNativeTaskbar(),false);
+            for (auto& [id,s]:zones_) ShowWindow(s->hwnd,SW_HIDE);
+            ShowWindow(board_.hwnd,SW_HIDE);
+            NotifyProblem(L"桌面分区未就绪，已保留系统桌面。可在设置中重试。");
+            RefreshSettings();
+        }
+    }
 }
 
 void App::Render(bool layoutBoard) {
-    if (closing_ || inLayout_) return;
+    if (closing_ || inLayout_ || preparing_!=Preparing::Ready) return;
     inLayout_=true;
     ++renders_;
     const bool blocked=fullScreen_ && !active_;
@@ -132,13 +151,13 @@ void App::Render(bool layoutBoard) {
         HideDock(dock_);
         ShowWindow(bar_.hwnd,SW_HIDE);
     } else {
-        if (reserved_) Position(bar_,model_.MenuBar(),layoutBoard);
+        if (model_.showMenuBar && !IsRectEmpty(&menuBounds_)) Position(bar_,model_.MenuBar(),layoutBoard);
         else ShowWindow(bar_.hwnd,SW_HIDE);
         InvalidateRect(bar_.hwnd,nullptr,FALSE);
-        if (shell_.Peeking()) HideDock(dock_);
+        if (!model_.showDock || IsRectEmpty(&dockBounds_) || shell_.Peeking()) HideDock(dock_);
         else PlaceDock(dock_,model_.Dock(),layoutBoard || change);
     }
-    EachRail([&](Surface& s){RenderRail(s,layoutBoard || previewsDirty_);});
+    if (stage_.Enabled()) EachRail([&](Surface& s){RenderRail(s,layoutBoard || previewsDirty_);});
     previewsDirty_=dockDirty_=false;
     inLayout_=false;
 }
@@ -146,6 +165,7 @@ void App::Render(bool layoutBoard) {
 void App::Board(bool show,int frontZone) {
     if (drag_.source) EndDrag(true);
     active_=show;
+    SyncDesktop();
     model_.selectedFile.clear();
     if (show) {
         StackDownloads(false);

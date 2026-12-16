@@ -173,6 +173,13 @@ void App::ApplySetting(SettingsView::Row row) {
         v.Navigate(static_cast<SettingsView::Page>(row.index));
         RefreshSettings();
         return;
+    case Opt::Dock: SetBarEnabled(true,!m.showDock);return;
+    case Opt::MenuBar: SetBarEnabled(false,!m.showMenuBar);return;
+    case Opt::AutoZones:
+        m.autoZones=!m.autoZones;
+        m.Classify();
+        Changed();
+        return;
     case Opt::Screens:
     case Opt::Desktops:
         if (row.option==Opt::Screens) m.dockScreens=!m.dockScreens;

@@ -348,7 +348,7 @@ Layout ControlPanel(const Model& m) {
     const wchar_t* desktop=m.desktopAction==DesktopAction::Restore?L"还原窗口":
         m.desktopAction==DesktopAction::RestoreAll?L"还原全部":
         m.desktopAction==DesktopAction::Zones?L"桌面分区":L"显示桌面";
-    add(l,{14,shortcuts.y,108,shortcuts.h},Action::Rail,L"最近应用");
+    add(l,{14,shortcuts.y,108,shortcuts.h},Action::Rail,m.stageMode?L"最近应用":L"调度设置");
     add(l,{122,shortcuts.y,108,shortcuts.h},Action::Desktop,desktop);
     add(l,{230,shortcuts.y,108,shortcuts.h},Action::Overview,L"任务视图");
     add(l,{14,304,324,38},Action::Exit,L"退出微光并恢复系统桌面");

@@ -12,6 +12,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     auto started = Clock::now();
     const std::wstring_view option(args);
     if (option.starts_with(L"--shell-guard=")) return ShellVisibility::Guard(option);
+    if (option==L"--restore-shell") return ShellVisibility::Recover();
     if (option.starts_with(update::applyOption)) return update::Apply(option.substr(std::size(update::applyOption)-1));
     App::Startup startup=App::Startup::Normal;
     if (option==L"--settings") startup=App::Startup::Settings;
@@ -67,7 +68,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     }
     HANDLE lock = CreateMutexW(nullptr,FALSE,L"Local\\Lume.Desktop.SingleInstance.1");
     if (!lock) return 1;
-    if (GetLastError()==ERROR_ALREADY_EXISTS || requestSpace || option==L"--quit" || option==L"--status") {
+    if (GetLastError()==ERROR_ALREADY_EXISTS || requestRail || requestSpace || option==L"--quit" || option==L"--status") {
         HWND wnd = FindWindowW(mainClass,nullptr);
         if (wnd && option!=L"--quiet") {
             DWORD pid{};

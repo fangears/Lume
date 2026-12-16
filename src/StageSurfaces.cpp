@@ -32,11 +32,12 @@ void App::CreateRails() {
     rail_.band={model_.displays.front(),work_,dpi_};
     const auto& displays=model_.displays;
     for (auto it=sideRails_.begin();it!=sideRails_.end();) {
-        if (std::find(displays.begin()+1,displays.end(),it->first)!=displays.end()) {++it;continue;}
+        if (model_.stageMode && std::find(displays.begin()+1,displays.end(),it->first)!=displays.end()) {++it;continue;}
         it->second->strip.Clear();
         DestroyWindow(it->second->hwnd);
         it=sideRails_.erase(it);
     }
+    if (!model_.stageMode) return;
     for (size_t i=1;i<displays.size();++i) {
         const auto screen=displays[i];
         MONITORINFO info{sizeof(info)};
@@ -62,11 +63,16 @@ void App::CreateRails() {
 }
 
 bool App::AnyRail() const {
+    if (!stage_.Enabled()) return false;
     if (rail_.strip.open && rail_.layout.count) return true;
     return std::ranges::any_of(sideRails_,[](const auto& it){return it.second->strip.open && it.second->layout.count;});
 }
 void App::ClearPreviews() {
     EachRail([](Surface& s) {
+        KillTimer(s.hwnd,RailHover);
+        KillTimer(s.hwnd,RailLeave);
+        s.pointer={};
+        s.tracking=s.edgeLatched=false;
         s.strip.Clear();
         s.strip.slide.duration=0;
         s.strip.offset=0;
@@ -77,6 +83,7 @@ void App::ClearPreviews() {
 }
 
 void App::RenderRail(Surface& s,bool force) {
+    if (!stage_.Enabled()) return;
     auto& strip=s.strip;
     auto layout=model_.Rail(strip.open || strip.slide.duration,s.band.screen,bandHeight(s),strip.offset);
     if (!layout.count) {
@@ -139,6 +146,7 @@ void App::MoveRail(Surface& s,Clock::time_point now) {
 }
 
 void App::ArmRail(Surface& s,bool show,bool hover) {
+    if (!stage_.Enabled()) return;
     auto& strip=s.strip;
     KillTimer(s.hwnd,RailLeave);
     KillTimer(s.hwnd,RailHover);
@@ -159,6 +167,7 @@ void App::ArmRail(Surface& s,bool show,bool hover) {
 }
 
 void App::Rail(bool show,bool hover) {
+    if (!stage_.Enabled()) return;
     if (show) RefreshWindows(false);
     bool rearrange=false;
     EachRail([&](Surface& s) {
@@ -172,6 +181,7 @@ void App::Rail(bool show,bool hover) {
     else Render(false);
 }
 void App::ToggleRail(Surface& s) {
+    if (!stage_.Enabled()) return;
     const bool show=!s.strip.open;
     if (show) RefreshWindows(false);
     s.strip.pinned=show;
@@ -206,7 +216,7 @@ bool App::OverlapsStage(const Surface& s,HWND foreground) const {
 }
 
 void App::AutoRails() {
-    if (drag_.source || menuOpen_) return;
+    if (!stage_.Enabled() || drag_.source || menuOpen_) return;
     bool changed=false;
     const auto foreground=GetForegroundWindow();
     EachRail([&](Surface& s) {
@@ -219,7 +229,7 @@ void App::AutoRails() {
     if (changed) Render(false);
 }
 void App::RevealEdge(Surface& s,POINT cursor) {
-    if (s.strip.open || !s.layout.count || !s.layout.collapsed || !IsWindowVisible(s.hwnd)) return;
+    if (!stage_.Enabled() || s.strip.open || !s.layout.count || !s.layout.collapsed || !IsWindowVisible(s.hwnd)) return;
     // 允许从细条稍稍向屏内回移，穿过接缝进入另一块屏幕则取消。
     RECT target{};
     if (!GetWindowRect(s.hwnd,&target)) return;
@@ -235,7 +245,7 @@ void App::RevealEdge(Surface& s,POINT cursor) {
 
 void App::RailTimer(Surface& s,UINT_PTR id) {
     KillTimer(s.hwnd,id);
-    if (menuOpen_ || drag_.source) return;
+    if (!stage_.Enabled() || menuOpen_ || drag_.source) return;
     if (id==RailHover) {
         POINT p{};
         if (GetCursorPos(&p) && !(GetAsyncKeyState(VK_LBUTTON)&0x8000) &&
@@ -289,7 +299,7 @@ void App::StopTransition(HMONITOR screen) {
     });
 }
 void App::TransitionTo(const WindowItem* old,RECT from,const WindowItem* next,RECT to,RECT previousFrame) {
-    if (!animations_ || !model_.stageAnimations || switchingSpace_) return;
+    if (!stage_.Enabled() || !animations_ || !model_.stageAnimations || switchingSpace_) return;
     auto leaving=valid(old)?old->handle:nullptr;
     auto entering=valid(next)?next->handle:nullptr;
     const auto monitor=entering?next->monitor:leaving?old->monitor:nullptr;

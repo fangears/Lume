@@ -63,7 +63,7 @@ private:
     enum TimerId: UINT_PTR {
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
-        TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate
+        TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -136,7 +136,7 @@ private:
     int dpi_{96};
     RECT work_{},menuBounds_{},dockBounds_{};
     bool active_{},desktopFront_{},zonesFront_{},fullScreen_{},menuOpen_{},reserved_{},dirty_{};
-    bool scanAgain_{},inLayout_{},closing_{},switchingSpace_{};
+    bool watchingFiles_{},scanAgain_{},inLayout_{},closing_{},switchingSpace_{};
     bool previewsDirty_{};
     bool refreshQueued_{},railKey_{},profile_{},animations_{true},filesWaiting_{};
     Clock::time_point started_;
@@ -186,12 +186,23 @@ private:
     void TrayPanel(bool show,int offset=0);
     void ShowNativeTray();
     void Menu(POINT at,Surface* source=nullptr,int index=-1);
-    void WorkArea(bool provisional=false);
+    enum class Preparing { Ready,Area,Windows };
+    Preparing preparing_{Preparing::Ready};
+    Startup launch_{Startup::Normal};
+    DWORD preparingSince_{};
+    StageManager::DesktopResults startupParks_;
+    void CheckStartup();
+    void NotifyProblem(const wchar_t* message);
+    void WorkArea();
     void UpdateStageSpace();
     void ToggleReserve(size_t index);
     void SetStageSide(size_t index,StageSide side);
     void SetZoneStyle(ZoneStyle style);
     void ApplyShell();
+    void ReleaseShell();
+    void SetStageEnabled(bool enabled);
+    void SyncDesktop();
+    void SetBarEnabled(bool dock,bool enabled);
     void Position(Surface&,Layout,bool force=false);
     void Render(bool layoutBoard=true);
     void RenderZones(const Surface* adjusted=nullptr);

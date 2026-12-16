@@ -176,6 +176,7 @@ struct PanelTest {
     Model& m=app.model_;
     std::wstring self;
     void zoneName() {
+        m.showZones=m.autoZones=app.watchingFiles_=true;
         app.settings_=settings.path.wstring();
         app.work_={0,0,980,740};
         m.width=980;m.height=740;m.desktopReady=true;
@@ -372,6 +373,7 @@ struct PanelTest {
         std::puts("hidden startup: zone created, refocused, renamed and cancelled");
     }
     void zoneDrag(int dpi) {
+        m.showZones=m.autoZones=true;
         app.settings_=settings.path.wstring();
         app.dpi_=dpi;
         app.work_={0,0,MulDiv(1160,dpi,96),MulDiv(510,dpi,96)};
@@ -455,6 +457,15 @@ struct PanelTest {
             ShowWindow(w.handle,SW_SHOWNOACTIVATE);
         }
         m.SetWindows(items);
+        // 关闭时陈旧的显示请求、边缘感应、快捷键均不可显示侧栏。
+        app.CreateRails();
+        app.RenderRail(app.rail_,true);
+        app.Dispatch(app.board_,openRail,0,0);
+        app.Dispatch(app.board_,WM_HOTKEY,2,0);
+        app.AutoRails();
+        verify(!app.AnyRail() && !IsWindowVisible(app.rail_.hwnd) && !app.rail_.strip.Overlay());
+        m.stageMode=true;
+        app.stage_.SetEnabled(true);
         app.CreateRails();
         app.EachRail([&](Surface& s) {
             s.strip.pinned=false;
