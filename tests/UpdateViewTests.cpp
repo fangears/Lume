@@ -30,7 +30,7 @@ void layouts() {
         view.update.phase=phase;
         view.update.installed=dark;
         view.update.automatic=!dark;
-        view.update.version=version?L"0.14.0":L"";
+        view.update.version=version?L"0.14.1":L"";
         view.update.detail=phase==Failed?L"暂时无法完成操作，请稍后重试。":L"";
         for (int w:{480,609,610,761,762,824,1280}) for (int h:{370,419,420,519,520,540,610,900}) {
             view.Arrange(m,w,h);

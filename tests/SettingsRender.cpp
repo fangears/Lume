@@ -54,7 +54,7 @@ bool updates(const std::filesystem::path& out,const Model& m) {
     u.checked=L"今天  10:36";
     u.installed=true;
     if (!sample(L"updates-current.png",Current)) return false;
-    u.version=L"0.14.0";
+    u.version=L"0.14.1";
     u.progress=64;
     if (!sample(L"updates.png",Available) || !sample(L"updates-night.png",Available,824,610,192,true) ||
         !sample(L"updates-compact.png",Available,480,370,120,false,true) ||
