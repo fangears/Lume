@@ -704,7 +704,19 @@ struct PanelTest {
         verify(!app.settingsWindow_ && !app.preferences_ && !IsWindow(h) && app.refreshQueued_);
         app.Timer(App::WindowsRefresh);
         verify(m.windows.empty() && !m.DockCount() && m.minimized.empty() && IsWindowVisible(zone));
-        std::puts("settings: zone order, focus, single dock entry, minimize, restore, close verified");
+        // 从管理工具栏打开时，同样先退回桌面层。在独立桌面用现有快照，不启动文件扫描。
+        app.watchingFiles_=app.active_=true;
+        app.Render();
+        verify(IsWindowVisible(app.board_.hwnd) && m.overlay && IsWindowVisible(zone));
+        app.Fire(app.bar_,m.MenuBar().buttons.front());
+        const auto reopened=app.settingsWindow_;
+        verify(IsSettingsWindow(reopened) && !app.active_ && !m.overlay && !IsWindowVisible(app.board_.hwnd));
+        verify(!(GetWindowLongPtrW(zone,GWL_EXSTYLE)&WS_EX_TOPMOST) && !app.scans_);
+        ShowWindow(reopened,SW_SHOWMINNOACTIVE);
+        app.closing_=true;
+        app.ReleaseShell();
+        verify(!app.settingsWindow_ && !app.preferences_ && !IsWindow(reopened));
+        std::puts("settings: desktop/board order, single dock entry, minimize, restore, close and shutdown verified");
     }
     void setup(int dpi) {
         wchar_t path[2049]{};

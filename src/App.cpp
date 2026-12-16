@@ -149,7 +149,6 @@ App::~App() {
     taskMenu_.canceled=true;
     ReleaseShell();
     if (taskMenu_.worker.joinable()) taskMenu_.worker.join();
-    if (settingsWindow_) DestroyWindow(settingsWindow_);
     trayService_.Stop();
     if (drag_.source) EndDrag(true);
     if (input_.worker.joinable()) {
@@ -201,6 +200,8 @@ void App::ReleaseShell() {
     for (auto& [id,zone]:zones_) if (zone->hwnd) ShowWindow(zone->hwnd,SW_HIDE);
     StopTransition();
     ClearPreviews();
+    // 设置也可能正被调度或“显示桌面”收起。退出时先销毁，避免还原应用时它也闪回前台。
+    if (settingsWindow_) DestroyWindow(settingsWindow_);
     stageSpace_.Restore();
     stage_.SetEnabled(false);
     reveal_.Restore();
