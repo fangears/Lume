@@ -603,6 +603,24 @@ struct PanelTest {
         verify(app.preparing_==App::Preparing::Ready && app.renders_ && !app.active_ &&
                !IsWindowVisible(app.board_.hwnd) && !IsWindowVisible(app.bar_.hwnd) &&
                !IsWindowVisible(dock.hwnd) && !app.AnyRail() && !app.scans_);
+        // 不注册应用栏，用独立桌面上没有实际占位的显示器模拟升级后丢失边界。
+        m.stageMode=true;
+        app.stage_.SetEnabled(true);
+        m.stageDisplays={{nullptr,1,L"主屏"},{nullptr,2,L"副屏"}};
+        verify(m.ToggleReserve(1));
+        app.rail_.strip.pinned=true;
+        verify(app.ReadReservations(false) && m.Reservation(0)==ReservationState::Checking);
+        const auto areas=app.areas_;
+        app.Timer(App::StartupWindowCheck);
+        verify(m.Reservation(0)==ReservationState::Unavailable && m.ReserveStage(0));
+        verify(m.Reservation(1)==ReservationState::Normal && !m.ReserveStage(1));
+        app.Timer(App::StartupSideCheck);
+        verify(!app.dirty_ && app.areas_==areas && !m.showDock && !m.showMenuBar);
+        app.rail_.strip.pinned=false;
+        verify(app.ReadReservations(true) && m.Reservation(0)==ReservationState::Collapsed);
+        m.stageMode=false;
+        app.stage_.SetEnabled(false);
+        verify(app.ReadReservations(true) && m.reservations.empty() && m.ReserveStage(0));
         app.closing_=true;
         app.ReleaseShell();
         app.ReleaseShell();

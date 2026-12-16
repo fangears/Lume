@@ -9,7 +9,7 @@ struct SettingsView {
     enum class Page { Dock,Stage,Zones,Updates };
     static constexpr int navCount=static_cast<int>(Page::Updates)+1;
     enum class Option {
-        Navigate, Dock, MenuBar, AutoZones, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Position, Reserve,
+        Navigate, Dock, MenuBar, AutoZones, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
         Zones, Appearance, Counts, Manage, NewZone,
         AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes
     };

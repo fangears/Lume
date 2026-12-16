@@ -106,6 +106,7 @@ struct DockDrop {
 };
 
 enum class StageSide { Auto,Left,Right };
+enum class ReservationState { Normal,Checking,Collapsed,Unavailable };
 enum class ZoneStyle { Frosted,Light,Dark };
 
 struct Model {
@@ -129,6 +130,8 @@ struct Model {
     DesktopAction desktopAction{DesktopAction::Show};
     std::vector<HMONITOR> displays;
     std::vector<StageDisplay> stageDisplays;
+    // 按本次枚举的显示器记录实际状态，不写入用户的长期预留偏好。
+    std::vector<ReservationState> reservations;
     std::set<std::uint64_t> useFullWidth;
     std::map<std::uint64_t,StageSide> stageSides;
     StageSide StagePosition(size_t i) const;
@@ -137,6 +140,9 @@ struct Model {
     int SharedEdge(size_t i,bool right) const;
     bool ReserveStage(size_t i) const {
         return i<stageDisplays.size() && stageDisplays[i].key && !useFullWidth.contains(stageDisplays[i].key);
+    }
+    ReservationState Reservation(size_t i) const {
+        return stageMode && ReserveStage(i) && i<reservations.size()?reservations[i]:ReservationState::Normal;
     }
     bool ToggleReserve(size_t i) {
         if (i>=stageDisplays.size() || !stageDisplays[i].key) return false;

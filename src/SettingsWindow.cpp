@@ -209,7 +209,8 @@ void App::ApplySetting(SettingsView::Row row) {
     case Opt::SystemBar: Fire(bar_,{{},Action::SystemBar});return;
     case Opt::Stage: Fire(bar_,{{},Action::Stage});return;
     case Opt::Position: SetStageSide(row.index,row.side);return;
-    case Opt::Reserve: ToggleReserve(row.index);return;
+    case Opt::Reserve: SetReserve(row.index,!m.ReserveStage(row.index));return;
+    case Opt::RetryReserve: SetReserve(row.index,true);return;
     case Opt::DesktopTap:
         m.parkOnDesktop=!m.parkOnDesktop;
         desktopTap_={};

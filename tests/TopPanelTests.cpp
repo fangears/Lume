@@ -139,6 +139,28 @@ void preferences() {
             }
         }
     }
+    // 系统未兑现已保存的预留时，分别提供重试和关闭，不能把失败画成成功的开关。
+    v.page=Page::Stage;
+    for (int width:{480,610,824}) for (auto state:{ReservationState::Checking,
+             ReservationState::Unavailable,ReservationState::Collapsed}) {
+        m.reservations={state,ReservationState::Unavailable};
+        v.Arrange(m,width,370);
+        v.Scroll(v.limit);
+        const auto reserve=std::ranges::find(v.rows,Opt::Reserve,&SettingsView::Row::option);
+        const auto retry=std::ranges::find(v.rows,Opt::RetryReserve,&SettingsView::Row::option);
+        verify(reserve!=v.rows.end() && !reserve->index && m.ReserveStage(0) && !m.ReserveStage(1));
+        verify(reserve->checked==(state==ReservationState::Collapsed));
+        verify(reserve->enabled==(state!=ReservationState::Checking));
+        const auto r=reserve->area;
+        const int y=r.y+r.h/2-v.scroll;
+        verify(v.Hit({r.x,y})==(reserve->enabled?reserve-v.rows.begin():-1));
+        if (state==ReservationState::Unavailable) {
+            verify(retry!=v.rows.end() && !retry->index && retry->area.right()==r.x);
+            verify(v.Hit({r.x-1,y})==retry-v.rows.begin());
+            verify(reserve->detail==L"系统未预留空间" && v.rows.back().enabled && !v.rows.back().checked);
+        } else verify(retry==v.rows.end());
+    }
+    m.reservations.clear();
     // 选中样式不随缩放、滚动或外层配色改变。三段按钮共用边界，边缘点击只命中一项。
     v.page=Page::Zones;
     for (const auto style:{ZoneStyle::Light,ZoneStyle::Dark,ZoneStyle::Frosted}) {

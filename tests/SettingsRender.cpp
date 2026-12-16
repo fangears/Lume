@@ -141,6 +141,10 @@ bool draw(const std::filesystem::path& out) {
         m.zoneStyle=style;
         return save(out/file,m,Page::Zones,w,h,dpi,dark,scroll);
     };
+    m.reservations={ReservationState::Unavailable};
+    if (!save(out/L"stage-retry.png",m,Page::Stage,824,610,96,false) ||
+        !save(out/L"stage-retry-night.png",m,Page::Stage,480,370,120,true,999)) return false;
+    m.reservations.clear();
     return taskMenu(out/L"task-menu.png",96,false) && taskMenu(out/L"task-menu-night.png",144,true) &&
            updates(out,m) &&
            save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&

@@ -89,15 +89,20 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
                 {PositionRight,L"右侧",s.screen,preference==StageSide::Right,enabled}
             };
             rows.push_back(std::move(position));
-            add(ReserveScreen,right?L"全屏时保留本屏右侧区域":L"全屏时保留本屏左侧区域",
-                s.screen,m.ReserveStage(s.screen),enabled);
+            const auto state=m.Reservation(s.screen);
+            const bool failed=state==ReservationState::Unavailable;
+            add(ReserveScreen,failed?L"取消预留（未生效）":right?L"全屏时保留本屏右侧区域":L"全屏时保留本屏左侧区域",
+                s.screen,!failed && m.ReserveStage(s.screen),enabled && state!=ReservationState::Checking);
             return;
         }
         Entry options{ReserveMenu,L"全屏时保留台前调度"};
         for (int i=0;i<static_cast<int>(m.stageDisplays.size());++i) {
             const auto& display=m.stageDisplays[i];
-            if (display.key && !display.label.empty())
-                options.children.push_back({ReserveScreen,display.label,i,m.ReserveStage(i),m.stageMode});
+            if (!display.key || display.label.empty()) continue;
+            const auto state=m.Reservation(i);
+            const bool failed=state==ReservationState::Unavailable;
+            options.children.push_back({ReserveScreen,failed?display.label+L" · 取消预留（未生效）":display.label,
+                i,!failed && m.ReserveStage(i),m.stageMode && state!=ReservationState::Checking});
         }
         if (options.children.empty()) return;
         if (action==Action::StageDisplays) {

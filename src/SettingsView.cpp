@@ -147,7 +147,20 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
                 rows.push_back({rect,Option::Position,i,title,{},m.StagePosition(i)==side,canSet,side});
                 rect.x+=step;
             }
-            rows.push_back({line.space,Option::Reserve,i,std::move(label),std::move(dimensions),m.ReserveStage(i),canSet});
+            auto space=line.space;
+            const auto state=m.Reservation(i);
+            if (state==ReservationState::Collapsed) dimensions=L"侧栏已收起";
+            if (state==ReservationState::Unavailable) {
+                dimensions=L"系统未预留空间";
+                auto retry=space;
+                retry.w=space.w/2;
+                space.x+=retry.w;
+                space.w-=retry.w;
+                rows.push_back({retry,Option::RetryReserve,i,L"重试"});
+            }
+            const bool pending=state==ReservationState::Checking;
+            const bool on=m.ReserveStage(i) && !pending && state!=ReservationState::Unavailable;
+            rows.push_back({space,Option::Reserve,i,std::move(label),std::move(dimensions),on,canSet && !pending});
             y+=screenHeight;
             groups.back().area.h+=screenHeight;
         }
@@ -577,6 +590,9 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     if (over) p.fill(r,9,down?0x32000000:cancel?0x16007aff:0x20ffffff);
                 }
                 p.text(r,row.name,14,!row.enabled?muted:cancel?ink:0xffffffff,row.enabled,false,true);
+            } else if (row.option==Option::RetryReserve) {
+                if (over) p.fill({r.x,y-15,r.w,30},8,down?0x221181ff:0x0f1181ff);
+                p.text(r,row.name,13,blue,true,false,true);
             } else if (row.option==Option::Position || row.option==Option::Appearance) {
                 const bool appearance=row.option==Option::Appearance;
                 if (appearance && row.index==int(ZoneStyle::Frosted)) {
@@ -608,6 +624,8 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 p.text(label,row.name,13,row.enabled?(row.checked?ink:muted):faint,row.checked,false,true);
             } else {
                 const bool display=row.option==Option::Reserve && size_t(row.index)<m.stageDisplays.size();
+                const auto state=display?m.Reservation(row.index):ReservationState::Normal;
+                const bool failed=state==ReservationState::Unavailable;
                 if (display) {
                     auto area=groups.back().area;
                     area.y=r.y;
@@ -623,7 +641,8 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     p.fill({m.StageOnRight(row.index)?frame.right()-6:frame.x+3,frame.y+3,3,h-6},2,0xf6ffffff);
                     const int textX=area.x+61,span=line.selector.x-textX-4;
                     p.text({textX,y-(row.detail.empty()?12:21),span,23},row.name,14,row.enabled?ink:faint);
-                    p.text({textX,y+1,span,19},row.detail,12,row.enabled?muted:faint);
+                    const auto detail=failed?(dark?0xffffbf63:0xffa45106):(row.enabled?muted:faint);
+                    p.text({textX,y+1,span,19},row.detail,12,detail);
                 } else if (i>navCount && rows[i-1].area.bottom()==row.area.y)
                     p.line(r.x+16,r.y,r.right()-16,r.y,separator);
                 if (over) p.fill({r.x+3,r.y+3,r.w-6,r.h-6},10,down?0x221181ff:0x0f1181ff);
@@ -633,7 +652,11 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     p.text({r.x+17,y-(row.detail.empty()?12:22),span,24},row.name,14,row.enabled?ink:faint);
                     p.text({r.x+17,y+1,span,19},row.detail,12,row.enabled?muted:faint);
                 }
-                if (row.option==Option::ReleaseNotes) {
+                if (failed) {
+                    p.text(r,L"关闭",13,muted,false,false,true);
+                } else if (state==ReservationState::Checking) {
+                    p.text(r,L"确认中",12,muted,false,false,true);
+                } else if (row.option==Option::ReleaseNotes) {
                     const int x=r.right()-29;
                     const auto color=row.enabled?muted:faint;
                     p.line(x-4,y+5,x+6,y-5,color,1.8f);

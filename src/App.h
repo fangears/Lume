@@ -67,7 +67,8 @@ private:
     enum TimerId: UINT_PTR {
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
-        TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout
+        TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
+        StartupWindowCheck,StartupSideCheck
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -216,8 +217,10 @@ private:
     void CheckStartup();
     void NotifyProblem(const wchar_t* message);
     void WorkArea();
+    bool ReadReservations(bool settled);
+    void SyncSurfaceBounds();
     void UpdateStageSpace();
-    void ToggleReserve(size_t index);
+    void SetReserve(size_t index,bool enable);
     void SetStageSide(size_t index,StageSide side);
     void SetZoneStyle(ZoneStyle style);
     void ApplyShell();

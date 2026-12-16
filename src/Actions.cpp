@@ -495,7 +495,7 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         if (source) if (auto* rail=RailFor(source->band.screen)) ToggleRail(*rail);
         break;
     case C::ToggleStage: Fire(bar_,{{},Action::Stage});break;
-    case C::ReserveScreen: if (arg>=0) ToggleReserve(arg);break;
+    case C::ReserveScreen: if (arg>=0) SetReserve(arg,!model_.ReserveStage(arg));break;
     case C::PositionAuto: SetStageSide(arg,StageSide::Auto);break;
     case C::PositionLeft: SetStageSide(arg,StageSide::Left);break;
     case C::PositionRight: SetStageSide(arg,StageSide::Right);break;

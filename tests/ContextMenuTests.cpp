@@ -281,6 +281,14 @@ void TestContextMenus() {
     expectMenu(model.SetStagePosition(1,StageSide::Right));
     const auto other=menu::Build(model,local);
     expectMenu(other.at(other.size()-2).children[2].checked && other.back().label.find(L"右侧")!=std::wstring::npos);
+    model.reservations={ReservationState::Unavailable};
+    const auto unavailable=menu::Build(model,{View::Control,{{},Action::StageDisplays}});
+    expectMenu(unavailable[2].enabled && !unavailable[2].checked && unavailable[2].label.find(L"未生效")!=std::wstring::npos);
+    expectMenu(!unavailable[3].checked && unavailable[3].label==L"屏幕 2");
+    local.screen=0;
+    const auto failed=menu::Build(model,local);
+    expectMenu(failed.back().enabled && !failed.back().checked && failed.back().label.find(L"未生效")!=std::wstring::npos);
+    model.reservations.clear();
     model.stageDisplays.clear();
     check(View::MenuBar,Action::None,0,0,{C::Settings});
     check(View::Downloads,Action::RecentFile,0,0,{C::Open,C::Reveal});

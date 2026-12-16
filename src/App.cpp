@@ -265,6 +265,7 @@ void App::CheckStartup() {
             preparingSince_=GetTickCount();
             if (retry()) return;
         }
+        if (ReadReservations(true)) SyncSurfaceBounds();
         preparing_=Preparing::Windows;
         stage_.SetEnabled(model_.stageMode);
         if (model_.stageMode) {
@@ -298,6 +299,12 @@ void App::CheckStartup() {
         railKey_=false;
     }
     preparing_=Preparing::Ready;
+    // 升级重启时，前一个实例的异步还原和外壳重算可能晚于首帧。仅在交接期补查。
+    const bool sideRequested=model_.stageMode && !pauseSideSpace_ &&
+        std::ranges::any_of(model_.stageDisplays,[&](const auto& d){return d.key && !model_.useFullWidth.contains(d.key);});
+    if (model_.showMenuBar || model_.showDock || sideRequested)
+        SetTimer(board_.hwnd,StartupWindowCheck,420,nullptr);
+    if (sideRequested) SetTimer(board_.hwnd,StartupSideCheck,1200,nullptr);
     if (model_.stageMode) EachRail([](Surface& s){s.strip.open=true;});
     RefreshWindows();
     AutoRails();
@@ -382,8 +389,36 @@ void App::WorkArea() {
     }
     if (!reservedMs_) reservedMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
     shell_.SyncWorkArea();
+    ReadReservations(false);
+    SyncSurfaceBounds();
+    if (preparing_==Preparing::Ready) {
+        SetTimer(board_.hwnd,BarSettled,180,nullptr);
+        if (model_.stageMode) SetTimer(board_.hwnd,StageLayout,180,nullptr);
+    }
+}
+
+bool App::ReadReservations(bool settled) {
+    using enum ReservationState;
+    std::vector<ReservationState> states;
+    if (model_.stageMode) {
+        states.resize(model_.stageDisplays.size(),Normal);
+        for (size_t i=0;i<states.size();++i) {
+            if (!model_.ReserveStage(i)) continue;
+            const auto screen=model_.stageDisplays[i].screen;
+            const auto* rail=i?RailFor(screen):&rail_;
+            const bool pinned=rail?rail->strip.pinned:rail_.strip.pinned;
+            if (!pinned) states[i]=Collapsed;
+            else if (pauseSideSpace_) states[i]=Unavailable;
+            else if (!bars_.SideReady(screen)) states[i]=settled?Unavailable:Checking;
+        }
+    }
+    if (model_.reservations==states) return false;
+    model_.reservations=std::move(states);
+    return true;
+}
+
+void App::SyncSurfaceBounds() {
     stageSpace_.Reconcile(bars_);
-    if (preparing_==Preparing::Ready) SetTimer(board_.hwnd,BarSettled,180,nullptr);
     MONITORINFO monitor{sizeof(monitor)};
     GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&monitor);
     work_=monitor.rcWork;
@@ -405,7 +440,6 @@ void App::WorkArea() {
     model_.barHeight=IsRectEmpty(&menuBounds_)?0:MulDiv(menuBounds_.bottom-menuBounds_.top,96,dpi_);
     CreateRails();
     RefreshSettings();
-    if (preparing_==Preparing::Ready && model_.stageMode) SetTimer(board_.hwnd,StageLayout,180,nullptr);
 }
 
 void App::SetStageEnabled(bool enabled) {
@@ -475,16 +509,21 @@ void App::UpdateStageSpace() {
     AutoRails();
 }
 
-void App::ToggleReserve(size_t index) {
-    if (!model_.ToggleReserve(index)) return;
-    pauseSideSpace_=false;
-    if (model_.ReserveStage(index) && stage_.Enabled()) {
+void App::SetReserve(size_t index,bool enable) {
+    if (!stage_.Enabled() || index>=model_.stageDisplays.size() || !model_.stageDisplays[index].key) return;
+    const bool changed=model_.ReserveStage(index)!=enable;
+    if (changed) {
+        if (!model_.ToggleReserve(index)) return;
+        Changed(false);
+    } else if (!enable || (model_.Reservation(index)==ReservationState::Normal &&
+               bars_.SideReady(model_.stageDisplays[index].screen))) return;
+    if (enable) {
+        pauseSideSpace_=false;
         if (auto* s=RailFor(model_.stageDisplays[index].screen)) {
             s->strip.pinned=true;
             ArmRail(*s,true);
         }
     }
-    Changed(false);
     UpdateStageSpace();
 }
 
@@ -1136,9 +1175,20 @@ void App::Timer(UINT_PTR timer) {
         break;
     case FileRefresh: if (watchingFiles_) ScanFiles(); break;
     case StageLayout: AutoRails(); break;
+    case StartupWindowCheck:
+    case StartupSideCheck:
     case BarSettled:
+        if (preparing_!=Preparing::Ready || closing_) break;
+        if (drag_.source || menuOpen_) {SetTimer(board_.hwnd,timer,100,nullptr);break;}
         shell_.SyncWorkArea();
-        if (preparing_==Preparing::Ready && !bars_.Settle()) {
+        if (bars_.Settle(timer==StartupWindowCheck)) {
+            if (ReadReservations(true)) {
+                SyncSurfaceBounds();
+                RefreshWindows();
+                AutoRails();
+            }
+        } else {
+            if (ReadReservations(false)) RefreshSettings();
             if (!bars_.Failed() && SetTimer(board_.hwnd,BarSettled,80,nullptr)) break;
             if (model_.showDock || model_.showMenuBar || !pauseSideSpace_) {
                 DropReservations();
@@ -1202,8 +1252,7 @@ void App::Benchmark(bool status) {
         EachRail([&](Surface& s) {
             const auto pos=std::ranges::find(model_.displays,s.band.screen)-model_.displays.begin();
             if (pos>=0 && pos<32) {
-                const auto side=bars_.Side(s.band.screen);
-                if (!IsRectEmpty(&side)) reserveMask|=1u<<pos;
+                if (bars_.SideReady(s.band.screen)) reserveMask|=1u<<pos;
                 if (model_.ReserveStage(pos)) preferenceMask|=1u<<pos;
                 if (model_.StageOnRight(pos)) sideMask|=1u<<pos;
                 if (s.layout.collapsed && s.layout.count && IsWindowVisible(s.hwnd)) edgeMask|=1u<<pos;
@@ -1624,8 +1673,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         }
         return 0;
     case setReserve:
-        if (stage_.Enabled() && w && w<=model_.stageDisplays.size() && (l==0 || l==1) &&
-            model_.ReserveStage(w-1)!=(l!=0) && !menuOpen_ && !drag_.source) ToggleReserve(w-1);
+        if (w && w<=model_.stageDisplays.size() && (l==0 || l==1) &&
+            !menuOpen_ && !drag_.source) SetReserve(w-1,l!=0);
         return 0;
     case openRail:
         if (!w) Rail(!AnyRail());
