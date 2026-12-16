@@ -33,7 +33,9 @@ struct Surface {
     Motion appear;
     POINT resting{};
     PointerState pointer;
-    bool tracking{},neighborLeft{};
+    bool tracking{},neighborEdge{};
+    bool edgeLatched{};
+    POINT edgeAt{};
     int wheel{};
     ShellVisibility::DisplayBand band{};
     int Scale(int primary) const { return band.dpi?band.dpi:primary; }
@@ -172,6 +174,7 @@ private:
     void WorkArea(bool provisional=false);
     void UpdateStageSpace();
     void ToggleReserve(size_t index);
+    void SetStageSide(size_t index,StageSide side);
     void ApplyShell();
     void Position(Surface&,Layout,bool force=false);
     void Render(bool layoutBoard=true);

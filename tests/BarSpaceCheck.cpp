@@ -1,6 +1,7 @@
 // 默认仅验证几何。--inspect 只读取现状；--live [逻辑宽度] 才会临时申请工作区。
 #include "Services/BarSpace.h"
 #include "Services/StageSpace.h"
+#include "Services/ShellVisibility.h"
 #include <future>
 #include <shellscalingapi.h>
 #include <algorithm>
@@ -13,7 +14,7 @@
 namespace {
 using lume::BarSpace;
 using lume::StageSpace;
-using Request=BarSpace::LeftRequest;
+using Request=BarSpace::SideRequest;
 constexpr wchar_t placeholder[]=L"Lume.WorkArea.Placeholder.2";
 constexpr UINT changed=WM_APP+110;
 unsigned callbacks{},workChanges{};
@@ -24,66 +25,97 @@ void Require(bool ok,const char* message) {
 bool Same(RECT a,RECT b) {return !!EqualRect(&a,&b);}
 bool Empty(RECT r) {return !!IsRectEmpty(&r);}
 
+RECT Inset(RECT area,int width,bool right) {
+    if (right) area.right-=width;
+    else area.left+=width;
+    return area;
+}
+RECT Strip(RECT area,int width,bool right) {
+    if (right) area.left=area.right-width;
+    else area.right=area.left+width;
+    return area;
+}
+
+// 只比较几何，不调用系统工作区写入接口。模拟切边中途退出及第三方改边后的保护进程恢复。
+void CheckAnchor(const MONITORINFO& info,int width,bool right) {
+    using lume::ShellVisibility;
+    const auto base=info.rcWork;
+    const auto mine=Inset(base,width,right);
+    const auto other=Inset(base,width,!right);
+    const int leftWidth=right?0:width,rightWidth=right?width:0;
+    auto current=info;
+    Require(Same(ShellVisibility::InsetArea(info,0,0,width,right),mine),"wrong guarded reservation");
+    current.rcWork=mine;
+    Require(Same(ShellVisibility::InsetArea(current,leftWidth,rightWidth,width,right),mine),"guarded drift");
+    Require(Same(ShellVisibility::InsetArea(current,leftWidth,rightWidth,width,!right),other),"both edges occupied");
+    Require(Same(ShellVisibility::InsetArea(current,leftWidth,rightWidth,0,false),base),"guarded restore");
+    Require(Same(ShellVisibility::InsetArea(current,width,width,0,false),base),"interrupted side switch");
+    Require(Empty(ShellVisibility::InsetArea(current,0,0,width,right)),"overrode unowned tool");
+    current.rcWork=Inset(mine,37,!right);
+    Require(Same(ShellVisibility::InsetArea(current,leftWidth,rightWidth,0,false),Inset(base,37,!right)),
+            "removed opposite tool");
+    Require(Empty(ShellVisibility::InsetArea(current,leftWidth,rightWidth,width,!right)),"switch over third-party tool");
+    current.rcWork=Inset(mine,37,right);
+    Require(Same(ShellVisibility::InsetArea(current,leftWidth,rightWidth,0,false),current.rcWork),
+            "removed external reservation");
+    Require(Empty(ShellVisibility::InsetArea(info,0,0,base.right-base.left-319,right)),"narrow guarded work area");
+}
+
 void Logic() {
     const auto screen=reinterpret_cast<HMONITOR>(UINT_PTR{1});
-    const Request rail{screen,186};
     unsigned cases{};
-    for (RECT bounds:{RECT{0,0,2560,1440},RECT{-1920,-320,0,760},RECT{380,-1920,1460,0}}) {
-        for (int dpi:{96,120,144,168,192,240,288}) {
+    for (RECT bounds:{RECT{0,0,2560,1440},RECT{-1920,-320,0,760},RECT{380,-1920,1460,0},RECT{2560,0,4480,3072}}) {
+        for (int dpi:{96,120,144,168,192,240,288}) for (const bool right:{false,true}) {
+            const Request rail{screen,186,nullptr,right};
+            const int width=MulDiv(rail.width,dpi,96);
+            MONITORINFO bare{sizeof(bare),bounds,bounds};
+            bare.rcWork.top+=MulDiv(28,dpi,96);
+            bare.rcWork.bottom-=MulDiv(68,dpi,96);
+            CheckAnchor(bare,width,right);
             for (int occupied:{0,42,300}) {
-                MONITORINFO info{sizeof(info),bounds,bounds};
-                info.rcWork.left+=occupied;
-                info.rcWork.top+=MulDiv(28,dpi,96);
-                info.rcWork.bottom-=MulDiv(68,dpi,96);
-                const auto base=info.rcWork;
-                auto want=base;
-                want.right=want.left+MulDiv(186,dpi,96);
+                auto info=bare;
+                const auto base=info.rcWork=Inset(bare.rcWork,occupied,right);
+                const auto want=Strip(base,width,right);
                 auto previous=rail.Proposal(info,base,{},dpi);
                 Require(Same(previous,want),"wrong initial position");
                 Require(Same(rail.Proposal(info,base,previous,dpi),want),"stale work area stole a prior reservation");
-                info.rcWork.left=want.right;
+                info.rcWork=Inset(base,width,right);
                 for (int i=0;i<20;++i) {
                     previous=rail.Proposal(info,i%2?base:info.rcWork,previous,dpi);
                     Require(Same(previous,want),"repeat query drifted");
                 }
-                auto resized=Request{screen,144}.Proposal(info,info.rcWork,previous,dpi);
-                Require(resized.left==base.left && resized.right==base.left+MulDiv(144,dpi,96),
-                        "change of width accumulated");
-                Require(Same(rail.Proposal(info,info.rcWork,previous,96),
-                        RECT{base.left,base.top,base.left+186,base.bottom}),"change of scale accumulated");
+                auto resized=Request{screen,144,nullptr,right}.Proposal(info,info.rcWork,previous,dpi);
+                Require(Same(resized,Strip(base,MulDiv(144,dpi,96),right)),"change of width accumulated");
+                Require(Same(rail.Proposal(info,info.rcWork,previous,96),Strip(base,186,right)),"change of scale accumulated");
                 auto withOther=info;
-                withOther.rcWork.left+=want.right-want.left;
-                if (withOther.rcWork.left<base.right) {
+                withOther.rcWork=Inset(info.rcWork,width,right);
+                if (!Empty(withOther.rcWork)) {
                     auto moved=rail.Proposal(withOther,info.rcWork,previous,dpi);
-                    Require(moved.left==want.right && moved.right==withOther.rcWork.left,
-                            "another toolbar of equal width was deducted");
+                    Require(Same(moved,Strip(info.rcWork,width,right)),"another toolbar of equal width was deducted");
                 }
-                Require(Empty(rail.Proposal(info,{3000,0,3200,200},previous,dpi)),"wrong monitor");
-                Require(Empty(Request{nullptr,186}.Proposal(info,base,{},dpi)),"no screen");
+                Require(Empty(rail.Proposal(info,{6000,0,6200,200},previous,dpi)),"wrong monitor");
+                Require(Empty(Request{nullptr,186,nullptr,right}.Proposal(info,base,{},dpi)),"no screen");
                 for (int w:{0,-1,std::numeric_limits<int>::max()})
-                    Require(Empty(Request{screen,w}.Proposal(info,base,{},dpi)),"invalid width");
-                Require(Empty(rail.Proposal(info,{base.left,base.top,base.left+90,base.bottom},{},dpi)),
-                        "insufficient work area");
-                auto fitted=bounds;
-                fitted.left=want.right;
+                    Require(Empty(Request{screen,w,nullptr,right}.Proposal(info,base,{},dpi)),"invalid width");
+                Require(Empty(rail.Proposal(info,Strip(base,90,right),{},dpi)),"insufficient work area");
+                const auto fitted=Inset(bounds,occupied+width,right);
                 const bool usable=fitted.right-fitted.left>=320;
-                Require(Same(StageSpace::Frame(bounds,want,bounds,bounds),usable?fitted:RECT{}),"fullscreen edge");
+                Require(Same(StageSpace::Frame(bounds,want,bounds,bounds,right),usable?fitted:RECT{}),"fullscreen edge");
                 auto shadow=bounds;
                 InflateRect(&shadow,8,8);
                 auto shadowFit=fitted;
                 InflateRect(&shadowFit,8,8);
-                Require(Same(StageSpace::Frame(bounds,want,shadow,bounds),usable?shadowFit:RECT{}),"border compensation");
-                auto spanning=bounds;
-                spanning.left-=640;
-                Require(Empty(StageSpace::Frame(bounds,want,spanning,spanning)),"multi-screen frame affected");
-                Require(Empty(StageSpace::Frame(bounds,want,base,base)),"ordinary window affected");
-                Require(Empty(StageSpace::Frame(bounds,{},bounds,bounds)),"disabled reservation");
-                Require(Empty(StageSpace::Frame(bounds,bounds,bounds,bounds)),"no remaining space");
+                Require(Same(StageSpace::Frame(bounds,want,shadow,bounds,right),usable?shadowFit:RECT{}),"border compensation");
+                auto spanning=Inset(bounds,-640,right);
+                Require(Empty(StageSpace::Frame(bounds,want,spanning,spanning,right)),"multi-screen frame affected");
+                Require(Empty(StageSpace::Frame(bounds,want,base,base,right)),"ordinary window affected");
+                Require(Empty(StageSpace::Frame(bounds,{},bounds,bounds,right)),"disabled reservation");
+                Require(Empty(StageSpace::Frame(bounds,bounds,bounds,bounds,right)),"no remaining space");
                 ++cases;
             }
         }
     }
-    std::printf("Geometry passed for %u configurations, including mixed scale and repeat queries.\n",cases);
+    std::printf("Geometry passed for %u configurations, including both sides, guarded switches and mixed scale.\n",cases);
 }
 
 struct Display {
@@ -196,8 +228,7 @@ int Follow() {
             MONITORINFO info{sizeof(info)};
             Require(GetMonitorInfoW(p.screen,&info)!=0,"monitor disconnected");
             if (!Same(p.last,info.rcWork)) {
-                Require(p.last.top==info.rcWork.top && p.last.right==info.rcWork.right &&
-                        p.last.bottom==info.rcWork.bottom,"unrelated work edge changed");
+                Require(p.last.top==info.rcWork.top && p.last.bottom==info.rcWork.bottom,"unrelated work edge changed");
                 ++p.changes;
                 p.last=info.rcWork;
                 Pump(70);
@@ -219,7 +250,7 @@ int Follow() {
             if (std::abs(client.left-p.last.left)>3 || std::abs(client.right-p.last.right)>3) {
                 std::fprintf(stderr,"expected %ld..%ld, got %ld..%ld after %u changes\n",
                              p.last.left,p.last.right,client.left,client.right,p.changes);
-                throw std::runtime_error("maximized window missed left edge");
+                throw std::runtime_error("maximized window missed a side edge");
             }
             settled&=p.changes>=2 && Same(p.last,p.start);
         }
@@ -231,13 +262,13 @@ int Follow() {
     throw std::runtime_error("toggle the rails on each display and back to complete the follow test");
 }
 
-void VerifyFullscreen(const Display& d) {
+void VerifyFullscreen(const Display& d,bool right) {
     using Result=StageSpace::Result;
     const auto screen=d.before.rcMonitor;
-    RECT bar=screen;
-    bar.right=bar.left+MulDiv(StageSpace::width,d.dpi,96);
-    RECT target=screen;
-    target.left=bar.right;
+    const auto width=MulDiv(StageSpace::width,d.dpi,96);
+    const auto bar=Strip(screen,width,right);
+    const auto target=Inset(screen,width,right);
+    const auto alternate=Strip(screen,width,!right);
     const DWORD pid=GetCurrentProcessId();
     // 本进程的透明测试窗口。显示时不激活，不要求焦点，也不更改系统工作区。
     Window test{CreateWindowExW(WS_EX_LAYERED|WS_EX_TRANSPARENT,L"STATIC",L"",WS_POPUP,
@@ -254,14 +285,14 @@ void VerifyFullscreen(const Display& d) {
                              SWP_NOACTIVATE|SWP_NOZORDER)!=FALSE,"fixture reposition failed");
     };
     StageSpace managed;
-    auto fit=[&](bool full) {return managed.Fit(test.hwnd,pid,d.screen,bar,full);};
+    auto fit=[&](bool full) {return managed.Fit(test.hwnd,pid,d.screen,bar,full,right);};
     Require(position(screen) && fit(false)==Result::Native,"unexpected initial geometry");
-    Require(managed.Fit(test.hwnd,pid+1,d.screen,bar,true)==Result::Native && position(screen),"foreign pid");
+    Require(managed.Fit(test.hwnd,pid+1,d.screen,bar,true,right)==Result::Native && position(screen),"foreign pid");
     Require(fit(true)==Result::Fitted && position(target),"fullscreen did not respect the strip");
     auto shorter=bar;
     shorter.top+=28;
     shorter.bottom-=68;
-    Require(managed.Fit(test.hwnd,pid,d.screen,shorter,false)==Result::Fitted &&
+    Require(managed.Fit(test.hwnd,pid,d.screen,shorter,false,right)==Result::Fitted &&
             !managed.RecheckDelay(test.hwnd),"top or bottom adjustment disturbed the strip");
     for (int n=0;n<12;++n) Require(fit(false)==Result::Fitted && position(target),"repeated resize drifted");
     Require(managed.Changes()==1 && managed.Count()==1,"redundant fullscreen resize");
@@ -294,14 +325,33 @@ void VerifyFullscreen(const Display& d) {
     managed.Reconcile(empty);
     Require(position(screen) && !managed.Count(),"turning off the strip did not restore fullscreen");
     Pump(25);
+    Require(fit(true)==Result::Fitted && position(target),"fit before switching side");
+    const auto before=managed.Changes();
+    Require(managed.Fit(test.hwnd,pid,d.screen,alternate,false,!right)==Result::Fitted &&
+            position(Inset(screen,width,!right)) && managed.Changes()==before+1,"changed edge kept old margin");
+    Require(fit(false)==Result::Fitted && position(target) && managed.Changes()==before+2,"edge change accumulated");
+    auto switchSide=[&] {return managed.Fit(test.hwnd,pid,d.screen,alternate,false,!right);};
+    const auto asyncSwitch=std::async(std::launch::async,[&] {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        return switchSide();
+    }).get();
+    Require(asyncSwitch==Result::Fitted || asyncSwitch==Result::Pending,"asynchronous side switch rejected");
+    const auto interim=switchSide();
+    Require(interim==Result::Pending || interim==Result::Fitted,"lost previous target during side switch");
+    Pump(55);
+    Require(switchSide()==Result::Fitted && position(Inset(screen,width,!right)) && managed.Changes()==before+3,
+            "asynchronous side switch missed its target");
+    managed.Restore();
+    Require(position(screen),"edge change distorted original fullscreen");
+    Pump(25);
     Require(fit(true)==Result::Fitted && position(target),"fit before close");
     managed.Forget(test.hwnd);
     managed.Restore();
     Require(position(target) && !managed.Count(),"closed window record was reused");
     MONITORINFO after{sizeof(after)};
     Require(GetMonitorInfoW(d.screen,&after) && Same(after.rcWork,d.before.rcWork),"changed system work area");
-    std::printf("  Fullscreen dpi=%d target=[%ld,%ld,%ld,%ld] reserve=%ld async=%d restored=1 retries=0\n",
-        d.dpi,target.left,target.top,target.right,target.bottom,bar.right-bar.left,first==Result::Pending);
+    std::printf("  Fullscreen dpi=%d side=%s target=[%ld,%ld,%ld,%ld] reserve=%ld async=%d restored=1 retries=0\n",
+        d.dpi,right?"right":"left",target.left,target.top,target.right,target.bottom,bar.right-bar.left,first==Result::Pending);
 }
 void CheckWork(const Display& d,RECT expected) {
     MONITORINFO actual{sizeof(actual)};
@@ -341,7 +391,7 @@ int Live(int width) {
         Pump(100);
         for (const auto& d:screens) {
             CheckWork(d,d.before.rcWork);
-            Require(Empty(bars.Left(d.screen)),"left reservation survived restore");
+            Require(Empty(bars.Side(d.screen)) && !bars.Right(d.screen),"side reservation survived restore");
         }
         Require(Empty(bars.Top()) && Empty(bars.Bottom()) && !FindWindowW(placeholder,nullptr),
                 "orphan placeholder");
@@ -365,13 +415,13 @@ int Live(int width) {
             for (const auto& d:screens) {
                 const auto it=std::ranges::find(requests,d.screen,&Request::screen);
                 const auto w=it==requests.end()?0:MulDiv(it->width,d.dpi,96);
-                auto expected=d.base;
-                expected.left+=w;
-                const auto r=bars.Left(d.screen);
-                std::printf("  dpi=%d  expectedWidth=%d  left=[%ld,%ld,%ld,%ld]\n",
-                            d.dpi,w,r.left,r.top,r.right,r.bottom);
-                Require(w?(r.left==d.base.left && r.right==expected.left && !Empty(r)):Empty(r),
-                        "unexpected left reservation");
+                const bool right=w && it->right;
+                const auto expected=Inset(d.base,w,right),side=Strip(d.base,w,right);
+                const auto r=bars.Side(d.screen);
+                std::printf("  dpi=%d  expectedWidth=%d  %s=[%ld,%ld,%ld,%ld]\n",
+                            d.dpi,w,right?"right":"left",r.left,r.top,r.right,r.bottom);
+                Require(right==bars.Right(d.screen) && (w?(r.left==side.left && r.right==side.right && !Empty(r)):Empty(r)),
+                        "unexpected side reservation");
                 CheckWork(d,expected);
                 if (maximize) VerifyMaximized(d.screen,expected);
             }
@@ -381,6 +431,10 @@ int Live(int width) {
         step("Primary only",{all.front()});
         if (all.size()>1) step("Secondary only",{all[1]});
         step("All displays",all,true);
+        for (size_t i=1;i<all.size();++i) all[i].right=true;
+        step("Mixed left and right",all,true);
+        all.front().right=true;
+        step("All right",all,true);
         Pump(120);
         callbacks=workChanges=0;
         const auto started=GetTickCount64();
@@ -393,7 +447,7 @@ int Live(int width) {
         step("Resize primary",all);
         all.front().width=0;
         step("Release primary",all);
-        step("Release all left reservations",{});
+        step("Release all reservations",{});
     } catch (...) {
         restore();
         throw;
@@ -412,7 +466,7 @@ int wmain(int argc,wchar_t** argv) {
         if (mode==L"--inspect") {Inspect();return 0;}
         if (mode==L"--follow") return Follow();
         if (mode==L"--fullscreen") {
-            for (const auto& d:Screens()) VerifyFullscreen(d);
+            for (const auto& d:Screens()) for (const bool right:{false,true}) VerifyFullscreen(d,right);
             return 0;
         }
         if (mode==L"--maximize") {

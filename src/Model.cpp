@@ -238,22 +238,68 @@ Layout Model::Downloads(int center) const {
     return l;
 }
 
-Box PreviewArea(Box card) {
-    if (card.w<=0 || card.h<=0) return {};
-    return {card.x+std::min(10,card.w/3),card.y+std::min(2,card.h/4),
-            std::max(1,card.w-14),std::max(1,card.h-14)};
+StageSide Model::StagePosition(size_t i) const {
+    if (i>=stageDisplays.size()) return StageSide::Auto;
+    const auto it=stageSides.find(stageDisplays[i].key);
+    return it!=stageSides.end()?it->second:StageSide::Auto;
 }
 
-Box BadgeArea(Box card) {
+bool Model::SetStagePosition(size_t i,StageSide side) {
+    if (i>=stageDisplays.size() || !stageDisplays[i].key || StagePosition(i)==side) return false;
+    const auto key=stageDisplays[i].key;
+    if (side==StageSide::Auto) stageSides.erase(key);
+    else if (side==StageSide::Left || side==StageSide::Right) stageSides.insert_or_assign(key,side);
+    else return false;
+    return true;
+}
+
+// 只计算真正接壤的竖边。上下摆放、仅角点相接或分辨率不同均按物理屏幕坐标判断。
+int Model::SharedEdge(size_t i,bool right) const {
+    if (i>=stageDisplays.size()) return 0;
+    const auto& a=stageDisplays[i].bounds;
+    if (IsRectEmpty(&a)) return 0;
+    int total=0;
+    for (const auto& display:stageDisplays) {
+        const auto& b=display.bounds;
+        if (IsRectEmpty(&b) || (right?a.right!=b.left:a.left!=b.right)) continue;
+        total+=std::max(0L,std::min(a.bottom,b.bottom)-std::max(a.top,b.top));
+    }
+    return total;
+}
+
+bool Model::StageOnRight(size_t i) const {
+    const auto side=StagePosition(i);
+    if (side!=StageSide::Auto) return side==StageSide::Right;
+    return SharedEdge(i,false)>SharedEdge(i,true);
+}
+
+POINT Layout::RailPosition(RECT band,int dpi,double shown) const {
+    const auto r=bounds.pixels(dpi);
+    const auto visible=std::lround((r.right-r.left)*std::clamp(shown,0.,1.));
+    return {rightRail?band.right-visible:band.left+visible-(r.right-r.left),band.top+r.top};
+}
+
+Box PreviewArea(Box card,bool right) {
+    if (card.w<=0 || card.h<=0) return {};
+    const int inset=std::min(10,card.w/3),width=std::max(1,card.w-14);
+    return {right?card.right()-inset-width:card.x+inset,card.y+std::min(2,card.h/4),
+            width,std::max(1,card.h-14)};
+}
+
+Box BadgeArea(Box card,bool right) {
     const int size=std::min({30,card.w,card.h});
     if (size<=0) return {};
-    return {card.x+std::min(1,card.w-size),card.bottom()-size-std::min(1,card.h-size),size,size};
+    const int inset=std::min(1,card.w-size);
+    return {right?card.right()-inset-size:card.x+inset,card.bottom()-size-std::min(1,card.h-size),size,size};
 }
 
 Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,HWND foregroundOverride) const {
     Layout out;
     out.collapsed=!expanded;
     if (availableHeight<=0) return out;
+    const auto display=screen?std::ranges::find(stageDisplays,screen,&StageDisplay::screen):stageDisplays.begin();
+    const auto index=static_cast<size_t>(display-stageDisplays.begin());
+    out.rightRail=StageOnRight(index);
     auto apps=Applications(screen);
     // 切换目标即便已最小化，也按即将恢复处理。目标已消失时沿用真实前台。
     auto foreground=foregroundOverride
@@ -286,13 +332,18 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
     const int h=show*cardHeight+(show-1)*gap;
     out.maxOffset=out.count-show;
     out.offset=std::clamp(offset,0,out.maxOffset);
-    out.bounds={0,(availableHeight-h)/2,expanded?cardWidth+6:4,h};
-    if (!expanded) return out;
+    if (!expanded) {
+        // 感应范围与后台窗口数无关。避开顶部按钮和底角，在两屏交界处略微加宽。
+        const int margin=std::min(36,availableHeight/10);
+        out.bounds={0,margin,SharedEdge(index,out.rightRail)?10:6,availableHeight-2*margin};
+        return out;
+    }
 
-    out.viewport={6,0,cardWidth,h};
+    out.bounds={0,(availableHeight-h)/2,cardWidth+6,h};
+    out.viewport={out.rightRail?0:6,0,cardWidth,h};
     out.buttons.reserve(show);
     for (int row=0;row<show;++row) {
-        const Box card{6,row*(cardHeight+gap),cardWidth,cardHeight};
+        const Box card{out.viewport.x,row*(cardHeight+gap),cardWidth,cardHeight};
         out.buttons.push_back({card,Action::Switch,apps[out.offset+row],{}});
     }
     return out;

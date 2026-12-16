@@ -51,16 +51,13 @@ void App::CreateRails() {
         UINT dpi=96,y=96;
         GetDpiForMonitor(screen,MDT_EFFECTIVE_DPI,&dpi,&y);
         auto bounds=info.rcWork;
-        const auto reserved=bars_.Left(screen);
-        if (!IsRectEmpty(&reserved)) bounds.left=reserved.left;
+        const auto reserved=bars_.Side(screen);
+        if (!IsRectEmpty(&reserved)) {
+            if (bars_.Right(screen)) bounds.right=reserved.right;
+            else bounds.left=reserved.left;
+        }
         s->band={screen,bounds,static_cast<int>(dpi)};
     }
-    EachRail([](Surface& s) {
-        RECT r=s.band.bounds;
-        r.right=r.left;
-        r.left-=MulDiv(185,s.band.dpi,96);
-        s.neighborLeft=MonitorFromRect(&r,MONITOR_DEFAULTTONULL)!=nullptr;
-    });
     previewsDirty_=dockDirty_=true;
 }
 
@@ -81,27 +78,50 @@ void App::ClearPreviews() {
 
 void App::RenderRail(Surface& s,bool force) {
     auto& strip=s.strip;
-    const bool blocked=fullScreenMonitor_ && fullScreenMonitor_==s.band.screen && !fullScreenFitted_ && !active_;
-    auto layout=blocked?Layout{}:model_.Rail(strip.open || strip.slide.duration,s.band.screen,bandHeight(s),strip.offset);
+    auto layout=model_.Rail(strip.open || strip.slide.duration,s.band.screen,bandHeight(s),strip.offset);
     if (!layout.count) {
         if (IsWindowVisible(s.hwnd)) ShowWindow(s.hwnd,SW_HIDE);
         if (s.layout.count || strip.Overlay()) strip.Clear();
         s.layout={};
+        s.layout.rightRail=layout.rightRail;
         s.pointer={};
-        s.tracking=false;
+        s.tracking=s.edgeLatched=false;
+        KillTimer(s.hwnd,RailHover);
+        KillTimer(s.hwnd,RailLeave);
         strip.slide.duration=0;
         return;
+    }
+    if (s.layout.count && layout.rightRail!=s.layout.rightRail) {
+        // 换边时终止旧屏幕位置的过渡，避免把整排缩略图横扫过前台窗口。
+        KillTimer(s.hwnd,RailHover);
+        KillTimer(s.hwnd,RailLeave);
+        strip.transition.Stop();
+        strip.Clear();
+        strip.slide.duration=0;
+        s.tracking=s.edgeLatched=false;
+        if (!strip.open && !layout.collapsed)
+            layout=model_.Rail(false,s.band.screen,bandHeight(s),strip.offset);
     }
     const bool changed=s.layout!=layout;
     if (!changed && !force && IsWindowVisible(s.hwnd)) return;
     if (changed) {
         s.pointer.pressed=-1;
         SetHot(s,-1);
+        if (layout.collapsed!=s.layout.collapsed) {
+            s.tracking=false;
+            s.edgeLatched=layout.collapsed && s.layout.count && GetCursorPos(&s.edgeAt);
+        }
     }
     strip.offset=layout.offset;
     s.layout=std::move(layout);
-    const auto r=s.layout.bounds.pixels(s.Scale(dpi_));
-    const POINT destination{s.band.bounds.left+r.left,s.band.bounds.top+r.top};
+    const auto destination=s.layout.RailPosition(s.band.bounds,s.Scale(dpi_));
+    if (!s.layout.collapsed) {
+        auto r=s.band.bounds;
+        const auto travel=MulDiv(180,s.Scale(dpi_),96);
+        if (s.layout.rightRail) {r.left=r.right;r.right+=travel;}
+        else {r.right=r.left;r.left-=travel;}
+        s.neighborEdge=MonitorFromRect(&r,MONITOR_DEFAULTTONULL)!=nullptr;
+    }
     const bool animate=animations_ && model_.stageAnimations && !strip.slide.duration && !switchingSpace_ && !drag_.source;
     strip.Sync(s.hwnd,s.layout,model_,s.Scale(dpi_),s.pointer,palette_,destination,animate);
     if (strip.Moving()) clock_.Request();
@@ -111,11 +131,11 @@ void App::RenderRail(Surface& s,bool force) {
 void App::MoveRail(Surface& s,Clock::time_point now) {
     auto& state=s.strip;
     const auto& area=s.band.bounds;
-    const auto r=s.layout.bounds.pixels(s.Scale(dpi_));
     const double shown=state.slide.duration?state.slide.Value(now):1.;
-    const int dx=static_cast<int>(std::lround((shown-1.)*r.right));
-    const POINT at{area.left+r.left+dx,area.top+r.top};
-    state.Place(s.hwnd,at,s.neighborLeft?std::max(0L,area.left-at.x):0);
+    const auto at=s.layout.RailPosition(area,s.Scale(dpi_),shown);
+    const auto width=MulDiv(s.layout.bounds.w,s.Scale(dpi_),96);
+    const auto outside=s.layout.rightRail?at.x+width-area.right:area.left-at.x;
+    state.Place(s.hwnd,at,s.neighborEdge?std::max(0L,outside):0);
 }
 
 void App::ArmRail(Surface& s,bool show,bool hover) {
@@ -162,18 +182,27 @@ void App::ToggleRail(Surface& s) {
 
 bool App::OverlapsStage(const Surface& s) const {
     if (fullScreenMonitor_==s.band.screen) return !fullScreenFitted_;
-    if (active_ || desktopFront_) return false;
-    const auto foreground=GetForegroundWindow();
+    if (active_) return false;
+    auto foreground=GetForegroundWindow();
+    // 切到另一屏时，仍按本屏留在台前的窗口计算遮挡。
+    if (desktopFront_ || MonitorFromWindow(foreground,MONITOR_DEFAULTTONULL)!=s.band.screen) {
+        const auto* local=model_.FrontOn(s.band.screen);
+        if (!valid(local)) return false;
+        foreground=local->handle;
+    }
     RECT area{};
     if (!foreground || IsIconic(foreground)) return false;
     if (FAILED(DwmGetWindowAttribute(foreground,DWMWA_EXTENDED_FRAME_BOUNDS,&area,sizeof(area))) &&
         !GetWindowRect(foreground,&area)) return false;
-    const auto left=bars_.Left(s.band.screen);
-    if (!IsRectEmpty(&left) && IsZoomed(foreground) && MonitorFromWindow(foreground,MONITOR_DEFAULTTONULL)==s.band.screen &&
-        area.left>=left.right-MulDiv(12,s.band.dpi,96)) return false;
+    const auto side=bars_.Side(s.band.screen);
+    const int slack=MulDiv(12,s.band.dpi,96);
+    if (!IsRectEmpty(&side) && IsZoomed(foreground) &&
+        (bars_.Right(s.band.screen)?area.right<=side.left+slack:area.left>=side.right-slack)) return false;
     const auto& band=s.band.bounds;
-    return area.left<band.left+MulDiv(181,s.band.dpi,96) && area.right>band.left+MulDiv(6,s.band.dpi,96)
-           && area.top<band.bottom && area.bottom>band.top;
+    const int inner=MulDiv(181,s.band.dpi,96),outer=MulDiv(6,s.band.dpi,96);
+    const auto start=s.layout.rightRail?band.right-inner:band.left+outer;
+    const auto end=s.layout.rightRail?band.right-outer:band.left+inner;
+    return area.left<end && area.right>start && area.top<band.bottom && area.bottom>band.top;
 }
 
 void App::AutoRails() {
@@ -191,11 +220,21 @@ void App::AutoRails() {
 void App::RailTimer(Surface& s,UINT_PTR id) {
     KillTimer(s.hwnd,id);
     if (menuOpen_ || drag_.source) return;
-    if (id==RailHover && !s.strip.open && inside(s)) {
+    if (id==RailHover && !s.strip.open && s.layout.collapsed && IsWindowVisible(s.hwnd)) {
+        // 允许从细条稍稍向屏内回移，穿过接缝进入另一块屏幕则取消。
+        POINT p{};
+        RECT target{};
+        if (!GetCursorPos(&p) || !GetWindowRect(s.hwnd,&target) ||
+            (GetAsyncKeyState(VK_LBUTTON)&0x8000) || (GetAsyncKeyState(VK_RBUTTON)&0x8000)) return;
+        const int reach=MulDiv(14,s.Scale(dpi_),96);
+        if (s.layout.rightRail) target.left-=reach;
+        else target.right+=reach;
+        if (!PtInRect(&target,p)) return;
         RefreshWindows(false);
+        if (!s.layout.count || !s.layout.collapsed) return;
         ArmRail(s,true,true);
         Render(false);
-    } else if (id==RailLeave && !inside(s) && (!s.strip.pinned || OverlapsStage(s))) {
+    } else if (id==RailLeave && s.strip.open && !inside(s) && (!s.strip.pinned || OverlapsStage(s))) {
         ArmRail(s,false);
         Render(false);
     }
@@ -210,17 +249,17 @@ RECT App::CardFor(const WindowItem& item,HWND target) {
         if (!IsRectEmpty(&r)) return r;
     }
     const auto& band=s->band;
-    const auto layout=model_.Rail(true,band.screen,bandHeight(*s),s->strip.offset,target);
+    auto layout=model_.Rail(true,band.screen,bandHeight(*s),s->strip.offset,target);
     const Button* found=nullptr;
     for (const auto& b:layout.buttons) {
         if (SameApp(model_.windows[b.index],item)) {found=&b;break;}
     }
     if (!found && !layout.buttons.empty()) found=&layout.buttons.front();
-    auto card=found?PreviewArea(found->box):Box{10,bandHeight(*s)/2-48,160,96};
-    card.x+=layout.bounds.x;
-    card.y+=layout.bounds.y;
-    auto dest=card.pixels(band.dpi);
-    OffsetRect(&dest,band.bounds.left,band.bounds.top);
+    if (!found) layout.bounds={0,(bandHeight(*s)-110)/2,180,110};
+    const auto card=found?found->box:Box{layout.rightRail?0:6,0,174,110};
+    auto dest=PreviewArea(card,layout.rightRail).pixels(band.dpi);
+    const auto at=layout.RailPosition(band.bounds,band.dpi);
+    OffsetRect(&dest,at.x,at.y);
     return dest;
 }
 RECT App::DockOrigin(const Surface& s,const WindowItem& app,Box fallback) const {

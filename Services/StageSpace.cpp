@@ -44,20 +44,22 @@ StageDisplay StageDisplay::Describe(HMONITOR screen,int index) {
     auto name=index==0?std::wstring(L"主屏"):L"屏幕 "+std::to_wstring(index+1);
     const auto r=info.rcMonitor;
     name+=L"  ·  "+std::to_wstring(r.right-r.left)+L" × "+std::to_wstring(r.bottom-r.top);
-    return {screen,key,std::move(name)};
+    return {screen,key,std::move(name),r};
 }
 
-RECT StageSpace::Frame(RECT screen,RECT reserved,RECT bounds,RECT visible) {
+RECT StageSpace::Frame(RECT screen,RECT reserved,RECT bounds,RECT visible,bool right) {
     if (IsRectEmpty(&screen) || IsRectEmpty(&reserved) || IsRectEmpty(&bounds) || IsRectEmpty(&visible) ||
         reserved.left<screen.left || reserved.right>screen.right || reserved.bottom<=screen.top ||
-        reserved.top>=screen.bottom || screen.right-reserved.right<320) return {};
+        reserved.top>=screen.bottom || (right?reserved.left-screen.left:screen.right-reserved.right)<320) return {};
     // 拒绝跨屏铺开、贴靠、原本只是很大的普通窗口。允许数像素不可见边框。
     auto covered=[](RECT r,RECT s) {
         return r.left<=s.left && r.top<=s.top && r.right>=s.right && r.bottom>=s.bottom &&
                s.left-r.left<=24 && s.top-r.top<=24 && r.right-s.right<=24 && r.bottom-s.bottom<=24;
     };
-    if (!covered(visible,screen) || !covered(bounds,screen) || bounds.left>visible.left) return {};
-    bounds.left+=reserved.right-visible.left;
+    if (!covered(visible,screen) || !covered(bounds,screen) ||
+        (right?bounds.right<visible.right:bounds.left>visible.left)) return {};
+    if (right) bounds.right+=reserved.left-visible.right;
+    else bounds.left+=reserved.right-visible.left;
     return bounds;
 }
 
@@ -68,12 +70,19 @@ bool StageSpace::Record::Matches() const {
         MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST)==screen &&
         GetMonitorInfoW(screen,&info) && equal(monitor,info.rcMonitor);
 }
-void StageSpace::Record::Release() const {
-    // 只撤销本程序确实做过、且未被用户或应用再次改变的尺寸。切换屏幕、退出全屏后不改动。
+bool StageSpace::Record::SameEdge(RECT side,bool onRight) const {
+    // 顶底栏或任务栏高度改变不影响侧边预留，只有朝向和靠近窗口的边缘需要比较。
+    return !IsRectEmpty(&side) && onRight==right && (right?reserved.left==side.left:reserved.right==side.right);
+}
+bool StageSpace::Record::Owned() const {
+    // 只更新本程序确实做过、且未被用户或应用再次改变的尺寸。切换屏幕、退出全屏后不改动。
     RECT bounds{};
     if (result==Result::Rejected || !Matches() || !IsWindowVisible(window) || IsIconic(window) ||
-        (GetWindowLongPtrW(window,GWL_STYLE)&frameStyle)!=style || !GetWindowRect(window,&bounds)) return;
-    if (equal(bounds,fitted) || (result==Result::Pending && equal(bounds,original))) apply(window,original);
+        (GetWindowLongPtrW(window,GWL_STYLE)&frameStyle)!=style || !GetWindowRect(window,&bounds)) return false;
+    return equal(bounds,fitted) || (result==Result::Pending && (equal(bounds,original) || equal(bounds,previous)));
+}
+void StageSpace::Record::Release() const {
+    if (Owned()) apply(window,original);
 }
 void StageSpace::Restore() {
     for (const auto& record:managed_) record.Release();
@@ -89,17 +98,34 @@ UINT StageSpace::RecheckDelay(HWND window) const {
     const auto age=GetTickCount64()-it->sent;
     return age<15 || age>=240 ? 16u : static_cast<UINT>(256-age);
 }
+bool StageSpace::Retarget(Record& record,RECT reserved,bool right) {
+    // 已经缩过的全屏窗口直接从原始可见边框计算新目标。换边时只改一次尺寸。
+    const auto target=Frame(record.monitor,reserved,record.original,record.visible,right);
+    if (IsRectEmpty(&target) || !record.Owned() || !eligible(record.window) ||
+        !apply(record.window,target)) return false;
+    ++changes_;
+    record.previous=record.fitted;
+    record.fitted=target;
+    record.reserved=reserved;
+    record.right=right;
+    record.sent=GetTickCount64();
+    RECT bounds{};
+    record.result=GetWindowRect(record.window,&bounds) && equal(bounds,target)?Result::Fitted:Result::Pending;
+    return true;
+}
 void StageSpace::Reconcile(const BarSpace& bars) {
-    std::erase_if(managed_,[&](const auto& record) {
-        if (!record.Matches()) return true;
-        const auto left=bars.Left(record.screen);
-        if (!IsRectEmpty(&left) && record.reserved.right==left.right) return false;
-        record.Release();
-        return true;
-    });
+    for (auto it=managed_.begin();it!=managed_.end();) {
+        if (it->Matches()) {
+            const auto side=bars.Side(it->screen);
+            const bool right=bars.Right(it->screen);
+            if (it->SameEdge(side,right) || Retarget(*it,side,right)) {++it;continue;}
+            it->Release();
+        }
+        it=managed_.erase(it);
+    }
 }
 
-StageSpace::Result StageSpace::Fit(HWND window,DWORD pid,HMONITOR screen,RECT reserved,bool fullscreen) {
+StageSpace::Result StageSpace::Fit(HWND window,DWORD pid,HMONITOR screen,RECT reserved,bool fullscreen,bool right) {
     DWORD owner{};
     const auto thread=GetWindowThreadProcessId(window,&owner);
     if (!window || !pid || !thread || owner!=pid || !screen || IsRectEmpty(&reserved) ||
@@ -112,10 +138,15 @@ StageSpace::Result StageSpace::Fit(HWND window,DWORD pid,HMONITOR screen,RECT re
     const auto it=std::ranges::find(managed_,window,&Record::window);
     if (it!=managed_.end()) {
         if (it->pid==pid && it->thread==thread && it->screen==screen && it->style==style &&
-            equal(it->monitor,monitor.rcMonitor) && it->reserved.right==reserved.right) {
-            if (equal(it->fitted,bounds)) return it->result=Result::Fitted;
-            if (fullscreen && equal(it->original,bounds)) {
+            equal(it->monitor,monitor.rcMonitor)) {
+            if (!it->SameEdge(reserved,right)) {
+                if (Retarget(*it,reserved,right)) return it->result;
+                it->Release();
+            } else if (equal(it->fitted,bounds)) return it->result=Result::Fitted;
+            else if ((fullscreen && equal(it->original,bounds)) ||
+                     (it->result==Result::Pending && equal(it->previous,bounds))) {
                 if (it->result==Result::Pending && GetTickCount64()-it->sent<240) return Result::Pending;
+                if (!equal(it->original,bounds)) it->Release();
                 // 自绘窗口会主动把自己铺回整屏。不能与它互相抢尺寸、反复触发位置事件。
                 if (it->result!=Result::Rejected) ++rejections_;
                 return it->result=Result::Rejected;
@@ -127,12 +158,12 @@ StageSpace::Result StageSpace::Fit(HWND window,DWORD pid,HMONITOR screen,RECT re
     RECT visible{};
     if (FAILED(DwmGetWindowAttribute(window,DWMWA_EXTENDED_FRAME_BOUNDS,&visible,sizeof(visible))))
         visible=bounds;
-    const auto target=Frame(monitor.rcMonitor,reserved,bounds,visible);
+    const auto target=Frame(monitor.rcMonitor,reserved,bounds,visible,right);
     if (IsRectEmpty(&target) || GetWindowThreadProcessId(window,&owner)!=thread || owner!=pid)
         return Result::Native;
     std::erase_if(managed_,[](const auto& r){return !r.Matches();});
     if (managed_.size()>=64) return Result::Native;
-    Record rec{window,pid,thread,screen,monitor.rcMonitor,reserved,bounds,target,style,GetTickCount64()};
+    Record rec{window,pid,thread,screen,monitor.rcMonitor,reserved,bounds,visible,target,bounds,style,GetTickCount64(),right};
     if (!apply(window,target)) {
         ++rejections_;
         rec.result=Result::Rejected;

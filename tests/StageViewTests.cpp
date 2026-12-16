@@ -40,7 +40,7 @@ struct PrivateWindow {
     }
 };
 
-void Exercise(int dpi) {
+void Exercise(int dpi,bool right) {
     PrivateWindow sources[]{PrivateWindow(0),PrivateWindow(1),PrivateWindow(2),PrivateWindow(3)};
     PrivateWindow host;
     DockPalette palette;
@@ -48,6 +48,8 @@ void Exercise(int dpi) {
     Model model;
     const auto screen=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
     model.displays={screen};
+    model.stageDisplays={{screen,37,L"测试屏幕"}};
+    if (right) CheckCard(model.SetStagePosition(0,StageSide::Right));
     std::vector<WindowItem> items;
     for (auto& source:sources) {
         const auto key=std::to_wstring(items.size()+1);
@@ -83,8 +85,8 @@ void Exercise(int dpi) {
         CheckCard(stage.Hit({0,0})==-1);
         for (int row=0;row<static_cast<int>(layout.buttons.size());++row) {
             const auto& b=layout.buttons[row];
-            auto expected=PreviewArea(b.box).pixels(dpi);
-            auto badge=BadgeArea(b.box).pixels(dpi);
+            auto expected=PreviewArea(b.box,right).pixels(dpi);
+            auto badge=BadgeArea(b.box,right).pixels(dpi);
             OffsetRect(&expected,at.x,at.y);
             OffsetRect(&badge,at.x,at.y);
             auto actual=position(b.index);
@@ -145,9 +147,35 @@ void Exercise(int dpi) {
         validate(next);
     }
     CheckCard(GetGuiResources(GetCurrentProcess(),GR_GDIOBJECTS)<=resources+2);
-    update(1,true,false);
-    CheckCard(!stage.Moving() && !stage.Overlay() && stage.Hit({10,12})<0);
+    const auto strip=update(1,true,false);
+    CheckCard(!stage.Moving() && stage.Overlay() && stage.Hit({10,12})<0);
+    const auto overlay=stage.Overlay();
+    const auto pixels=strip.bounds.pixels(dpi);
+    const int w=pixels.right,h=pixels.bottom-pixels.top;
+    auto allowed=[&](HWND window,int x,int y) {
+        const auto shape=CreateRectRgn(0,0,0,0);
+        CheckCard(shape && GetWindowRgn(window,shape)!=ERROR);
+        const bool result=PtInRegion(shape,x,y)!=FALSE;
+        DeleteObject(shape);
+        return result;
+    };
+    CheckCard(allowed(host.window,right?w-1:0,1) && !allowed(host.window,right?0:w-1,1));
+    CheckCard(allowed(host.window,0,h/2) && allowed(host.window,w-1,h/2));
+    CheckCard(!allowed(host.window,w,h/2) && !allowed(host.window,-1,h/2));
+    for (int n=0;n<30;++n) {
+        update(n%3,true,false);
+        CheckCard(!stage.Count() && stage.Overlay()==overlay && !stage.Moving());
+    }
     validate(update(1,false));
+    // 横跨接缝的部分同时从缩略图和角标中裁掉。完全展开后恢复原始命中。
+    const auto span=MulDiv(180,dpi,96);
+    stage.Place(host.window,at,span/2);
+    for (auto window:{host.window,stage.Overlay()}) {
+        CheckCard(!allowed(window,right?span*3/4:span/4,MulDiv(48,dpi,96)));
+        CheckCard(allowed(window,right?span/4:span*3/4,MulDiv(48,dpi,96)));
+    }
+    stage.Place(host.window,at,0);
+    CheckCard(allowed(host.window,right?span-1:0,1) && !allowed(host.window,right?0:span-1,1));
     stage.Clear();
     CheckCard(!stage.Count() && !stage.Overlay() && !stage.Moving());
 }
@@ -157,6 +185,5 @@ void TestStageView() {
     BOOL composition{};
     if (FAILED(DwmIsCompositionEnabled(&composition)) || !composition) return;
     GdiScope gdi;
-    Exercise(96);
-    Exercise(192);
+    for (const int dpi:{96,120,144,192}) for (const bool right:{false,true}) Exercise(dpi,right);
 }

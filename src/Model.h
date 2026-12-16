@@ -50,16 +50,17 @@ struct Button {
     bool operator==(const Button&) const = default;
 };
 
-Box PreviewArea(Box card);
-Box BadgeArea(Box card);
+Box PreviewArea(Box card,bool right=false);
+Box BadgeArea(Box card,bool right=false);
 
 struct Layout {
     Box bounds; // 工作区内的逻辑坐标，各控件位置相对本窗口。
     Box viewport;
     std::vector<Button> buttons;
     int offset{}, maxOffset{}, columns{}, zone{}, count{};
-    bool collapsed{};
+    bool collapsed{},rightRail{};
     int Hit(int x, int y) const;
+    POINT RailPosition(RECT band,int dpi,double shown=1.) const;
     bool operator==(const Layout&) const = default;
 };
 
@@ -87,6 +88,8 @@ struct DockDrop {
     bool operator==(const DockDrop&) const=default;
 };
 
+enum class StageSide { Auto,Left,Right };
+
 struct Model {
     int width = 1280, height = 780;
     int dockBottom{};
@@ -104,6 +107,11 @@ struct Model {
     std::vector<HMONITOR> displays;
     std::vector<StageDisplay> stageDisplays;
     std::set<std::uint64_t> useFullWidth;
+    std::map<std::uint64_t,StageSide> stageSides;
+    StageSide StagePosition(size_t i) const;
+    bool SetStagePosition(size_t i,StageSide side);
+    bool StageOnRight(size_t i) const;
+    int SharedEdge(size_t i,bool right) const;
     bool ReserveStage(size_t i) const {
         return i<stageDisplays.size() && stageDisplays[i].key && !useFullWidth.contains(stageDisplays[i].key);
     }

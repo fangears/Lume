@@ -11,6 +11,7 @@ namespace {
 constexpr wchar_t ownerKey[] = L"Lume.ShellVisibility.Owner.2";
 constexpr wchar_t bottomKey[] = L"Lume.ShellVisibility.Bottom.3";
 constexpr wchar_t leftKey[] = L"Lume.ShellVisibility.Left.5";
+constexpr wchar_t rightKey[] = L"Lume.ShellVisibility.Right.8";
 constexpr std::wstring_view guardPrefix = L"--shell-guard=";
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
 
@@ -75,7 +76,7 @@ bool Owns(HWND window, DWORD pid) {
 struct InsetChange {
     HMONITOR screen;
     RECT before;
-    LONG delta;
+    LONG leftDelta,rightDelta;
     DWORD shell;
 
     static BOOL CALLBACK Follow(HWND h,LPARAM param) {
@@ -98,41 +99,42 @@ struct InsetChange {
         const int tolerance=MulDiv(16,static_cast<int>(GetDpiForWindow(h)),96);
         if (std::abs(rect.left-area.left)>tolerance || std::abs(rect.right-area.right)>tolerance ||
             std::abs(rect.top-area.top)>tolerance || std::abs(rect.bottom-area.bottom)>tolerance) return TRUE;
-        const LONG left=rect.left+change.delta;
-        if (rect.right-left>=320 && IsZoomed(h) && !IsIconic(h) && ProcessOf(h)==pid)
-            SetWindowPos(h,nullptr,left,rect.top,rect.right-left,rect.bottom-rect.top,
+        const LONG left=rect.left+change.leftDelta,right=rect.right+change.rightDelta;
+        if (right-left>=320 && IsZoomed(h) && !IsIconic(h) && ProcessOf(h)==pid)
+            SetWindowPos(h,nullptr,left,rect.top,right-left,rect.bottom-rect.top,
                          SWP_ASYNCWINDOWPOS|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER);
         return TRUE;
     }
 };
 
-// 保存本程序添加的宽度。别的工具已占用左边或屏幕已变动时不能挪动它的工作区。
-bool SetInset(HWND bar,HMONITOR screen,LONG pixels) {
+// 切换方向时先记录新边，再一次性更新工作区，最后撤掉旧边记录。
+// 即使中途退出，保护进程仍能按实际符合记录的边界恢复。
+bool SetInset(HWND bar,HMONITOR screen,LONG pixels,bool right=false) {
     MONITORINFO info{sizeof(info)};
-    const auto saved=static_cast<LONG>(reinterpret_cast<ULONG_PTR>(GetPropW(bar,leftKey)));
-    if (!pixels && !saved) return true;
+    const auto leftWidth=static_cast<LONG>(reinterpret_cast<ULONG_PTR>(GetPropW(bar,leftKey)));
+    const auto rightWidth=static_cast<LONG>(reinterpret_cast<ULONG_PTR>(GetPropW(bar,rightKey)));
+    if (!pixels && !leftWidth && !rightWidth) return true;
     if (!screen || !GetMonitorInfoW(screen,&info) || MonitorFromWindow(bar,MONITOR_DEFAULTTONULL)!=screen)
         return false;
-    const auto current=info.rcWork.left-info.rcMonitor.left;
-    if (current && current!=saved) {
-        RemovePropW(bar,leftKey);
-        return !pixels;
-    }
-    if (pixels<0 || (pixels && pixels>info.rcWork.right-info.rcMonitor.left-320)) return false;
-    if (current==pixels) {
-        if (!pixels) RemovePropW(bar,leftKey);
-        return true;
-    }
-    if (pixels && !SetPropW(bar,leftKey,Marker(pixels))) return false;
-    auto work=info.rcWork;
-    work.left=info.rcMonitor.left+pixels;
-    if (!SystemParametersInfoW(SPI_SETWORKAREA,0,&work,0)) {
-        if (saved) SetPropW(bar,leftKey,Marker(saved));
-        else RemovePropW(bar,leftKey);
+    auto work=ShellVisibility::InsetArea(info,leftWidth,rightWidth,pixels,right);
+    if (IsRectEmpty(&work)) return false;
+    const auto key=right?rightKey:leftKey;
+    const auto saved=right?rightWidth:leftWidth;
+    const bool record=pixels && pixels!=saved;
+    if (record && !SetPropW(bar,key,Marker(pixels))) return false;
+    const bool changed=!EqualRect(&info.rcWork,&work);
+    if (changed && !SystemParametersInfoW(SPI_SETWORKAREA,0,&work,0)) {
+        if (record) {
+            if (saved) SetPropW(bar,key,Marker(saved));
+            else RemovePropW(bar,key);
+        }
         return false;
     }
-    if (!pixels) RemovePropW(bar,leftKey);
-    const InsetChange change{screen,info.rcWork,pixels-current,ProcessOf(GetShellWindow())};
+    if (leftWidth && (!pixels || right)) RemovePropW(bar,leftKey);
+    if (rightWidth && (!pixels || !right)) RemovePropW(bar,rightKey);
+    if (!changed) return true;
+    const InsetChange change{screen,info.rcWork,work.left-info.rcWork.left,work.right-info.rcWork.right,
+                             ProcessOf(GetShellWindow())};
     EnumWindows(InsetChange::Follow,reinterpret_cast<LPARAM>(&change));
     return true;
 }
@@ -332,8 +334,27 @@ HWND ShellVisibility::Anchor(HMONITOR screen) const {
     return nullptr;
 }
 
-bool ShellVisibility::Inset(HWND bar,HMONITOR screen,LONG pixels) {
-    return Owns(bar,GetCurrentProcessId()) && SetInset(bar,screen,pixels);
+RECT ShellVisibility::InsetArea(const MONITORINFO& info,LONG savedLeft,LONG savedRight,LONG pixels,bool right) {
+    auto work=info.rcWork;
+    const auto& screen=info.rcMonitor;
+    if (pixels<0 || IsRectEmpty(&screen) || IsRectEmpty(&work)) return {};
+    // 保留其他工具新增的边距和副屏底边。零宽度只撤销本程序仍拥有的预留。
+    if (savedLeft>0 && work.left-screen.left==savedLeft) work.left=screen.left;
+    if (savedRight>0 && screen.right-work.right==savedRight) work.right=screen.right;
+    if (!pixels) return work;
+    if (pixels>work.right-work.left-320) return {};
+    if (right) {
+        if (work.right!=screen.right) return {};
+        work.right-=pixels;
+    } else {
+        if (work.left!=screen.left) return {};
+        work.left+=pixels;
+    }
+    return work;
+}
+
+bool ShellVisibility::Inset(HWND bar,HMONITOR screen,LONG pixels,bool right) {
+    return Owns(bar,GetCurrentProcessId()) && SetInset(bar,screen,pixels,right);
 }
 
 void ShellVisibility::SyncWorkArea() const {

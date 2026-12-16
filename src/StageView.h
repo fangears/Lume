@@ -63,9 +63,11 @@ private:
     int dpi_{96},skip_{-1},overlaySkip_{};
     POINT position_{};
     RECT placed_{};
-    bool visible_{},collapsed_{};
+    bool visible_{},collapsed_{},right_{};
     int lastHot_{-1},lastPress_{-1};
     void Compose(PointerState pointer,DockPalette& palette,bool sample);
+    RECT Grip() const;
+    void DrawGrip();
     void Build(HWND host,const Layout& layout,const Model& m,int dpi,int newY=0,bool animate=false);
     void Update(Card& card);
     bool Mix(const Transition::Blend& next,bool& shape);

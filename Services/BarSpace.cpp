@@ -39,13 +39,16 @@ bool Query(HWND window, UINT edge, const MONITORINFO& monitor, const RECT& previ
     return !IsRectEmpty(&area);
 }
 
-// 只补偿本屏已有的左栏。顶底栏横向铺满，左栏只占用两者之间的区域。
-void IncludeLeft(RECT& area,const MONITORINFO& info,const RECT& previous) {
+// 只补偿本屏已预留的那一边。顶底栏横向铺满，侧栏只占用两者之间的区域。
+void IncludeSide(RECT& area,const MONITORINFO& info,const RECT& previous,bool right) {
     if (IsRectEmpty(&previous) || previous.left<info.rcMonitor.left || previous.right>info.rcMonitor.right)
         return;
     const LONG own=previous.right-previous.left;
-    if (area.left-info.rcMonitor.left>=own &&
-        IncludesPrevious(area.left,info.rcWork.left,previous.left,previous.right)) area.left-=own;
+    if (right) {
+        if (info.rcMonitor.right-area.right>=own &&
+            IncludesPrevious(area.right,info.rcWork.right,previous.right,previous.left)) area.right+=own;
+    } else if (area.left-info.rcMonitor.left>=own &&
+               IncludesPrevious(area.left,info.rcWork.left,previous.left,previous.right)) area.left-=own;
 }
 
 // 仅当隐藏任务栏紧邻程序坞时可以共用。其他应用已预留的位置应保持空闲。
@@ -71,19 +74,24 @@ LONG SharedBottom(const RECT& screen, LONG edge, bool hidden) {
 
 BarSpace::~BarSpace() { Restore(); }
 
-RECT BarSpace::Left(HMONITOR screen) const {
-    const auto found=std::ranges::find(left_,screen,&Slot::screen);
-    return found==left_.end()?RECT{}:found->accepted;
+RECT BarSpace::Side(HMONITOR screen) const {
+    const auto found=std::ranges::find(sides_,screen,&Slot::screen);
+    return found==sides_.end()?RECT{}:found->accepted;
+}
+bool BarSpace::Right(HMONITOR screen) const {
+    const auto found=std::ranges::find(sides_,screen,&Slot::screen);
+    return found!=sides_.end() && found->right && !IsRectEmpty(&found->accepted);
 }
 
-RECT BarSpace::LeftRequest::Proposal(const MONITORINFO& info, RECT available,
+RECT BarSpace::SideRequest::Proposal(const MONITORINFO& info, RECT available,
                                      const RECT& previous, int dpi) const {
     RECT area{};
     if (!screen || width<=0 || dpi<=0 || !IntersectRect(&area,&available,&info.rcMonitor)) return {};
-    IncludeLeft(area,info,previous);
+    IncludeSide(area,info,previous,right);
     const LONG pixels=MulDiv(width,dpi,96);
     if (pixels<=0 || pixels>=area.right-area.left) return {};
-    area.right=area.left+pixels;
+    if (right) area.left=area.right-pixels;
+    else area.right=area.left+pixels;
     return area;
 }
 
@@ -105,7 +113,7 @@ LRESULT CALLBACK BarSpace::Procedure(HWND window, UINT msg, WPARAM w, LPARAM l) 
         constexpr UINT stationary = SWP_NOMOVE | SWP_NOSIZE;
         const auto registered=[window](const Slot& slot){return slot.window==window && slot.registered;};
         if ((pos->flags & stationary) != stationary && (registered(self->menu_) ||
-            registered(self->dock_) || std::ranges::any_of(self->left_,registered))) {
+            registered(self->dock_) || std::ranges::any_of(self->sides_,registered))) {
             auto data = Data(window);
             SHAppBarMessage(ABM_WINDOWPOSCHANGED, &data);
         }
@@ -171,11 +179,11 @@ bool BarSpace::Position(Slot& slot, UINT edge, const RECT& proposed) {
     return true;
 }
 
-void BarSpace::ApplyLeft(const LeftRequest& request,HMONITOR primary,int dpi) {
-    const auto found=std::ranges::find(left_,request.screen,&Slot::screen);
+void BarSpace::ApplySide(const SideRequest& request,HMONITOR primary,int dpi) {
+    const auto found=std::ranges::find(sides_,request.screen,&Slot::screen);
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(request.screen,&info)) {
-        if (found!=left_.end()) Release(*found);
+        if (found!=sides_.end()) Release(*found);
         return;
     }
     if (request.screen!=primary) {
@@ -185,25 +193,36 @@ void BarSpace::ApplyLeft(const LeftRequest& request,HMONITOR primary,int dpi) {
     }
     const LONG pixels=MulDiv(request.width,dpi,96);
     if (pixels<=0 || pixels>=info.rcMonitor.right-info.rcMonitor.left) {
-        if (found!=left_.end()) Release(*found);
+        if (found!=sides_.end()) Release(*found);
         return;
     }
-    auto& slot=found==left_.end()?left_.emplace_back():*found;
+    auto& slot=found==sides_.end()?sides_.emplace_back():*found;
     // 系统任务栏隐藏时，动态注册、注销应用栏会让资源管理器在所有屏幕上重建任务栏。
-    // 优先仅更新本屏工作区。有其他左侧工具栏或无法保护恢复时仍交给系统协商。
-    if (!slot.window && request.anchor && ShellVisibility::Inset(request.anchor,request.screen,pixels)) {
+    // 优先仅更新本屏工作区。有其他同侧工具栏或无法保护恢复时仍交给系统协商。
+    if (!slot.window && request.anchor && ShellVisibility::Inset(request.anchor,request.screen,pixels,request.right)) {
         slot.anchor=request.anchor;
         slot.screen=request.screen;
         slot.display=info.rcMonitor;
+        slot.right=request.right;
         slot.accepted=info.rcWork;
-        slot.accepted.left=info.rcMonitor.left;
-        slot.accepted.right=info.rcMonitor.left+pixels;
+        if (request.right) {
+            slot.accepted.right=info.rcMonitor.right;
+            slot.accepted.left=slot.accepted.right-pixels;
+        } else {
+            slot.accepted.left=info.rcMonitor.left;
+            slot.accepted.right=slot.accepted.left+pixels;
+        }
         return;
     }
-    if (slot.anchor) Release(slot);
+    if (slot.anchor) {
+        Release(slot);
+        if (!GetMonitorInfoW(request.screen,&info)) return;
+    }
+    slot.right=request.right;
+    const UINT edge=request.right?ABE_RIGHT:ABE_LEFT;
     RECT area{};
     if (!Register(slot,request.screen,info.rcMonitor) ||
-        !Query(slot.window,ABE_LEFT,info,slot.accepted,area)) {
+        !Query(slot.window,edge,info,slot.accepted,area)) {
         Release(slot);
         return;
     }
@@ -212,12 +231,12 @@ void BarSpace::ApplyLeft(const LeftRequest& request,HMONITOR primary,int dpi) {
         area.bottom=std::min(area.bottom,bottom_.top);
     }
     const auto proposed=request.Proposal(info,area,slot.accepted,dpi);
-    if (IsRectEmpty(&proposed) || !Position(slot,ABE_LEFT,proposed) ||
+    if (IsRectEmpty(&proposed) || !Position(slot,edge,proposed) ||
         slot.accepted.right-slot.accepted.left!=proposed.right-proposed.left) Release(slot);
 }
 
 bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
-                     std::span<const LeftRequest> left) {
+                     std::span<const SideRequest> sides) {
     if (busy_ || !target || !message || dpi <= 0) return false;
     const auto primary=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO monitor{};
@@ -228,21 +247,24 @@ bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
     pending_ = false;
     busy_ = true;
     // 先移除失效占位，再协商其他边。变更单屏的请求无需注销其他显示器。
-    const auto wanted=[&](HMONITOR screen) -> const LeftRequest* {
-        const auto it=std::find_if(left.rbegin(),left.rend(),[&](const auto& r){return r.screen==screen;});
-        return it==left.rend() || it->width<=0 ? nullptr : &*it;
+    const auto wanted=[&](HMONITOR screen) -> const SideRequest* {
+        const auto it=std::find_if(sides.rbegin(),sides.rend(),[&](const auto& r){return r.screen==screen;});
+        return it==sides.rend() || it->width<=0 ? nullptr : &*it;
     };
-    for (auto& slot:left_) {
+    for (auto& slot:sides_) {
         MONITORINFO current{sizeof(current)};
         const auto request=wanted(slot.screen);
-        if (!request || (slot.anchor && slot.anchor!=request->anchor) || !GetMonitorInfoW(slot.screen,&current) ||
+        // 应用栏需先注销旧边。隐藏任务栏则保留锚点，左右边界可在一次系统调用中同时换位。
+        if (!request || (slot.window && slot.right!=request->right) ||
+            (slot.anchor && slot.anchor!=request->anchor) || !GetMonitorInfoW(slot.screen,&current) ||
             !EqualRect(&current.rcMonitor,&slot.display)) Release(slot);
     }
     if (menu_.window && (menu_.screen!=primary || !EqualRect(&menu_.display,&monitor.rcMonitor))) {
         Release(dock_);
         Release(menu_);
     }
-    const auto oldLeft=Left(primary);
+    const auto oldSide=Side(primary);
+    const bool oldRight=Right(primary);
     RECT menu{}, dock{};
     if (!Register(menu_,primary,monitor.rcMonitor) || !Register(dock_,primary,monitor.rcMonitor) ||
         !Query(menu_.window, ABE_TOP, monitor, menu_.accepted, menu) ||
@@ -250,8 +272,8 @@ bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
         Restore();
         return false;
     }
-    IncludeLeft(menu,monitor,oldLeft);
-    IncludeLeft(dock,monitor,oldLeft);
+    IncludeSide(menu,monitor,oldSide,oldRight);
+    IncludeSide(dock,monitor,oldSide,oldRight);
     const LONG height = MulDiv(68, dpi, 96);
     const LONG shared = SharedBottom(monitor.rcMonitor, dock.bottom, systemHidden);
     menu.bottom = menu.top + MulDiv(28, dpi, 96);
@@ -264,12 +286,12 @@ bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
     bottom_ = IsRectEmpty(&dock_.accepted) ? dock : dock_.accepted;
     bottom_.bottom = std::min(monitor.rcMonitor.bottom, bottom_.bottom + shared);
     bottom_.top = bottom_.bottom - height;
-    IncludeLeft(top_,monitor,oldLeft);
-    IncludeLeft(bottom_,monitor,oldLeft);
-    for (const auto& request:left) {
-        if (request.screen && wanted(request.screen)==&request) ApplyLeft(request,primary,dpi);
+    IncludeSide(top_,monitor,oldSide,oldRight);
+    IncludeSide(bottom_,monitor,oldSide,oldRight);
+    for (const auto& request:sides) {
+        if (request.screen && wanted(request.screen)==&request) ApplySide(request,primary,dpi);
     }
-    std::erase_if(left_,[](const auto& s){return !s.window && !s.anchor;});
+    std::erase_if(sides_,[](const auto& s){return !s.window && !s.anchor;});
     busy_ = false;
     return true;
 }
@@ -278,8 +300,8 @@ void BarSpace::Restore() {
     busy_ = true;
     target_ = nullptr;
     pending_ = false;
-    for (auto& slot:left_) Release(slot);
-    left_.clear();
+    for (auto& slot:sides_) Release(slot);
+    sides_.clear();
     Release(dock_);
     Release(menu_);
     top_ = bottom_ = {};

@@ -220,15 +220,16 @@ void App::WorkArea(bool provisional) {
     if (!animations_) StopTransition();
     model_.displays.clear();
     EnumDisplayMonitors(nullptr,nullptr,monitorList,reinterpret_cast<LPARAM>(&model_.displays));
-    std::vector<BarSpace::LeftRequest> requests;
+    std::vector<BarSpace::SideRequest> requests;
     model_.stageDisplays.clear();
+    for (size_t i=0;i<model_.displays.size();++i)
+        model_.stageDisplays.push_back(StageDisplay::Describe(model_.displays[i],static_cast<int>(i)));
     for (size_t i=0;i<model_.displays.size();++i) {
         const auto screen=model_.displays[i];
-        model_.stageDisplays.push_back(StageDisplay::Describe(screen,static_cast<int>(i)));
         auto* rail=i?RailFor(screen):&rail_;
         const bool pinned=rail?rail->strip.pinned:rail_.strip.pinned;
         if (model_.stageMode && pinned && model_.ReserveStage(i))
-            requests.push_back({screen,StageSpace::width,shell_.Anchor(screen)});
+            requests.push_back({screen,StageSpace::width,shell_.Anchor(screen),model_.StageOnRight(i)});
     }
     reserved_=provisional || bars_.Apply(board_.hwnd,barChanged,dpi_,model_.systemHidden,requests);
     if (!provisional) {
@@ -238,9 +239,13 @@ void App::WorkArea(bool provisional) {
     MONITORINFO monitor{sizeof(monitor)};
     GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&monitor);
     work_=monitor.rcWork;
-    // 应用布局遵循系统工作区，微光本身的预览、菜单和程序坞仍使用原始左边界。
-    const auto left=bars_.Left(model_.displays.empty()?nullptr:model_.displays.front());
-    if (!IsRectEmpty(&left)) work_.left=left.left;
+    // 外部应用遵循系统工作区。预览、菜单和程序坞按未预留侧栏时的宽度定位。
+    const auto primary=model_.displays.empty()?nullptr:model_.displays.front();
+    const auto side=bars_.Side(primary);
+    if (!IsRectEmpty(&side)) {
+        if (bars_.Right(primary)) work_.right=side.right;
+        else work_.left=side.left;
+    }
     menuBounds_=bars_.Top();
     dockBounds_=bars_.Bottom();
     if (provisional) {
@@ -285,6 +290,22 @@ void App::ToggleReserve(size_t index) {
     }
     Changed(false);
     UpdateStageSpace();
+}
+
+void App::SetStageSide(size_t index,StageSide side) {
+    const bool before=model_.StageOnRight(index);
+    if (!model_.SetStagePosition(index,side)) return;
+    Changed(false);
+    if (before==model_.StageOnRight(index)) return;
+    auto* rail=RailFor(model_.stageDisplays[index].screen);
+    if (!rail || !rail->hwnd) return;
+    if (stage_.Enabled() && rail->strip.pinned && model_.ReserveStage(index)) UpdateStageSpace();
+    else {
+        // 没有占位时，仅重排本屏的预览。切换位置不改变展开、常驻和全屏预留偏好。
+        RenderRail(*rail,true);
+        if (!index) RenderZones();
+        AutoRails();
+    }
 }
 
 // 系统回调在注册线程上执行，聚合同一操作引发的一组变化，不轮询。
@@ -449,13 +470,13 @@ void App::RefreshWindows(bool force) {
         ? click.Match(fg,GetTickCount()) : nullptr;
     const bool nativeFull=windows_.IsFullScreen();
     const auto current=fg?MonitorFromWindow(fg,MONITOR_DEFAULTTONULL):nullptr;
-    const auto left=bars_.Left(current);
+    const auto side=bars_.Side(current);
     auto result=StageSpace::Result::Native;
-    if (current && !IsRectEmpty(&left) && !shellFocused && !switchingSpace_ && !active_ &&
+    if (current && !IsRectEmpty(&side) && !shellFocused && !switchingSpace_ && !active_ &&
         (nativeFull || stageSpace_.Count())) {
         DWORD pid{};
         if (GetWindowThreadProcessId(fg,&pid) && pid!=GetCurrentProcessId() && fg==GetForegroundWindow())
-            result=stageSpace_.Fit(fg,pid,current,left,nativeFull);
+            result=stageSpace_.Fit(fg,pid,current,side,nativeFull,bars_.Right(current));
     }
     if (result==StageSpace::Result::Pending) SetTimer(board_.hwnd,FullscreenSettled,stageSpace_.RecheckDelay(fg),nullptr);
     else KillTimer(board_.hwnd,FullscreenSettled);
@@ -463,8 +484,15 @@ void App::RefreshWindows(bool force) {
     const auto screen=nativeFull || fitted ? current : nullptr;
     const bool fullscreen=screen==MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
     const bool surfaceChange=nowDesktop!=desktopFront_ || screen!=fullScreenMonitor_ || fitted!=fullScreenFitted_;
+    if (screen && !fitted && (screen!=fullScreenMonitor_ || fullScreenFitted_) && !active_) {
+        StopTransition(screen);
+        // 允许覆盖侧栏的全屏窗口只保留感应条，悬停仍可临时查看应用。
+        if (auto* s=RailFor(screen)) {
+            ArmRail(*s,false);
+            s->strip.slide.duration=0;
+        }
+    }
     fullScreenFitted_=fitted;
-    if (screen && !fitted && screen!=fullScreenMonitor_) StopTransition(screen);
     fullScreenMonitor_=screen;
     if (nowDesktop && !desktopFront_) model_.selectedFile.clear();
     desktopFront_=nowDesktop;
@@ -597,11 +625,19 @@ void App::Move(Surface& s,POINT p) {
         DragMotion(p);
         return;
     }
-    if (!s.tracking) {
+    const bool entering=!s.tracking;
+    if (entering) {
         TRACKMOUSEEVENT tracking{sizeof(tracking),TME_LEAVE,s.hwnd,0};
         s.tracking=!!TrackMouseEvent(&tracking);
-        if (s.view==View::Rail && s.layout.collapsed)
-            SetTimer(s.hwnd,RailHover,65,nullptr);
+    }
+    if (s.view==View::Rail && s.layout.collapsed && (entering || s.edgeLatched)) {
+        // 窗口在静止的光标下重新收起也会产生移动消息。只有真正移入才再次触发。
+        POINT at=p;
+        ClientToScreen(s.hwnd,&at);
+        if (!s.edgeLatched || at.x!=s.edgeAt.x || at.y!=s.edgeAt.y) {
+            s.edgeLatched=false;
+            SetTimer(s.hwnd,RailHover,36,nullptr);
+        }
     }
     if (s.view==View::Rail) KillTimer(s.hwnd,RailLeave);
     int i=IndexAt(s,p);
@@ -796,13 +832,15 @@ void App::Benchmark(bool status) {
         GetWindowRect(dock_.hwnd,&dock);
         int visible{},folded{};
         size_t thumbnails{},rails{},cards{},buffer=dock_.glass.BufferBytes();
-        unsigned mask{},activeCards{},populatedMask{},reserveMask{},preferenceMask{};
+        unsigned mask{},activeCards{},populatedMask{},reserveMask{},preferenceMask{},sideMask{},edgeMask{};
         EachRail([&](Surface& s) {
             const auto pos=std::ranges::find(model_.displays,s.band.screen)-model_.displays.begin();
             if (pos>=0 && pos<32) {
-                const auto left=bars_.Left(s.band.screen);
-                if (!IsRectEmpty(&left)) reserveMask|=1u<<pos;
+                const auto side=bars_.Side(s.band.screen);
+                if (!IsRectEmpty(&side)) reserveMask|=1u<<pos;
                 if (model_.ReserveStage(pos)) preferenceMask|=1u<<pos;
+                if (model_.StageOnRight(pos)) sideMask|=1u<<pos;
+                if (s.layout.collapsed && s.layout.count && IsWindowVisible(s.hwnd)) edgeMask|=1u<<pos;
             }
             if (s.layout.count && pos<32) populatedMask|=1u<<pos;
             thumbnails+=s.strip.Count();
@@ -866,6 +904,7 @@ void App::Benchmark(bool status) {
                 static_cast<int>(model_.desktopAction),model_.trayItems.size(),static_cast<int>(trayIcons),
                 static_cast<int>(originals),trayService_.CanExpand(),shell_.Peeking());
         fprintf(output,R"("railMask":%u,"populatedMask":%u,"activeCards":%u,)",mask,populatedMask,activeCards);
+        fprintf(output,R"("sideMask":%u,"edgeMask":%u,)",sideMask,edgeMask);
         fprintf(output,R"("reserveMask":%u,"preferredMask":%u,"fullscreenFitted":%d,"fits":%u,"refused":%u,)",
                 reserveMask,preferenceMask,fullScreenFitted_,stageSpace_.Changes(),stageSpace_.Rejections());
         fprintf(output,R"("stageScreens":%zu,"rails":%zu,"cards":%zu,)",sideRails_.size()+1,rails,cards);
@@ -933,7 +972,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         }
         if (s.view==View::Dock) AimDock(s);
         if (s.view==View::Rail) {
-            KillTimer(s.hwnd,RailHover);
+            if (s.layout.collapsed) s.edgeLatched=false;
+            else KillTimer(s.hwnd,RailHover);
             if (s.strip.open) SetTimer(s.hwnd,RailLeave,480,nullptr);
         }
         return 0;

@@ -54,6 +54,54 @@ void CheckPage(const Layout& page,int height) {
     }
 }
 
+void CheckSides(HMONITOR a,HMONITOR b,HMONITOR c) {
+    Model m;
+    m.displays={a,b};
+    m.stageDisplays={{a,31,L"主屏",{0,0,2560,1080}},{b,32,L"屏幕 2",{2560,-990,4480,2082}}};
+    m.SetWindows({Window(1,a),Window(2,b)});
+    CheckScreen(!m.StageOnRight(0) && m.StageOnRight(1));
+    CheckScreen(m.SharedEdge(1,false)==1080 && !m.SharedEdge(1,true));
+    const auto left=m.Rail(true,a,800),right=m.Rail(true,b,800);
+    CheckScreen(left.count==1 && right.count==1 && !left.rightRail && right.rightRail);
+    auto l=left.buttons.front().box,r=right.buttons.front().box;
+    CheckScreen(PreviewArea(l).x+PreviewArea(r,true).right()==right.bounds.w);
+    CheckScreen(BadgeArea(l).x+BadgeArea(r,true).right()==right.bounds.w);
+    for (const int dpi:{96,120,144,192}) {
+        const auto width=MulDiv(right.bounds.w,dpi,96);
+        for (const auto band:{RECT{2560,-990,4480,2082},RECT{-1920,-360,0,1080}}) {
+            CheckScreen(right.RailPosition(band,dpi).x+width==band.right);
+            CheckScreen(right.RailPosition(band,dpi,0).x==band.right);
+            CheckScreen(left.RailPosition(band,dpi,0).x+width==band.left);
+            for (int t=0;t<=100;++t) {
+                const auto p=left.RailPosition(band,dpi,t/100.),q=right.RailPosition(band,dpi,t/100.);
+                CheckScreen(p.y==q.y && p.x+width-band.left==band.right-q.x);
+            }
+        }
+    }
+    const auto sensor=m.Rail(false,b,800);
+    CheckScreen(sensor.rightRail && sensor.bounds.h>600 && sensor.bounds.y>0 && sensor.bounds.bottom()<800);
+    CheckScreen(m.SetStagePosition(1,StageSide::Left));
+    auto seam=m.Rail(false,b,800);
+    CheckScreen(!seam.rightRail && seam.bounds.w>sensor.bounds.w && seam.bounds.h==sensor.bounds.h);
+    CheckScreen(m.SetStagePosition(1,StageSide::Auto));
+    // 不得按屏幕编号或左右顺序缓存自动选择。重连、转向或三屏夹在中间时重新计算。
+    m.stageDisplays[1].bounds={-1920,0,0,1080};
+    CheckScreen(m.StageOnRight(0) && !m.StageOnRight(1));
+    m.stageDisplays.push_back({c,33,L"屏幕 3",{2560,100,4480,700}});
+    CheckScreen(m.StageOnRight(0) && m.StageOnRight(2));
+    m.stageDisplays[1].bounds={-1920,-1080,0,0};
+    CheckScreen(!m.StageOnRight(0) && !m.StageOnRight(1) && !m.SharedEdge(0,false));
+    m.stageDisplays[2].bounds={0,1080,2560,2160};
+    CheckScreen(!m.StageOnRight(0) && !m.StageOnRight(2));
+    m.stageDisplays[1].key=0;
+    CheckScreen(!m.SetStagePosition(1,StageSide::Right) && m.stageSides.empty());
+    const auto before=m.Zones().front().bounds;
+    CheckScreen(m.SetStagePosition(0,StageSide::Right));
+    CheckScreen(m.Zones().front().bounds.x==m.width-before.right());
+    m.zones.at(1).placement=before;
+    CheckScreen(m.Zones().front().bounds==before);
+}
+
 void CheckLocalFront(HMONITOR a,HMONITOR b,HMONITOR c,bool automatic) {
     Model m;
     m.displays={a,b,c};
@@ -145,6 +193,7 @@ void TestScreenLayout() {
     const auto first=reinterpret_cast<HMONITOR>(UINT_PTR{1});
     const auto second=reinterpret_cast<HMONITOR>(UINT_PTR{2});
     const auto third=reinterpret_cast<HMONITOR>(UINT_PTR{3});
+    CheckSides(first,second,third);
     for (bool automatic:{false,true}) CheckLocalFront(first,second,third,automatic);
     Model m;
     m.dockScreens=false;
@@ -255,12 +304,13 @@ void TestScreenLayout() {
     CheckScreen(m.Rail(true,first,0).bounds==Box{});
     for (int h:{1,88,109,110,225,226,390,780,1000,2160}) {
         const auto hot=m.Rail(false,first,h);
-        CheckScreen(hot.collapsed && hot.bounds.x==0 && hot.bounds.w==4 && hot.buttons.empty());
+        CheckScreen(hot.collapsed && hot.bounds.x==0 && hot.bounds.w==6 && hot.buttons.empty());
+        CheckScreen(hot.bounds.h>0 && hot.bounds.bottom()<=h && hot.bounds==m.Rail(false,second,h).bounds);
         std::set<int> seen;
         for (int offset=-1;offset<=34;++offset) {
             const auto page=m.Rail(true,first,h,offset);
             CheckPage(page,h);
-            CheckScreen(page.count==32 && page.bounds.y==hot.bounds.y && page.bounds.h==hot.bounds.h);
+            CheckScreen(page.count==32);
             CheckScreen(page.offset==std::clamp(offset,0,page.maxOffset));
             for (int index:Switches(page)) {
                 CheckScreen(index>=0 && index<32);

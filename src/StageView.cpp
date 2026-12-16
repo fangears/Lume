@@ -18,14 +18,15 @@ void roundRect(GraphicsPath& p,RECT r,float margin,float radius) {
     p.AddArc(x,y+h-d,d,d,90,90);
     p.CloseFigure();
 }
-RECT scaled(RECT r,SIZE src) {
+RECT scaled(RECT r,SIZE src,bool right) {
     const auto w=r.right-r.left,h=r.bottom-r.top;
     if (src.cx<=0 || src.cy<=0) return r;
-    // 狭长窗口也保持原比例，靠左排列，图标始终跟着预览的左下角。
+    // 狭长窗口也靠对应的屏幕边缘对齐，缩略图内容本身不镜像。
     const auto a=std::clamp(MulDiv(src.cx,h,src.cy),1,int(w));
     const auto b=std::clamp(MulDiv(src.cy,w,src.cx),1,int(h));
     r.top+=(h-b)/2;
-    r.right=r.left+a;
+    if (right) r.left=r.right-a;
+    else r.right=r.left+a;
     r.bottom=r.top+b;
     return r;
 }
@@ -58,11 +59,14 @@ void StageView::Clear() {
 }
 
 void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,bool animate) {
+    // 细条与卡片的长宽比不同。换形时释放上个缓冲，避免留下一整列空白像素。
+    if (l.collapsed!=collapsed_) Clear();
     dpi_=dpi;
     skip_=-1;
     collapsed_=l.collapsed;
+    right_=l.rightRail;
     const auto bounds=l.bounds.pixels(dpi);
-    if (collapsed_ || l.buttons.empty()) {
+    if (!collapsed_ && l.buttons.empty()) {
         Clear();
         w_=bounds.right-bounds.left;
         h_=bounds.bottom-bounds.top;
@@ -82,8 +86,8 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
         c.explorer=b.index==m.explorer;
         c.active=item.isActive;
         c.wasIconic=item.isMinimized;
-        c.frame=PreviewArea(b.box).pixels(dpi);
-        c.badge=BadgeArea(b.box).pixels(dpi);
+        c.frame=PreviewArea(b.box,right_).pixels(dpi);
+        c.badge=BadgeArea(b.box,right_).pixels(dpi);
         if (!host) continue;
         const auto slot=b.box.pixels(dpi);
         c.top=slot.top-MulDiv(3,dpi,96);
@@ -113,7 +117,7 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
         if (!IsIconic(c.source) && GetClientRect(c.source,&client) && client.right>0 && client.bottom>0)
             size={client.right,client.bottom};
         else DwmQueryThumbnailSourceSize(c.thumb,&size);
-        const auto frame=scaled(c.frame,size);
+        const auto frame=scaled(c.frame,size,right_);
         const auto dy=frame.bottom-c.frame.bottom;
         OffsetRect(&c.badge,0,dy);
         c.frame=frame;
@@ -126,6 +130,30 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
         overlay_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_TOPMOST,
             L"STATIC",L"",WS_POPUP|WS_DISABLED,0,0,w_,h_,host,nullptr,GetModuleHandleW(nullptr),nullptr);
     }
+}
+
+RECT StageView::Grip() const {
+    const auto px=[&](int value){return MulDiv(value,dpi_,96);};
+    const int height=std::min(h_,std::clamp(h_/5,px(108),px(216)));
+    const int width=px(4),x=right_?w_-px(1)-width:px(1),y=(h_-height)/2;
+    return {x,y,x+width,y+height};
+}
+
+void StageView::DrawGrip() {
+    if (!canvas_) return;
+    std::fill_n(canvas_,size_t(stride_)*h_,0u);
+    Bitmap image(w_,h_,stride_*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(canvas_));
+    Graphics g(&image);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    const auto r=Grip();
+    const auto unit=dpi_/96.f;
+    GraphicsPath rim,body;
+    roundRect(rim,r,-.65f*unit,3.f*unit);
+    roundRect(body,r,.3f*unit,2.f*unit);
+    SolidBrush shade(Color(94,17,27,43)),light(Color(168,246,249,255));
+    g.FillPath(&shade,&rim);
+    g.FillPath(&light,&body);
 }
 
 void StageView::Handoff(HWND outgoing,BYTE departure,HWND incoming,BYTE arrival) {
@@ -226,8 +254,16 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
 void StageView::Sync(HWND hwnd,const Layout& l,const Model& m,int dpi,PointerState state,
                      DockPalette& palette,POINT destination,bool animate) {
     const auto pixels=l.bounds.pixels(dpi);
+    if (l.collapsed) {
+        if (collapsed_ && visible_ && overlay_ && hwnd==host_ && right_==l.rightRail && dpi==dpi_ &&
+            w_==pixels.right-pixels.left && h_==pixels.bottom-pixels.top) return;
+        Build(hwnd,l,m,dpi);
+        DrawGrip();
+        if (overlay_ && canvas_) Submit(overlay_,destination);
+        return;
+    }
     // 同一批窗口的最小化、焦点、大小通知会相继到达。另一屏未变的最小化卡片无需重建。
-    if (animate && visible_ && !collapsed_ && !l.collapsed && dpi_==dpi && host_==hwnd &&
+    if (animate && visible_ && !collapsed_ && right_==l.rightRail && dpi_==dpi && host_==hwnd &&
         w_==pixels.right-pixels.left && h_==pixels.bottom-pixels.top && position_.y==destination.y &&
         cards_.size()==l.buttons.size() && std::equal(cards_.begin(),cards_.end(),l.buttons.begin(),[&](const auto& c,const auto& b) {
             const auto& a=m.windows[b.index];
@@ -237,7 +273,7 @@ void StageView::Sync(HWND hwnd,const Layout& l,const Model& m,int dpi,PointerSta
         Repaint(state,palette);
         return;
     }
-    Build(hwnd,l,m,dpi,destination.y,animate && visible_ && !collapsed_ && dpi==dpi_);
+    Build(hwnd,l,m,dpi,destination.y,animate && visible_ && !collapsed_ && right_==l.rightRail && dpi==dpi_);
     lastHot_=lastPress_=-2;
     if (animate) position_=destination;
     if (Moving() && canvas_) {
@@ -351,11 +387,24 @@ void StageView::Repaint(PointerState state,DockPalette& palette) {
 void StageView::Mask(HWND host,int skip) {
     if (skip==skip_) return;
     skip_=skip;
-    HRGN mask=CreateRectRgn(skip,0,w_,h_);
+    const int begin=right_?0:skip,end=right_?w_-skip:w_;
+    HRGN mask=CreateRectRgn(begin,0,end,h_);
     if (!mask) return;
-    if (!collapsed_) {
-        // 展开后仍保留原来的左缘热区，光标停在屏幕边界时不会循环开合。
-        auto all=CreateRectRgn(0,0,MulDiv(4,dpi_,96),h_);
+    if (collapsed_) {
+        // 中段易于瞄准。其余位置只保留最靠外的几列像素，给应用滚动条留出空间。
+        const auto grip=Grip();
+        const auto pad=MulDiv(16,dpi_,96);
+        const int edge=MulDiv(w_>MulDiv(6,dpi_,96)?4:2,dpi_,96);
+        auto middle=CreateRectRgn(0,std::max(0L,grip.top-pad),w_,std::min<LONG>(h_,grip.bottom+pad));
+        if (middle) {
+            SetRectRgn(mask,right_?w_-edge:0,0,right_?w_:edge,h_);
+            CombineRgn(mask,mask,middle,RGN_OR);
+            DeleteObject(middle);
+        }
+    } else {
+        // 展开后保留对应的边缘热区，光标停在屏幕边界时不会循环开合。
+        const int edge=MulDiv(4,dpi_,96);
+        auto all=CreateRectRgn(right_?w_-edge:0,0,right_?w_:edge,h_);
         for (const auto& c:cards_) {
             if (!Opacity(c)) continue;
             auto frame=c.frame,badge=c.badge;
@@ -370,7 +419,7 @@ void StageView::Mask(HWND host,int skip) {
     assignRegion(host,mask);
     // 角标层只在横向滑过相邻屏幕时才需要裁剪。上下补位不重复设置整层区域。
     if (overlay_ && (skip || overlaySkip_)) {
-        if (skip) assignRegion(overlay_,CreateRectRgn(skip,0,w_,h_));
+        if (skip) assignRegion(overlay_,CreateRectRgn(begin,0,end,h_));
         else SetWindowRgn(overlay_,nullptr,FALSE);
         overlaySkip_=skip;
     }
@@ -410,7 +459,8 @@ RECT StageView::Origin(HWND source) const {
 void StageView::DrawTo(HDC target,POINT at,const Layout& layout,const Model& model,int dpi,PointerState pointer,DockPalette& palette) {
     Build(nullptr,layout,model,dpi);
     if (!canvas_) return;
-    Compose(pointer,palette,true);
+    if (layout.collapsed) DrawGrip();
+    else Compose(pointer,palette,true);
     CopyTo(target,at);
 }
 } // namespace lume

@@ -11,6 +11,7 @@ struct StageDisplay {
     HMONITOR screen{};
     std::uint64_t key{};
     std::wstring label;
+    RECT bounds{};
     static StageDisplay Describe(HMONITOR screen,int index);
 };
 
@@ -18,9 +19,9 @@ struct StageDisplay {
 class StageSpace final {
 public:
     static constexpr int width=186; // 预览列 180 加上与窗口之间的 6 个逻辑像素
-    static RECT Frame(RECT screen,RECT reserved,RECT bounds,RECT visible);
+    static RECT Frame(RECT screen,RECT reserved,RECT bounds,RECT visible,bool right=false);
     enum class Result { Native, Pending, Fitted, Rejected };
-    Result Fit(HWND window,DWORD pid,HMONITOR screen,RECT reserved,bool fullscreen);
+    Result Fit(HWND window,DWORD pid,HMONITOR screen,RECT reserved,bool fullscreen,bool right=false);
     UINT RecheckDelay(HWND window) const;
     void Forget(HWND window);
     void Reconcile(const BarSpace& bars);
@@ -34,13 +35,17 @@ private:
         HWND window{};
         DWORD pid{},thread{};
         HMONITOR screen{};
-        RECT monitor{},reserved{},original{},fitted{};
+        RECT monitor{},reserved{},original{},visible{},fitted{},previous{};
         LONG_PTR style{};
         ULONGLONG sent{};
+        bool right{};
         Result result{Result::Pending};
         bool Matches() const;
+        bool SameEdge(RECT side,bool onRight) const;
+        bool Owned() const;
         void Release() const;
     };
+    bool Retarget(Record& record,RECT reserved,bool right);
     std::vector<Record> managed_;
     unsigned changes_{},rejections_{};
 };

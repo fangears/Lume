@@ -27,9 +27,10 @@ public:
         int dpi{};
     };
     void SyncWorkArea() const;
-    // 只有已被本实例和保护进程共同接管的任务栏才能保存临时左侧预留。
+    // 只有已被本实例和保护进程共同接管的任务栏才能保存临时侧边预留。
     HWND Anchor(HMONITOR screen) const;
-    static bool Inset(HWND bar,HMONITOR screen,LONG pixels);
+    static RECT InsetArea(const MONITORINFO&,LONG savedLeft,LONG savedRight,LONG pixels,bool right);
+    static bool Inset(HWND bar,HMONITOR screen,LONG pixels,bool right=false);
 
     // 工作区重新协商时，外壳可能短暂显示任务栏。仅重新隐藏已接管的窗口。
     bool RehideBar(HWND window) const;

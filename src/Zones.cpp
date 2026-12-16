@@ -127,6 +127,8 @@ Layout Model::ZoneView(Zone& zone,Box rect) const {
 
 std::vector<Layout> Model::Zones() {
     std::vector<Layout> result;
+    // 自动分区靠预览列的对面排列，已经拖动过的分区保留原坐标。
+    const bool mirror=!StageOnRight(0);
     std::vector<Box> used;
     std::vector<Zone*> automatic;
     auto place=[&](Zone& zone, Box rect) {
@@ -137,7 +139,7 @@ std::vector<Layout> Model::Zones() {
         if (id<firstCustom && zone.files.empty() && !(files.empty() && id==1)) continue;
         if (zone.placement.w) {
             place(zone,ClampZone(zone.placement));
-            used.back().x=width-used.back().right();
+            if (mirror) used.back().x=width-used.back().right();
         }
         else automatic.push_back(&zone);
     }
@@ -179,7 +181,7 @@ std::vector<Layout> Model::Zones() {
             stride+=36;
         }
         auto mirrored=best;
-        mirrored.x=width-best.right();
+        if (mirror) mirrored.x=width-best.right();
         place(*zone,mirrored);
         used.back()=best;
     }
@@ -197,6 +199,8 @@ bool Model::Save(const std::wstring& path) const {
     for (const auto& option:preferences)
         if (!(this->*option.value)) fwprintf(f,L"Off\t%ls\n",option.name);
     for (const auto display:useFullWidth) fwprintf(f,L"W\t%016llX\n",display);
+    for (const auto& [key,side]:stageSides)
+        fwprintf(f,L"%ls\t%016llX\n",side==StageSide::Right?L"Right":L"Left",key);
     for (const auto& pin:pins) {
         const auto& t=pin.target;
         fwprintf(f,L"P\t%ls\t%ls\t%ls\n",t.appId.c_str(),t.path.c_str(),t.name.c_str());
@@ -227,6 +231,7 @@ bool Model::Load(const std::wstring& path) {
     stageMode=stage==1;
     for (const auto& option:preferences) this->*option.value=true;
     useFullWidth.clear();
+    stageSides.clear();
     pins.clear();
     while (fgetws(text,4096,f)) {
         if (!wcschr(text,L'\n') && !feof(f)) {
@@ -250,9 +255,13 @@ bool Model::Load(const std::wstring& path) {
             if (!name) continue;
             *name++=0;
             AddPin({file,start,name});
-        } else if (!wcscmp(text,L"W") && wcslen(start)==16 && wcsspn(start,L"0123456789abcdefABCDEF")==16) {
+        } else if ((!wcscmp(text,L"W") || !wcscmp(text,L"Left") || !wcscmp(text,L"Right")) &&
+                   wcslen(start)==16 && wcsspn(start,L"0123456789abcdefABCDEF")==16) {
             const auto key=wcstoull(start,nullptr,16);
-            if (key && useFullWidth.size()<128) useFullWidth.insert(key);
+            if (!key) continue;
+            if (*text==L'W') {
+                if (useFullWidth.size()<128) useFullWidth.insert(key);
+            } else if (stageSides.size()<128) stageSides[key]=*text==L'R'?StageSide::Right:StageSide::Left;
         } else if (swscanf_s(text,L"Z %d %d %d %d %d %d",&id,&folded,&b.x,&b.y,&b.w,&b.h)==6 &&
             id>0 && id<=64 && validName(start)) {
             zones[id]=Zone{id,start,b,folded!=0};

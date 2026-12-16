@@ -162,6 +162,9 @@ void ZoneSettings() {
     model.stageDisplays={{nullptr,0x3131,L"主屏"},{nullptr,0xf52f71afc533827dULL,L"屏幕 2"}};
     CHECK(model.ReserveStage(0) && model.ReserveStage(1) && !model.ReserveStage(2));
     CHECK(model.ToggleReserve(1) && !model.ReserveStage(1) && !model.ToggleReserve(2));
+    CHECK(model.StagePosition(0)==StageSide::Auto && !model.SetStagePosition(2,StageSide::Left));
+    CHECK(model.SetStagePosition(0,StageSide::Left) && model.SetStagePosition(1,StageSide::Right));
+    CHECK(!model.SetStagePosition(0,StageSide::Left) && !model.SetStagePosition(1,static_cast<StageSide>(42)));
     auto path=fs::current_path()/(L"zones-"+std::to_wstring(GetCurrentProcessId())+L".layout");
     CHECK(!fs::exists(path));
     CHECK(model.Save(path.wstring()));
@@ -169,6 +172,10 @@ void ZoneSettings() {
     copy.files=model.files;
     CHECK(copy.Load(path.wstring()));
     copy.stageDisplays={model.stageDisplays[1],model.stageDisplays[0]};
+    CHECK(copy.StagePosition(0)==StageSide::Right && copy.StagePosition(1)==StageSide::Left);
+    CHECK(copy.StageOnRight(0) && !copy.StageOnRight(1) && copy.stageSides==model.stageSides);
+    CHECK(copy.SetStagePosition(0,StageSide::Auto) && copy.SetStagePosition(1,StageSide::Auto));
+    CHECK(copy.stageSides.empty());
     CHECK(!copy.ReserveStage(0) && copy.ReserveStage(1) && copy.useFullWidth==model.useFullWidth);
     CHECK(copy.ToggleReserve(0) && copy.useFullWidth.empty());
     CHECK(copy.zones.at(id).folded && copy.zones.at(id).placement==model.zones.at(id).placement);
@@ -185,8 +192,9 @@ void ZoneSettings() {
     copy.dockScreens=copy.dockDesktops=copy.dockMagnify=false;
     copy.stageAnimations=copy.parkOnDesktop=copy.zoneCounts=false;
     CHECK(copy.Save(path.wstring()));
-    Model restored;
+    Model restored=model;
     CHECK(restored.Load(path.wstring()));
+    CHECK(restored.stageSides.empty() && restored.StagePosition(0)==StageSide::Auto);
     CHECK(!restored.dockScreens && !restored.dockDesktops && !restored.dockMagnify &&
           !restored.stageAnimations && !restored.parkOnDesktop && !restored.zoneCounts);
     CHECK(model.Save(path.wstring()) && restored.Load(path.wstring()));
