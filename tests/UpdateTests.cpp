@@ -1,5 +1,7 @@
 #include "Services/UpdateFeed.h"
 #include "Services/UpdateInstall.h"
+#include "Services/UpdateService.h"
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <windows.h>
@@ -87,6 +89,65 @@ void liveTests() {
 }
 
 namespace fs=std::filesystem;
+void scheduleTests(bool live=false) {
+    using Service=lume::UpdateService;
+    using enum lume::UpdatePhase;
+    const auto now=std::time(nullptr);
+    verify(Service::Due(now,0) && Service::Due(now,now+1) && Service::Due(now,now-86400));
+    verify(!Service::Due(now,now-86399) && !Service::Due(now,now));
+    verify(Service::FormatTime(0).empty() && !Service::FormatTime(now).empty());
+    const auto root=fs::temp_directory_path()/(L"Lume-check-test-"+std::to_wstring(GetCurrentProcessId()));
+    verify(fs::create_directory(root));
+    const auto cache=root/"layout.update";
+    const auto prefs=(root/"layout").wstring();
+    HWND board=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,nullptr,nullptr);
+    verify(board!=nullptr);
+    {
+        Service s;
+        s.Initialize(board,prefs,false);
+        verify(s.Status().phase==Idle && !s.Check(true) && !s.Download() && !s.Cancel());
+        verify(!fs::exists(cache) && s.Accept()==Service::Event::None);
+    }
+    for (auto text:{"unrecognized","Lume-1 0 99.0.0","Lume-1 1 bad","Lume-1 99999999999 99.0.0"}) {
+        std::ofstream(cache)<<text;
+        Service s;
+        s.Initialize(board,prefs,false);
+        verify(s.Status().phase==Idle && s.Status().version.empty());
+    }
+    for (auto version:{"99.0.0","0.0.1"}) {
+        std::ofstream(cache)<<"Lume-1 "<<now<<" "<<version<<"\n";
+        Service s;
+        s.Initialize(board,prefs,true);
+        const bool newer=version[0]=='9';
+        verify(!s.Check(true) && !s.Status().checked.empty());
+        verify(s.Status().phase==(newer?Available:Current) && s.Status().ahead!=newer);
+        verify(s.Status().version==(newer?L"99.0.0":L""));
+        s.Automatic(false);
+        verify(!s.Check(true) && !s.Status().automatic);
+    }
+    if (live) {
+        // 仅显式联机测试使用真实消息循环。关闭自动检查不影响用户手动发起的请求。
+        Service s;
+        s.Initialize(board,prefs,false);
+        verify(!s.Check(true) && s.Check() && s.Status().phase==Checking && !s.Check());
+        s.Automatic(false);
+        verify(s.Status().phase==Checking);
+        const auto end=GetTickCount64()+45000;
+        while (s.Status().phase==Checking && GetTickCount64()<end) {
+            MSG msg{};
+            if (PeekMessageW(&msg,board,Service::changed,Service::changed,PM_REMOVE))
+                verify(s.Accept()==Service::Event::Display);
+            else Sleep(20);
+        }
+        verify(s.Status().phase==Current || s.Status().phase==Available);
+        Service restored;
+        restored.Initialize(board,prefs,true);
+        verify(!restored.Check(true) && s.Status().phase==restored.Status().phase &&
+               s.Status().checked==restored.Status().checked && s.Status().version==restored.Status().version);
+        std::puts("Live manual check delivered and restored from cache. No repeat request on restart.");
+    }
+    verify(DestroyWindow(board) && fs::remove(cache) && fs::remove(root));
+}
 std::string content(const fs::path& path) {
     std::ifstream f(path,std::ios::binary);
     return {std::istreambuf_iterator<char>(f),{}};
@@ -181,14 +242,14 @@ int wmain(int argc,wchar_t** argv) {
     if (FAILED(RoInitialize(RO_INIT_MULTITHREADED))) return 2;
     int result=0;
     try {
-        if (option==L"--live") liveTests();
+        if (option==L"--live") {scheduleTests(true);liveTests();}
         else if (option==L"--round-trip") roundTrip();
         else if (option==L"--stage" || option==L"--tamper") stageFixture(option==L"--tamper");
         else if (argc==4 && std::wstring_view(argv[1])==L"--installer") {
             verify(PackageIdentity(argv[2],argv[3],true));
             verify(TrustPackage(ImagePath(),argv[2]));
         }
-        else feedTests();
+        else {feedTests();scheduleTests();}
     } catch(const std::exception& e) { std::fprintf(stderr,"%s\n",e.what());result=1; }
       catch(const Failure& e) { std::fwprintf(stderr,L"%ls (%lu)\n",e.message,GetLastError());result=1; }
     RoUninitialize();

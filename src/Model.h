@@ -115,6 +115,7 @@ struct Model {
     bool overlay{}, systemHidden{}, stageMode{};
     bool dockScreens{true},dockDesktops{true},dockMagnify{true};
     bool stageAnimations{true},parkOnDesktop{true},zoneCounts{true};
+    bool autoUpdate{true};
     ZoneStyle zoneStyle{ZoneStyle::Frosted};
     SYSTEMTIME calendarDate{};
     BatteryState battery;

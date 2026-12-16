@@ -8,18 +8,20 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc
 
 add_library(core STATIC Services/DesktopService.cpp Services/WindowService.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
-  Services/TrayService.cpp Services/TrayRegistration.cpp Services/UpdateFeed.cpp Services/UpdateInstall.cpp
+  Services/TrayService.cpp Services/TrayRegistration.cpp
+  Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   src/Model.cpp src/Zones.cpp src/Motion.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/ContextMenu.cpp src/SettingsView.cpp)
-set_source_files_properties(src/SettingsView.cpp Services/UpdateInstall.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
+set_source_files_properties(src/SettingsView.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
+  PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
 set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION=\"${PROJECT_VERSION}\"")
 target_include_directories(core PUBLIC .)
 target_link_libraries(core PUBLIC winhttp bcrypt runtimeobject wintrust crypt32 version)
 target_link_libraries(core PUBLIC shell32 shlwapi user32 ole32 comctl32 dwmapi gdiplus gdi32 msimg32 windowscodecs shcore uuid advapi32 uiautomationcore oleacc oleaut32)
 set(LUME_UI src/App.cpp src/Surfaces.cpp src/DockSurfaces.cpp src/StageSurfaces.cpp src/SettingsWindow.cpp src/Drag.cpp)
 add_executable(Lume WIN32 src/Main.cpp ${LUME_UI} src/Actions.cpp src/Lume.rc)
-target_link_libraries(Lume PRIVATE core gdiplus gdi32)
-target_link_options(Lume PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF)
+target_link_libraries(Lume PRIVATE core gdiplus gdi32 delayimp)
+target_link_options(Lume PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF /DELAYLOAD:winhttp.dll /DELAYLOAD:wintrust.dll /DELAYLOAD:version.dll)
 set_property(TARGET Lume core PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 install(TARGETS Lume RUNTIME DESTINATION .)
 include(CTest)
@@ -27,7 +29,7 @@ if(BUILD_TESTING)
   add_executable(LumeTests tests/CoreTests.cpp tests/VirtualDesktopTests.cpp tests/StageManagerTests.cpp tests/ZoneSortTests.cpp
     tests/DockMotionTests.cpp tests/TransitionTests.cpp tests/GlassSourceTests.cpp tests/ZoneSnapTests.cpp
     tests/DockGlassTests.cpp tests/FrameClockTests.cpp tests/ScreenLayoutTests.cpp tests/StageViewTests.cpp
-    tests/TopPanelTests.cpp tests/ContextMenuTests.cpp tests/TrayServiceTests.cpp tests/DockTargetTests.cpp tests/DockReorderTests.cpp)
+    tests/TopPanelTests.cpp tests/UpdateViewTests.cpp tests/ContextMenuTests.cpp tests/TrayServiceTests.cpp tests/DockTargetTests.cpp tests/DockReorderTests.cpp)
   set_property(TARGET LumeTests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   target_link_libraries(LumeTests PRIVATE core)
   add_test(NAME core COMMAND LumeTests)
@@ -47,7 +49,8 @@ if(BUILD_TESTING)
   target_include_directories(LumeVirtualDesktopIsolation PRIVATE .)
   target_link_libraries(LumeVirtualDesktopIsolation PRIVATE oleacc oleaut32)
   add_test(NAME virtual-desktop-isolation COMMAND LumeVirtualDesktopIsolation)
-  add_executable(LumePanels tests/PanelInteractions.cpp ${LUME_UI})
+  add_executable(LumePanels tests/PanelInteractions.cpp ${LUME_UI} src/Lume.rc)
+  target_link_options(LumePanels PRIVATE /MANIFEST:NO)
   target_compile_definitions(LumePanels PRIVATE LUME_PANEL_TEST)
   set_property(TARGET LumePanels PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   target_link_libraries(LumePanels PRIVATE core imm32)
@@ -65,7 +68,8 @@ if(BUILD_TESTING)
   add_executable(LumeBarCheck tests/BarSpaceCheck.cpp)
   target_link_libraries(LumeBarCheck PRIVATE core)
   add_test(NAME stage-space COMMAND LumeBarCheck --logic)
-  add_executable(LumeTrayCheck EXCLUDE_FROM_ALL tests/TrayCheck.cpp ${LUME_UI} src/Actions.cpp)
+  add_executable(LumeTrayCheck EXCLUDE_FROM_ALL tests/TrayCheck.cpp ${LUME_UI} src/Actions.cpp src/Lume.rc)
+  target_link_options(LumeTrayCheck PRIVATE /MANIFEST:NO)
   target_compile_definitions(LumeTrayCheck PRIVATE LUME_PANEL_TEST)
   set_property(TARGET LumeTrayCheck PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   target_link_libraries(LumeTrayCheck PRIVATE core)

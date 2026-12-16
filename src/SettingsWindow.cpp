@@ -1,6 +1,7 @@
 #include "App.h"
 #include <algorithm>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <windowsx.h>
 
 namespace lume {
@@ -73,6 +74,7 @@ void App::OpenSettings(std::optional<SettingsView::Page> page) {
 void App::RefreshSettings() {
     if (!settingsWindow_ || !preferences_ || IsIconic(settingsWindow_)) return;
     auto& v=*preferences_;
+    v.update=updates_.Status();
     if (v.dark!=palette_.dark) {
         v.dark=palette_.dark;
         titleTheme(settingsWindow_,v.dark);
@@ -82,6 +84,82 @@ void App::RefreshSettings() {
     GetClientRect(settingsWindow_,&client);
     v.Arrange(model_,MulDiv(client.right,96,dpi),MulDiv(client.bottom,96,dpi));
     InvalidateRect(settingsWindow_,nullptr,FALSE);
+}
+
+void App::RefreshUpdate() {
+    if (!preferences_ || !settingsWindow_ || IsIconic(settingsWindow_)) return;
+    auto& view=*preferences_;
+    if (view.page==SettingsView::Page::Updates) {
+        RefreshSettings();
+        return;
+    }
+    // 其他页仅在侧栏提示点变化时重绘，不打断正在按住的设置项。
+    auto dot=[](UpdatePhase p){return p==UpdatePhase::Available || p==UpdatePhase::Ready;};
+    const bool previous=dot(view.update.phase);
+    view.update=updates_.Status();
+    if (previous!=dot(view.update.phase)) InvalidateRect(settingsWindow_,nullptr,FALSE);
+}
+
+void App::UpdateChanged() {
+    using Event=UpdateService::Event;
+    const auto event=updates_.Accept();
+    if (event==Event::None || closing_) return;
+    const bool here=settingsWindow_ && preferences_ && preferences_->page==SettingsView::Page::Updates &&
+                    !IsIconic(settingsWindow_) && GetForegroundWindow()==settingsWindow_;
+    const bool busy=input_.worker.joinable() || drag_.source || menuOpen_ || updatePrompt_;
+    if (event==Event::Notify && !here && !fullScreen_) {
+        NOTIFYICONDATAW data{sizeof(data)};
+        data.hWnd=board_.hwnd;
+        data.uID=1;
+        data.uFlags=NIF_INFO|NIF_REALTIME;
+        data.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME;
+        wcscpy_s(data.szInfoTitle,(L"微光桌面 "+updates_.Status().version+L" 已发布").c_str());
+        wcscpy_s(data.szInfo,L"点此打开「软件更新」，查看版本说明或更新。");
+        Shell_NotifyIconW(NIM_MODIFY,&data);
+    }
+    if (event==Event::Downloaded && here && !busy) updates_.Apply();
+    if (event==Event::Restart) {
+        if (busy) updates_.Fail(L"请先完成当前操作，再重试更新。");
+        else {
+            Save();
+            if (dirty_) updates_.Fail(L"设置未能保存，暂时无法重启。");
+            else if (updates_.Commit()) {PostQuitMessage(0);return;}
+        }
+    }
+    RefreshUpdate();
+}
+
+void App::ConfirmUpdate() {
+    if (updatePrompt_ || !settingsWindow_ || input_.worker.joinable()) return;
+    const auto& status=updates_.Status();
+    if (status.phase==UpdatePhase::Ready) {
+        updates_.Apply();
+    } else if (!status.version.empty() &&
+               (status.phase==UpdatePhase::Available || status.phase==UpdatePhase::Failed)) {
+        const auto title=L"更新到微光桌面 "+status.version+L"？";
+        const wchar_t* description=status.installed?
+            L"将从项目发布页下载安装版，校验通过后自动安装并重启微光。个人设置和桌面文件会保留。":
+            L"将从项目发布页下载快捷版，校验通过后原位更新并重启微光。文件名、位置和个人设置会保留。";
+        TASKDIALOG_BUTTON buttons[]={{IDYES,L"更新并重启"},{IDCANCEL,L"稍后"}};
+        TASKDIALOGCONFIG prompt{sizeof(prompt)};
+        prompt.hwndParent=settingsWindow_;
+        prompt.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW|TDF_USE_HICON_MAIN;
+        prompt.hMainIcon=logo_;
+        prompt.pszWindowTitle=L"软件更新";
+        prompt.pszMainInstruction=title.c_str();
+        prompt.pszContent=description;
+        prompt.pszFooter=L"将核对文件摘要和校验清单。未签名的版本只能确认文件完整性，无法验证发布者身份。";
+        prompt.cButtons=unsigned(std::size(buttons));
+        prompt.pButtons=buttons;
+        prompt.nDefaultButton=IDCANCEL;
+        int result{};
+        updatePrompt_=true;
+        const auto hr=TaskDialogIndirect(&prompt,&result,nullptr,nullptr);
+        updatePrompt_=false;
+        if (FAILED(hr)) updates_.Fail(L"无法显示更新确认，请稍后重试。");
+        else if (result==IDYES && !closing_ && settingsWindow_) updates_.Download();
+    }
+    RefreshUpdate();
 }
 
 void App::ApplySetting(SettingsView::Row row) {
@@ -128,6 +206,21 @@ void App::ApplySetting(SettingsView::Row row) {
     case Opt::Counts: m.zoneCounts=!m.zoneCounts;Changed();return;
     case Opt::Manage: DestroyWindow(settingsWindow_);Board(true);return;
     case Opt::NewZone: ZoneName();return;
+    case Opt::AutoUpdate:
+        m.autoUpdate=!m.autoUpdate;
+        updates_.Automatic(m.autoUpdate);
+        if (!m.autoUpdate) KillTimer(board_.hwnd,FirstUpdate);
+        else if (!updatePrompt_) updates_.Check(true);
+        Changed(false);
+        return;
+    case Opt::CheckUpdate: updates_.Check();RefreshUpdate();return;
+    case Opt::CancelUpdate: updates_.Cancel();RefreshUpdate();return;
+    case Opt::InstallUpdate: ConfirmUpdate();return;
+    case Opt::ReleaseNotes: {
+        const auto url=update::Notes(updates_.Status().version);
+        ShellExecuteW(settingsWindow_,L"open",url.c_str(),nullptr,nullptr,SW_SHOWNORMAL);
+        return;
+    }
     }
     Changed(false);
 }
@@ -268,7 +361,7 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
                 if (next>=0 && next<int(v.rows.size()) && v.rows[next].option==option &&
                     (option==Opt::Appearance || v.rows[next].index==v.rows[v.focus].index) && v.Focus(next))
                     ApplySetting(v.rows[next]);
-            } else v.Focus(w==VK_LEFT?static_cast<int>(v.page):3);
+            } else v.Focus(w==VK_LEFT?static_cast<int>(v.page):SettingsView::navCount);
             break;
         }
         case VK_HOME: v.Scroll(-v.limit);break;

@@ -13,7 +13,8 @@ struct Preference {const wchar_t* name;bool Model::*value;};
 constexpr Preference preferences[]{
     {L"dockScreens",&Model::dockScreens},{L"dockDesktops",&Model::dockDesktops},
     {L"dockMagnify",&Model::dockMagnify},{L"stageAnimations",&Model::stageAnimations},
-    {L"parkOnDesktop",&Model::parkOnDesktop},{L"zoneCounts",&Model::zoneCounts}
+    {L"parkOnDesktop",&Model::parkOnDesktop},{L"zoneCounts",&Model::zoneCounts},
+    {L"autoUpdate",&Model::autoUpdate}
 };
 int columns(int width) { return std::max(1,(width-20)/88); }
 

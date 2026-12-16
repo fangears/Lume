@@ -7,10 +7,11 @@ namespace lume {
 namespace {
 using Option=SettingsView::Option;
 using Page=SettingsView::Page;
-constexpr const wchar_t* names[]={L"程序坞",L"台前调度",L"桌面分区"};
-constexpr int navCount=3;
+constexpr const wchar_t* names[]={L"程序坞",L"台前调度",L"桌面分区",L"软件更新"};
+static_assert(std::size(names)==SettingsView::navCount);
 constexpr int screenHeight=58;
 constexpr int appearanceHeight=56;
+constexpr int groupTitleHeight=26,plainRowHeight=48,detailRowHeight=59;
 struct DisplayRow {
     Box selector,space;
     explicit DisplayRow(Box area) {
@@ -19,9 +20,62 @@ struct DisplayRow {
         selector={space.x-12-3*step,area.y+(screenHeight-30)/2,3*step,30};
     }
 };
+
+struct UpdateAction {Option option;const wchar_t* label;};
+UpdateAction updateAction(const UpdateStatus& u) {
+    using enum UpdatePhase;
+    switch (u.phase) {
+    case Checking: return {Option::CancelUpdate,L"取消检查"};
+    case Downloading: return {Option::CancelUpdate,L"取消下载"};
+    case Available: return {Option::InstallUpdate,L"更新并重启…"};
+    case Ready: return {Option::InstallUpdate,L"立即重启"};
+    case Applying: return {Option::InstallUpdate,L"微光桌面即将重启"};
+    case Failed: return {u.version.empty()?Option::CheckUpdate:Option::InstallUpdate,L"重试"};
+    default: return {Option::CheckUpdate,L"检查更新"};
+    }
+}
+std::wstring updateTitle(const UpdateStatus& u) {
+    using enum UpdatePhase;
+    switch (u.phase) {
+    case Idle: return L"微光桌面";
+    case Checking: return L"正在检查更新…";
+    case Current: return u.ahead?L"当前版本较新":L"已是最新版本";
+    case Available: return L"发现新版本 "+u.version;
+    case Downloading: return L"正在下载 "+u.version;
+    case Ready: return u.version.empty()?L"更新已准备就绪":L"版本 "+u.version+L" 已准备就绪";
+    case Applying: return L"正在更新微光桌面…";
+    case Failed: return u.version.empty()?L"检查更新失败":L"更新失败";
+    }
+    return {};
+}
+// 检查、下载和重启共用同一按钮位置，进度变化不会推移后面的控件。
+struct UpdateCard {
+    Box icon,title,version,detail,button;
+    bool compact;
+    explicit UpdateCard(Box b) {
+        const int cx=b.x+b.w/2;
+        compact=b.h<228;
+        const int size=std::clamp((b.h-30)/3,44,84);
+        const int gap=std::clamp((b.h-118)/8,6,20);
+        const int titleH=compact?22:28,metaH=compact?18:22,bh=compact?30:35;
+        const int inset=std::max(10,(b.h-size-gap-titleH-metaH-bh-1-40)/2);
+        icon={cx-size/2,b.y+inset,size,size};
+        title={b.x+12,icon.bottom()+gap,b.w-24,titleH};
+        version={title.x,title.bottom()+1,title.w,metaH};
+        button={cx-66,b.bottom()-inset-bh,132,bh};
+        detail={b.x+15,version.bottom(),b.w-30,button.y-version.bottom()};
+    }
+};
 }
 
 void SettingsView::Arrange(const Model& m,int w,int h) {
+    // 下载进度只影响绘制。避免重建相同的控件，也不打断用户按住的取消按钮。
+    if (page==Page::Updates && width==w && height==h && rows.size()>=navCount && rows[int(page)].checked &&
+        lastPhase_==UpdatePhase::Downloading && update.phase==lastPhase_) {
+        for (auto& r:rows) if (r.option==Option::AutoUpdate) r.checked=update.automatic;
+        return;
+    }
+    lastPhase_=update.phase;
     width=std::max(w,1);
     height=std::max(h,1);
     sidebar=width>=762?196:width>=610?160:62;
@@ -33,18 +87,25 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
     // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
     if (page==Page::Zones) hero.h=height>=590?126:height>=552?104:88;
+    const int gap=height>=420?22:14;
+    const int padding=height>=420 && (page!=Page::Zones || height>=590)?26:(page==Page::Updates?10:12);
+    if (page==Page::Updates) {
+        const bool note=!update.detail.empty() && update.phase!=UpdatePhase::Downloading;
+        const int options=gap+groupTitleHeight+detailRowHeight+plainRowHeight+padding;
+        hero.h=std::clamp(height-top-options,note?196:160,286);
+    }
     rows.clear();
     groups.clear();
     for (int i=0;i<navCount;++i)
         rows.push_back({{10,92+i*45,sidebar-20,40},Option::Navigate,i,names[i],{},i==int(page)});
     int y=hero.bottom()+(hero.h?22:6);
     auto group=[&](std::wstring title) {
-        if (!groups.empty()) y+=height>=420?22:14;
-        y+=26;
+        if (!groups.empty()) y+=gap;
+        y+=groupTitleHeight;
         groups.push_back({{left,y,span,0},std::move(title)});
     };
     auto row=[&](Option kind,std::wstring name,std::wstring detail,bool on,bool enabled=true,int index=0) {
-        const int size=detail.empty()?48:59;
+        const int size=detail.empty()?plainRowHeight:detailRowHeight;
         rows.push_back({{left,y,span,size},kind,index,std::move(name),std::move(detail),on,enabled});
         y+=size;
         groups.back().area.h+=size;
@@ -89,7 +150,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         }
         if (m.stageDisplays.empty()) row(Option::Reserve,L"未检测到可配置的显示器",{},false,false);
         else y+=29;
-    } else {
+    } else if (page==Page::Zones) {
         group(L"桌面显示");
         row(Option::Zones,L"显示桌面分区",L"按类型整理桌面文件，保留原始文件位置。",m.showZones);
         const int step=std::clamp((span-110)/3,72,108);
@@ -105,8 +166,16 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         group(L"整理文件");
         row(Option::Manage,L"管理桌面分区",L"拖动分区可自动对齐，右击标题可排序或重命名。",false);
         row(Option::NewZone,L"新建分区",{},false,m.zones.size()<64);
+    } else {
+        const bool enabled=update.phase!=UpdatePhase::Applying;
+        const auto action=updateAction(update);
+        groups.push_back({hero,{}});
+        rows.push_back({UpdateCard(hero).button,action.option,0,action.label,{},false,enabled});
+        y=hero.bottom();
+        group(L"更新选项");
+        row(Option::AutoUpdate,L"自动检查更新",L"每 24 小时检查一次，由你决定何时更新。",update.automatic,enabled);
+        row(Option::ReleaseNotes,L"版本说明",{},false,enabled);
     }
-    const int padding=height>=420 && (page!=Page::Zones || height>=590)?26:12;
     limit=std::max(0,y+padding-height);
     scroll=std::clamp(scroll,0,limit);
     if (focus>=int(rows.size()) || (focus>=0 && !rows[focus].enabled)) focus=int(page);
@@ -156,13 +225,16 @@ bool SettingsView::Focus(int next) {
 namespace lume {
 namespace {
 using namespace Gdiplus;
-constexpr DWORD accents[]={0xff087aff,0xff8261ee,0xff0da585};
+constexpr DWORD accents[]={0xff087aff,0xff8261ee,0xff0da585,0xff617796};
+static_assert(std::size(accents)==SettingsView::navCount);
 struct Caption {
     Box box;
     std::wstring text;
     int size;
     DWORD color;
-    bool bold{},symbol{},center{};
+    bool bold{},symbol{};
+    UINT alignment{};
+    bool wrap{};
 };
 
 struct Pencil {
@@ -175,7 +247,7 @@ struct Pencil {
         g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     }
     void text(Box b,std::wstring str,int size,DWORD ink,bool bold=false,bool symbol=false,bool center=false) {
-        if (b.w>0 && !str.empty()) captions.push_back({b,std::move(str),size,ink,bold,symbol,center});
+        if (b.w>0 && !str.empty()) captions.push_back({b,std::move(str),size,ink,bold,symbol,UINT(center?DT_CENTER:DT_LEFT)});
     }
     static void shape(GraphicsPath& path,Box r,int radius) {
         const int d=std::min({radius*2,r.w,r.h});
@@ -213,6 +285,14 @@ struct Pencil {
         SolidBrush brush{Color(ink)};
         g.FillEllipse(&brush,x-r,y-r,2*r,2*r);
     }
+    void refreshArrow(int x,int y,int r,float stroke) {
+        Pen pen(Color(0xffffffff),stroke);
+        pen.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+        g.DrawArc(&pen,x-r,y-r,2*r,2*r,-27,297);
+        const int a=(r+1)/2;
+        g.DrawLine(&pen,x-a,y-r-a,x,y-r);
+        g.DrawLine(&pen,x-a,y-r+a,x,y-r);
+    }
     void symbol(int index,int x,int y) {
         const DWORD ink=0xffffffff;
         switch (index) {
@@ -227,6 +307,58 @@ struct Pencil {
         case 2:
             for (int dx:{-7,1}) for (int dy:{-7,1}) fill({x+dx,y+dy,6,6},2,ink);
             break;
+        case 3:
+            refreshArrow(x,y,6,1.8f);
+            break;
+        }
+    }
+    void updateCard(Box area,const UpdateStatus& u,bool dark,DWORD ink,DWORD muted) {
+        using enum UpdatePhase;
+        const UpdateCard card(area);
+        const auto r=card.icon;
+        const auto phase=u.phase;
+        const bool done=phase==Current || phase==Ready;
+        const DWORD tint=done?0x0012ad83:phase==Failed?0x00fa903b:0x002b89ff;
+        fill(area,13,tint|(dark?0x25000000:0x13000000),tint);
+        const int x=r.x+r.w/2,y=r.y+r.h/2;
+        dot(x,y,std::min(y-area.y-1,r.w*7/10),tint|0x0b000000);
+        dot(x,y,r.w*3/5,tint|0x13000000);
+        const auto saved=g.Save();
+        g.TranslateTransform(REAL(r.x),REAL(r.y));
+        g.ScaleTransform(r.w/84.f,r.h/84.f);
+        fill({1,5,82,82},21,tint|0x30000000);
+        fill({0,0,84,84},21,done?0xff39d7ad:phase==Failed?0xffffb551:0xff5bc6ff,
+             done?0xff05a17e:phase==Failed?0xfff26234:0xff1266ec);
+        edge({1,1,82,82},20,0x38ffffff,1.5f);
+        constexpr DWORD white=0xffffffff;
+        if (phase==Current) {
+            line(21,42,36,57,white,6.f);
+            line(36,57,63,28,white,6.f);
+        } else if (phase==Failed) {
+            line(42,21,42,47,white,6.f);
+            dot(42,62,4,white);
+        } else if (phase==Available || phase==Downloading) {
+            line(42,19,42,51,white,5.f);
+            line(28,38,42,52,white,5.f);
+            line(56,38,42,52,white,5.f);
+            line(23,63,61,63,white,5.f);
+        } else {
+            refreshArrow(42,44,22,5.f);
+        }
+        g.Restore(saved);
+        text(card.title,updateTitle(u),card.compact?16:19,ink,true,false,true);
+        const auto version=std::wstring(L"当前版本 ")+LUME_VERSION_TEXT+(u.installed?L"  ·  安装版":L"  ·  快捷版");
+        text(card.version,version,card.compact?12:13,muted,false,false,true);
+        if (phase==Downloading) {
+            const int value=std::clamp(u.progress,0,100);
+            const int w=std::min(268,card.detail.w-50);
+            const int cy=card.detail.y+card.detail.h/2;
+            const Box track{x-w/2-22,cy-3,w,6};
+            fill(track,3,dark?0xff51555b:0xffdce4f1);
+            fill({track.x,track.y,MulDiv(w,value,100),track.h},3,0xff258fff,0xff0878fa);
+            text({track.right()+5,cy-9,44,18},std::to_wstring(value)+L"%",12,muted,false,false,true);
+        } else if (!u.detail.empty()) {
+            captions.push_back({card.detail,u.detail,13,muted,false,false,DT_CENTER,true});
         }
     }
     void art(DockArt& cache,Action action,int cx,int baseline,int size,int dpi) {
@@ -389,7 +521,7 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
         }
         const auto nav=static_cast<int>(page);
         p.text({hero.x,hero.y-56-scroll,hero.w,44},names[nav],23,ink,true);
-        if (hero.bottom()>scroll) p.banner(shifted(hero),*this,m,palette.art,dpi);
+        if (page!=Page::Updates && hero.bottom()>scroll) p.banner(shifted(hero),*this,m,palette.art,dpi);
         for (const auto& group:groups) {
             const Box r=shifted(group.area);
             if (r.bottom()<-30 || r.y>height+28) continue;
@@ -404,6 +536,13 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
             }
             p.fill({r.x,r.y+1,r.w,r.h},13,0x09000000);
             p.fill(r,13,dark?0xff2b2c30:0xffffffff);
+            if (page==Page::Updates) {
+                if (&group==&groups.front()) p.updateCard(r,update,dark,ink,muted);
+                else {
+                    const auto checked=update.checked.empty()?L"尚未检查":L"上次检查  "+update.checked;
+                    p.captions.push_back({{r.x+80,r.y-28,r.w-82,25},checked,12,muted,false,false,DT_RIGHT});
+                }
+            }
             p.edge(r,13,dark?0xff38393d:0xffe1e2e6);
         }
         for (int i=0;i<static_cast<int>(rows.size());++i) {
@@ -419,6 +558,21 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 p.fill({x-13,y-12,26,25},7,row.checked?0x36ffffff:accents[i]);
                 p.symbol(i,x,y);
                 if (!compact) p.text({x+23,r.y,r.w-51,r.h},row.name,14,row.checked?0xffffffff:ink,row.checked);
+                if (i==int(Page::Updates) && !row.checked &&
+                    (update.phase==UpdatePhase::Available || update.phase==UpdatePhase::Ready)) {
+                    const int dx=compact?x+12:r.right()-15,dy=compact?y-11:y;
+                    if (compact) p.dot(dx,dy,6,dark?0xff282a30:0xffedf0f4);
+                    p.dot(dx,dy,4,0xffff453a);
+                }
+            } else if (page==Page::Updates && i==navCount) {
+                const bool cancel=row.option==Option::CancelUpdate;
+                if (row.enabled) {
+                    p.fill({r.x,r.y+1,r.w,r.h},9,0x15000000);
+                    p.fill(r,9,cancel?(dark?0xff4c5057:0xffeff0f4):blue);
+                    if (cancel) p.edge(r,9,dark?0xff555963:0xffe0e3ea);
+                    if (over) p.fill(r,9,down?0x32000000:cancel?0x16007aff:0x20ffffff);
+                }
+                p.text(r,row.name,14,!row.enabled?muted:cancel?ink:0xffffffff,row.enabled,false,true);
             } else if (row.option==Option::Position || row.option==Option::Appearance) {
                 const bool appearance=row.option==Option::Appearance;
                 if (appearance && row.index==int(ZoneStyle::Frosted)) {
@@ -469,13 +623,19 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 } else if (i>navCount && rows[i-1].area.bottom()==row.area.y)
                     p.line(r.x+16,r.y,r.right()-16,r.y,separator);
                 if (over) p.fill({r.x+3,r.y+3,r.w-6,r.h-6},10,down?0x221181ff:0x0f1181ff);
-                const bool action=row.option==Option::Manage || row.option==Option::NewZone;
+                const bool action=row.option==Option::Manage || row.option==Option::NewZone || row.option==Option::ReleaseNotes;
                 if (!display) {
                     const int span=r.w-(action?55:86);
                     p.text({r.x+17,y-(row.detail.empty()?12:22),span,24},row.name,14,row.enabled?ink:faint);
                     p.text({r.x+17,y+1,span,19},row.detail,12,row.enabled?muted:faint);
                 }
-                if (action) {
+                if (row.option==Option::ReleaseNotes) {
+                    const int x=r.right()-29;
+                    const auto color=row.enabled?muted:faint;
+                    p.line(x-4,y+5,x+6,y-5,color,1.8f);
+                    p.line(x-2,y-5,x+6,y-5,color,1.8f);
+                    p.line(x+6,y+3,x+6,y-5,color,1.8f);
+                } else if (action) {
                     const int x=r.right()-23;
                     p.line(x,y-4,x+4,y,row.enabled?muted:faint,1.8f);
                     p.line(x,y+4,x+4,y,row.enabled?muted:faint,1.8f);
@@ -489,7 +649,9 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     p.dot(center,y,9,row.enabled?0xffffffff:dark?0xffa9abb3:0xffeaecef);
                 }
             }
-            if (i==focus && keyboard)
+            if (i==focus && keyboard && page==Page::Updates && i==navCount)
+                p.edge({r.x-3,r.y-3,r.w+6,r.h+6},12,blue,2.f);
+            else if (i==focus && keyboard)
                 p.edge({r.x+2,r.y+2,r.w-4,r.h-4},9,side && row.checked?0xffcdeaff:blue,2.f);
         }
         if (limit) p.fill(Scrollbar(),2,dark?0x59ffffff:0x49000000);
@@ -502,8 +664,13 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
         SelectObject(dc,fonts.Get(px(label.size),label.bold,label.symbol,false));
         const auto c=label.color;
         SetTextColor(dc,RGB(c>>16,c>>8,c));
-        DrawTextW(dc,label.text.c_str(),-1,&bounds,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS|
-                  (label.center?DT_CENTER:DT_LEFT));
+        if (label.wrap) {
+            RECT size=bounds;
+            DrawTextW(dc,label.text.c_str(),-1,&size,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
+            bounds.top+=std::max(0L,(bounds.bottom-size.bottom)/2);
+        }
+        DrawTextW(dc,label.text.c_str(),-1,&bounds,DT_NOPREFIX|DT_END_ELLIPSIS|label.alignment|
+                  (label.wrap?DT_WORDBREAK|DT_EDITCONTROL:DT_SINGLELINE|DT_VCENTER));
     }
     if (logo && logoSize_!=px(40)) {
         logoSize_=px(40);

@@ -11,6 +11,7 @@
 #include "Services/StageManager.h"
 #include "Services/ShellVisibility.h"
 #include "Services/BarSpace.h"
+#include "Services/UpdateService.h"
 #include <thread>
 #include <atomic>
 #include <optional>
@@ -54,14 +55,15 @@ class App {
     friend struct PanelTest;
 #endif
 public:
-    int Run(bool quiet,bool profile,Clock::time_point started,bool settings=false);
+    enum class Startup { Normal,Settings,Updates,UpdateFailed };
+    int Run(bool quiet,bool profile,Clock::time_point started,Startup startup=Startup::Normal);
     ~App();
 
 private:
     enum TimerId: UINT_PTR {
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
-        TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled
+        TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -87,6 +89,8 @@ private:
     HWND tip_{};
     HWND settingsWindow_{};
     std::unique_ptr<SettingsView> preferences_;
+    UpdateService updates_;
+    bool updatePrompt_{};
     std::wstring tipText_,settings_;
     UINT taskbarCreated_{};
     std::vector<HWINEVENTHOOK> hooks_;
@@ -250,6 +254,9 @@ private:
     void Control(bool show);
     void OpenSettings(std::optional<SettingsView::Page> page=std::nullopt);
     void RefreshSettings();
+    void RefreshUpdate();
+    void UpdateChanged();
+    void ConfirmUpdate();
     void ApplySetting(SettingsView::Row row);
     static LRESULT CALLBACK SettingsProcedure(HWND,UINT,WPARAM,LPARAM);
     LRESULT SettingsMessage(HWND,UINT,WPARAM,LPARAM);

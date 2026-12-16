@@ -12,6 +12,15 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     auto started = Clock::now();
     const std::wstring_view option(args);
     if (option.starts_with(L"--shell-guard=")) return ShellVisibility::Guard(option);
+    if (option.starts_with(update::applyOption)) return update::Apply(option.substr(std::size(update::applyOption)-1));
+    App::Startup startup=App::Startup::Normal;
+    if (option==L"--settings") startup=App::Startup::Settings;
+    if (option==L"--updates") startup=App::Startup::Updates;
+    for (const std::wstring_view prefix:{update::successOption,update::failureOption}) {
+        if (!option.starts_with(prefix)) continue;
+        if (!update::CleanAfterRestart(option.substr(prefix.size()))) return 4;
+        startup=prefix==update::successOption?App::Startup::Updates:App::Startup::UpdateFailed;
+    }
     // 一次性找回指定进程唯一的离屏窗口，不改变焦点或启动第二个常驻实例。
     constexpr std::wstring_view recover = L"--recover-pid=";
     if (option.starts_with(recover)) {
@@ -35,7 +44,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     }
     // 主屏为 1，后续屏幕采用当前枚举顺序。仅切换指定屏幕的台前调度。
     const bool requestRail=option==L"--rail" || option.starts_with(L"--rail=");
-    const bool requestSettings=option==L"--settings";
+    const bool requestSettings=startup!=App::Startup::Normal;
     constexpr std::wstring_view reservePrefix=L"--reserve=";
     const bool requestSpace=option.starts_with(reservePrefix);
     bool reserve=false;
@@ -70,7 +79,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
                 return sent?0:5;
             }
             PostMessageW(wnd,option==L"--quit" ? quit : requestRail ? openRail : requestSettings?openSettings:
-                         option==L"--status"?diagnose:openBoard,display,0);
+                         option==L"--status"?diagnose:openBoard,requestSettings?startup!=App::Startup::Settings:display,0);
         }
         CloseHandle(lock);
         return requestSpace?5:0;
@@ -86,7 +95,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     int code;
     {
         App app;
-        code = app.Run(option==L"--quiet" || requestSettings,option==L"--profile",started,requestSettings);
+        code = app.Run(option==L"--quiet" || requestSettings,option==L"--profile",started,startup);
     }
     Gdiplus::GdiplusShutdown(token);
     if (SUCCEEDED(com)) OleUninitialize();

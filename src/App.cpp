@@ -70,7 +70,7 @@ bool App::Create(Surface& s,LPCWSTR name,LPCWSTR title) {
     return s.hwnd!=nullptr;
 }
 
-int App::Run(bool quiet,bool profile,Clock::time_point started,bool settings) {
+int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) {
     started_=started;
     profile_=profile;
     owner=this;
@@ -145,7 +145,10 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,bool settings) {
     watch(EVENT_OBJECT_DESTROY,EVENT_OBJECT_HIDE);
     watch(EVENT_OBJECT_CLOAKED,EVENT_OBJECT_UNCLOAKED);
     watch(EVENT_OBJECT_NAMECHANGE,EVENT_OBJECT_NAMECHANGE);
-    if (settings) PostMessageW(board_.hwnd,openSettings,0,0);
+    updates_.Initialize(board_.hwnd,settings_,model_.autoUpdate);
+    if (startup==Startup::UpdateFailed) updates_.Fail(L"更新未完成，已恢复原版本。请检查文件是否被占用。");
+    if (startup!=Startup::Normal) PostMessageW(board_.hwnd,openSettings,startup!=Startup::Settings,0);
+    if (model_.autoUpdate && !profile) SetTimer(board_.hwnd,FirstUpdate,30000,nullptr);
     MSG msg{};
     while (clock_.Next(msg)) {
         if (!msg.hwnd && msg.message==FrameClock::Pulse) {Frame();continue;}
@@ -815,6 +818,10 @@ void App::Timer(UINT_PTR timer) {
         // 和分钟变化共用一次唤醒，兼容不发电量通知的驱动。
         UpdateBattery(BatteryState::Read());
         ClockTick();
+        if (Clock::now()-started_<std::chrono::seconds(30)) break;
+        [[fallthrough]];
+    case FirstUpdate:
+        if (model_.autoUpdate && !updatePrompt_ && updates_.Check(true)) RefreshUpdate();
         break;
     case SaveLayout: Save(); break;
     case DesktopChanged: ChangeSpace(); break;
@@ -919,6 +926,10 @@ void App::Benchmark(bool status) {
                 firstPaint_,readyMs_,model_.files.size(),model_.windows.size(),model_.dockApps.size()+(model_.explorer>=0?1:0)+
                 std::ranges::count_if(model_.pins,[](const auto& p){return p.window>=0;}),thumbnails,dpi_,model_.shortcut,railKey_);
         fprintf(output,R"("dockPins":%zu,"dockSlots":%d,"dockItems":%zu,)",model_.pins.size(),model_.DockCount(),dock_.layout.buttons.size());
+        const auto& update=updates_.Status();
+        fprintf(output,R"("autoUpdate":%d,"updatePhase":%d,"updateInstalled":%d,"updateProgress":%d,"updatePage":%d,)",
+            model_.autoUpdate,int(update.phase),update.installed,update.progress,
+            preferences_ && preferences_->page==SettingsView::Page::Updates);
         const auto power=std::ranges::find(bar_.layout.buttons,Action::Battery,&Button::action);
         fprintf(output,R"("battery":%d,"plugged":%d,"charging":%d,"saver":%d,"batteryWidth":%d,)",
             model_.battery.percent,model_.battery.plugged,model_.battery.charging,model_.battery.saver,
@@ -1234,7 +1245,13 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         else UpdateTray();
         return 0;
     case openBoard: Board(true); return 0;
-    case openSettings: if (!menuOpen_ && !drag_.source) OpenSettings(); return 0;
+    case UpdateService::changed: if (s.view==View::Board) UpdateChanged(); return 0;
+    case openSettings:
+        if (!menuOpen_ && !drag_.source) {
+            if (w) OpenSettings(SettingsView::Page::Updates);
+            else OpenSettings();
+        }
+        return 0;
     case setReserve:
         if (w && w<=model_.stageDisplays.size() && (l==0 || l==1) &&
             model_.ReserveStage(w-1)!=(l!=0) && !menuOpen_ && !drag_.source) ToggleReserve(w-1);
@@ -1288,6 +1305,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         return 0;
     }
     case tray:
+        if (l==NIN_BALLOONUSERCLICK && updates_.Status().phase==UpdatePhase::Available)
+            OpenSettings(SettingsView::Page::Updates);
         if (l==WM_LBUTTONUP) Board(!active_);
         if (l==WM_RBUTTONUP) {
             POINT p{};

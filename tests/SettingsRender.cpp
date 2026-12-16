@@ -8,11 +8,14 @@
 namespace {
 using namespace lume;
 constexpr CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
-bool save(std::filesystem::path path,const Model& m,SettingsView::Page page,int w,int h,int dpi,bool dark,int scroll=0) {
+bool save(std::filesystem::path path,const Model& m,SettingsView::Page page,int w,int h,int dpi,bool dark,
+          int scroll=0,UpdateStatus update={},bool keyboard=false) {
     SettingsView v;
     v.page=page;
     v.dark=dark;
+    v.update=std::move(update);
     v.Arrange(m,w,h);
+    if (keyboard) v.Focus(SettingsView::navCount);
     v.Scroll(scroll);
     FontCache fonts;
     DockPalette palette;
@@ -36,6 +39,35 @@ bool save(std::filesystem::path path,const Model& m,SettingsView::Page page,int 
     DeleteDC(dc);
     return ok;
 }
+bool updates(const std::filesystem::path& out,const Model& m) {
+    using enum UpdatePhase;
+    using Page=SettingsView::Page;
+    UpdateStatus u;
+    auto sample=[&](const wchar_t* file,UpdatePhase phase,int w=824,int h=610,int dpi=96,bool dark=false,
+                    bool keyboard=false,int scroll=0) {
+        u.phase=phase;
+        return save(out/file,m,Page::Updates,w,h,dpi,dark,scroll,u,keyboard);
+    };
+    if (!sample(L"updates-idle.png",Idle) || !sample(L"updates-checking.png",Checking,480,370,120)) return false;
+    u.checked=L"今天  10:36";
+    u.installed=true;
+    if (!sample(L"updates-current.png",Current)) return false;
+    u.version=L"0.13.0";
+    u.progress=64;
+    if (!sample(L"updates.png",Available) || !sample(L"updates-night.png",Available,824,610,192,true) ||
+        !sample(L"updates-compact.png",Available,480,370,120,false,true) ||
+        !save(out/L"updates-dot.png",m,Page::Dock,824,610,96,false,0,u) ||
+        !sample(L"updates-download.png",Downloading) || !sample(L"updates-small.png",Downloading,480,370,144,true) ||
+        !sample(L"updates-applying.png",Applying)) return false;
+    u.detail=L"更新已下载。重启微光桌面后生效。";
+    if (!sample(L"updates-ready.png",Ready,610,540,144,true) ||
+        !save(out/L"updates-dot-small.png",m,Page::Zones,480,370,120,true,0,u)) return false;
+    u.version.clear();
+    u.automatic=false;
+    u.detail=L"暂时无法连接到更新服务。请检查网络连接，或稍后再试。";
+    return sample(L"updates-failed.png",Failed) && sample(L"updates-error.png",Failed,480,370,120,true,true) &&
+           sample(L"updates-error-scroll.png",Failed,480,370,120,true,false,999);
+}
 bool draw(const std::filesystem::path& out) {
     std::filesystem::create_directories(out);
     Model m;
@@ -48,7 +80,8 @@ bool draw(const std::filesystem::path& out) {
         m.zoneStyle=style;
         return save(out/file,m,Page::Zones,w,h,dpi,dark,scroll);
     };
-    return save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&
+    return updates(out,m) &&
+           save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&
            save(out/L"stage.png",m,Page::Stage,824,610,96,false) &&
            save(out/L"zones.png",m,Page::Zones,824,610,96,false) &&
            zone(L"zones-light.png",ZoneStyle::Light,824,610,96,false) &&

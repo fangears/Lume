@@ -228,9 +228,9 @@ void ZoneSettings() {
     CHECK(copy.Assign(model.files[1].path,0));
     CHECK(copy.assigned.empty() && copy.zones.at(3).files.size()==1);
     CHECK(copy.dockScreens && copy.dockDesktops && copy.dockMagnify && copy.stageAnimations &&
-          copy.parkOnDesktop && copy.zoneCounts);
+          copy.parkOnDesktop && copy.zoneCounts && copy.autoUpdate);
     copy.dockScreens=copy.dockDesktops=copy.dockMagnify=false;
-    copy.stageAnimations=copy.parkOnDesktop=copy.zoneCounts=false;
+    copy.stageAnimations=copy.parkOnDesktop=copy.zoneCounts=copy.autoUpdate=false;
     copy.zoneStyle=ZoneStyle::Dark;
     CHECK(copy.Save(path.wstring()));
     Model restored=model;
@@ -241,11 +241,11 @@ void ZoneSettings() {
     CHECK(restored.zoneStyle==ZoneStyle::Light);
     CHECK(restored.stageSides.empty() && restored.StagePosition(0)==StageSide::Auto);
     CHECK(!restored.dockScreens && !restored.dockDesktops && !restored.dockMagnify &&
-          !restored.stageAnimations && !restored.parkOnDesktop && !restored.zoneCounts);
+          !restored.stageAnimations && !restored.parkOnDesktop && !restored.zoneCounts && !restored.autoUpdate);
     CHECK(model.Save(path.wstring()) && restored.Load(path.wstring()));
     CHECK(restored.zoneStyle==ZoneStyle::Frosted);
     CHECK(restored.dockScreens && restored.dockDesktops && restored.dockMagnify &&
-          restored.stageAnimations && restored.parkOnDesktop && restored.zoneCounts);
+          restored.stageAnimations && restored.parkOnDesktop && restored.zoneCounts && restored.autoUpdate);
     CHECK(fs::remove(path));
     while (model.zones.size()<64) CHECK(model.AddZone(L"备用")>0);
     CHECK(!model.AddZone(L"超出上限") && std::ranges::none_of(model.Board().buttons,
@@ -380,13 +380,14 @@ void TestFrameClock();
 void TestScreenLayout();
 void TestStageView();
 void TestTopPanels();
+void TestUpdateView();
 void TestTrayService();
 void TestContextMenus();
 void TestDockTargets();
 void TestDockReorder();
 int main() {
     const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-    try { Layouts(); ZoneSettings(); MotionTests(); TestDockMotion(); TestTransition(); TestGlassSource(); TestDockGlass(); TestScreenLayout(); TestStageView(); TestTopPanels(); TestTrayService(); TestContextMenus(); TestDockTargets(); TestDockReorder(); TestFrameClock(); WindowRecovery(); DirectoryChanges(); Services(); TestVirtualDesktops(); TestStageManager(); }
+    try { Layouts(); ZoneSettings(); MotionTests(); TestDockMotion(); TestTransition(); TestGlassSource(); TestDockGlass(); TestScreenLayout(); TestStageView(); TestTopPanels(); TestUpdateView(); TestTrayService(); TestContextMenus(); TestDockTargets(); TestDockReorder(); TestFrameClock(); WindowRecovery(); DirectoryChanges(); Services(); TestVirtualDesktops(); TestStageManager(); }
     catch (const std::exception& e) { std::cerr<<e.what()<<"\n"; return 1; }
     if (SUCCEEDED(hr)) CoUninitialize();
     std::cout<<"Passed\n";

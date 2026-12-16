@@ -1,14 +1,17 @@
 #pragma once
 #include "DockGlass.h"
+#include "Services/Update.h"
 
 namespace lume {
 
-// 设置页仅在打开时构造。绘制与命中共用逻辑坐标，任何选项都从主模型取得实时值。
+// 设置页仅在打开时构造。绘制与命中共用逻辑坐标，更新进度来自服务的状态快照。
 struct SettingsView {
-    enum class Page { Dock,Stage,Zones };
+    enum class Page { Dock,Stage,Zones,Updates };
+    static constexpr int navCount=static_cast<int>(Page::Updates)+1;
     enum class Option {
         Navigate, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Position, Reserve,
-        Zones, Appearance, Counts, Manage, NewZone
+        Zones, Appearance, Counts, Manage, NewZone,
+        AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes
     };
     struct Row {
         Box area;
@@ -21,6 +24,7 @@ struct SettingsView {
     };
     struct Group {Box area;std::wstring title;};
     Page page{Page::Dock};
+    UpdateStatus update;
     std::vector<Row> rows;
     std::vector<Group> groups;
     Box hero;
@@ -39,6 +43,7 @@ struct SettingsView {
     bool Focus(int next);
     void Draw(HDC dc,int dpi,const Model&,HICON logo,FontCache&,DockPalette&,bool railKey);
 private:
+    UpdatePhase lastPhase_{};
     int logoSize_{};
     std::unique_ptr<HICON__,decltype(&DestroyIcon)> logo_{nullptr,DestroyIcon};
 };

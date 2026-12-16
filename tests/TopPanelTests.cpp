@@ -174,7 +174,7 @@ void preferences() {
     verify(v.scroll==0 && v.focus==1);
     for (const auto& r:v.rows) if (!r.enabled)
         verify(v.Hit({r.area.x+18,r.area.y+14})==-1);
-    verify(v.Focus(4) && v.focus==0);
+    verify(v.Focus(SettingsView::navCount+1) && v.focus==0);
 }
 void month(Model& m,WORD y,WORD mon,int firstMonday) {
     using namespace std::chrono;

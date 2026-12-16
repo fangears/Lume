@@ -290,12 +290,27 @@ struct PanelTest {
         expect(m.zoneStyle==ZoneStyle::Frosted && !m.showZones && v.rows[v.focus].checked);
         m.showZones=shown;
         app.RefreshSettings();
+        press(Opt::Navigate,int(SettingsView::Page::Updates));
+        expect(v.page==SettingsView::Page::Updates && v.update.automatic && m.autoUpdate);
+        SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
+        expect(v.rows[v.focus].option==Opt::CheckUpdate);
+        press(Opt::AutoUpdate,0,true);
+        expect(v.update.automatic && m.autoUpdate);
+        press(Opt::AutoUpdate);
+        expect(!v.update.automatic && !m.autoUpdate && app.dirty_);
+        app.Save();
+        expect(restored.Load(app.settings_) && !restored.autoUpdate);
+        press(Opt::AutoUpdate);
+        expect(m.autoUpdate && v.update.automatic);
         SendMessageW(h,WM_CLOSE,0,0);
         expect(!app.settingsWindow_ && !app.preferences_);
+        app.Dispatch(app.board_,openSettings,1,0);
+        expect(app.settingsWindow_ && app.preferences_->page==SettingsView::Page::Updates);
+        closeSettings();
         KillTimer(app.board_.hwnd,App::SaveLayout);
         app.Save();
         expect(!app.dirty_ && restored.Load(app.settings_) && restored.dockScreens && restored.dockDesktops &&
-               restored.zoneStyle==ZoneStyle::Frosted && restored.showZones==shown);
+               restored.zoneStyle==ZoneStyle::Frosted && restored.showZones==shown && restored.autoUpdate);
         const auto handles=[](DWORD kind) {return GetGuiResources(GetCurrentProcess(),kind);};
         const auto graphics=handles(GR_GDIOBJECTS),windows=handles(GR_USEROBJECTS);
         for (int i=0;i<12;++i) {
