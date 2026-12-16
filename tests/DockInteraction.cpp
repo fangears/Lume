@@ -880,6 +880,27 @@ struct PanelTest {
         verify(app.missionReturn_.Consume(&target,80) && !app.missionReturn_.Consume(&target,90));
         app.missionReturn_={target.handle,target.processId,111};
         verify(!app.missionReturn_.Consume(&target,950) && !app.missionReturn_.handle);
+        // 在真实的独立窗口上跑完整返回链路。取消保留最小化，选择才复原窗口。
+        ShowWindow(settingsWindow,SW_SHOWMINNOACTIVE);
+        app.Timer(App::WindowsRefresh);
+        verify(IsIconic(settingsWindow) && m.windows.size()==1 && m.minimized==std::vector<int>{0});
+        const auto restoreEntry=[&](UINT key) {
+            hotkey(0);
+            auto overlay=FindWindowW(L"Lume.Mission",nullptr);
+            verify(overlay && app.mission_.Active());
+            SendMessageW(overlay,WM_KEYDOWN,key,0);
+            MSG done{};
+            verify(PeekMessageW(&done,app.board_.hwnd,missionDone,missionDone,PM_REMOVE)!=FALSE);
+            verify(app.mission_.Pending(done.wParam));
+            DispatchMessageW(&done);
+            verify(!app.mission_.Active() && app.refreshQueued_ && app.settingsWindow_==settingsWindow);
+            app.Timer(App::WindowsRefresh);
+        };
+        restoreEntry(VK_ESCAPE);
+        verify(IsIconic(settingsWindow) && m.minimized.size()==1);
+        restoreEntry(VK_RETURN);
+        verify(!IsIconic(settingsWindow) && m.minimized.empty() && m.windows.size()==1 &&
+               m.windows[0].handle==settingsWindow && !app.stage_.Enabled());
         app.SetBarRunning(true,false);
         hotkey(0);
         verify(app.mission_.Active() && !m.showDock && !app.stage_.Enabled());
