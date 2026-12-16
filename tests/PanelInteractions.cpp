@@ -1,6 +1,7 @@
 // 独立进程的离屏窗口。调用程序本身的点击、滚轮和键盘处理。
 // 替换前台请求及菜单弹出，测试不会控制用户应用、改变系统设置或移动鼠标。
 #include "src/App.h"
+#include "src/ZoneNameView.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <imm.h>

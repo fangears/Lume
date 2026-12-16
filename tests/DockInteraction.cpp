@@ -50,6 +50,57 @@ bool checkHiddenStartup(std::wstring desktop) {
     CloseHandle(pi.hProcess);
     return ok;
 }
+// 切换缩放后立即打印真实对话框，避免只验证静止画面而漏掉旧尺寸的按钮残影。
+void checkNameFrame(HWND dialog,RECT suggested,int dpi) {
+    SendMessageW(dialog,WM_DPICHANGED,MAKELONG(dpi,dpi),reinterpret_cast<LPARAM>(&suggested));
+    RECT client{},outer{};
+    verify(GetClientRect(dialog,&client) && GetWindowRect(dialog,&outer));
+    verify(client.right==outer.right-outer.left && client.bottom==outer.bottom-outer.top);
+    std::vector<RECT> boxes;
+    for (int id:{102,103,104,IDOK,IDCANCEL}) {
+        RECT r{},intersection{};
+        const auto child=GetDlgItem(dialog,id);
+        verify(IsWindowVisible(child) && GetWindowRect(child,&r));
+        verify(WindowFromPoint({(r.left+r.right)/2,(r.top+r.bottom)/2})==child);
+        MapWindowPoints(nullptr,dialog,reinterpret_cast<POINT*>(&r),2);
+        verify(IntersectRect(&intersection,&client,&r) && EqualRect(&intersection,&r));
+        for (const auto& other:boxes) verify(!IntersectRect(&intersection,&other,&r));
+        boxes.push_back(r);
+    }
+    auto dc=CreateCompatibleDC(nullptr);
+    BITMAPINFO bi{};
+    bi.bmiHeader={sizeof(BITMAPINFOHEADER),client.right,-client.bottom,1,32,BI_RGB};
+    void* data{};
+    auto bitmap=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&data,nullptr,0);
+    verify(dc && bitmap && data);
+    auto old=SelectObject(dc,bitmap);
+    // 同步打印新尺寸下的客户区。隔离桌面上的完整合成缓冲可能仍是上一帧。
+    const bool printed=PrintWindow(dialog,dc,PW_CLIENTONLY)!=FALSE;
+    GdiFlush();
+    auto pixel=[&](int x,int y) {return static_cast<DWORD*>(data)[y*client.right+x]&0xffffff;};
+    const auto base=pixel(client.right/2,5);
+    HIGHCONTRASTW hc{sizeof(hc)};
+    const bool contrast=SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(hc),&hc,0) && (hc.dwFlags&HCF_HIGHCONTRASTON);
+    bool complete=printed;
+    for (size_t i=2;i<boxes.size();++i) {
+        const auto& r=boxes[i];
+        int changed=0,black=0;
+        for (int y=r.top;y<r.bottom;++y) for (int x=r.left;x<r.right;++x) {
+            const auto color=pixel(x,y);
+            if (color!=base) ++changed;
+            if (!color) ++black;
+        }
+        const int area=(r.right-r.left)*(r.bottom-r.top);
+        if (changed<=area/100 || (!contrast && black>=area/50)) {
+            std::fprintf(stderr,"dialog dpi=%d button=%zu changed=%d black=%d total=%d\n",dpi,i,changed,black,area);
+            complete=false;
+        }
+    }
+    SelectObject(dc,old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    verify(complete);
+}
 void enumerate(Model& m) {
     EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR screen,HDC,LPRECT,LPARAM data)->BOOL {
         auto& screens=*reinterpret_cast<std::vector<HMONITOR>*>(data);
@@ -186,8 +237,30 @@ struct PanelTest {
         verify(app.input_.worker.joinable());
         auto dialog=shown();
         const auto edit=GetDlgItem(dialog,102);
+        auto checkNameDialog=[&](bool rename) {
+            wchar_t text[32]{};
+            GetDlgItemTextW(dialog,103,text,32);
+            verify(std::wstring_view(text)==L"分区名称");
+            GetDlgItemTextW(dialog,IDOK,text,32);
+            verify(std::wstring_view(text)==(rename?L"保存":L"创建"));
+            const auto input=GetDlgItem(dialog,102);
+            verify(GetNextDlgTabItem(dialog,input,FALSE)==GetDlgItem(dialog,IDOK));
+            verify(GetNextDlgTabItem(dialog,input,TRUE)==GetDlgItem(dialog,IDCANCEL));
+            verify(SendMessageW(input,EM_GETLIMITTEXT,0,0)==36);
+            RECT initial{};
+            MONITORINFO info{sizeof(info)};
+            verify(GetWindowRect(dialog,&initial) && GetMonitorInfoW(MonitorFromWindow(dialog,MONITOR_DEFAULTTONULL),&info));
+            const auto& work=info.rcWork;
+            verify(std::abs(initial.left+initial.right-work.left-work.right)<=1);
+            verify(std::abs(initial.top+initial.bottom-work.top-work.bottom)<=1);
+            const int native=GetDpiForWindow(dialog);
+            RECT suggested{work.left+6,work.top+6,work.right-6,work.bottom-6};
+            for (int dpi:{96,120,144,192,120,96}) checkNameFrame(dialog,suggested,dpi);
+            checkNameFrame(dialog,initial,native);
+        };
         // 消息队列空闲后系统仍可能执行第一次显示，不能只检测到一帧可见。
         Sleep(80);
+        checkNameDialog(false);
         verify(exposed(edit) && SendMessageW(edit,EM_GETSEL,0,0)==MAKELONG(0,4));
         for (auto c:std::wstring_view(L"  测分区  ")) SendMessageW(edit,WM_CHAR,c,1);
         SendMessageW(edit,EM_SETSEL,3,3);
@@ -231,15 +304,18 @@ struct PanelTest {
             Model copy;
             verify(copy.Load(app.settings_) && copy.zoneStyle==style && copy.zones.at(firstCustom).title==L"测试分区");
         }
+        app.palette_.dark=true;
         app.ZoneName(firstCustom);
         dialog=shown();
+        checkNameDialog(true);
         wchar_t text[64]{};
         GetWindowTextW(dialog,text,64);
         verify(std::wstring_view(text)==L"重命名分区");
         GetDlgItemTextW(dialog,102,text,64);
         verify(std::wstring_view(text)==L"测试分区");
         verify(SetDlgItemTextW(dialog,102,L"最新分区")!=FALSE);
-        finish(dialog,IDOK);
+        verify(PostMessageW(GetDlgItem(dialog,102),WM_KEYDOWN,VK_RETURN,1)!=FALSE);
+        wait([&]{return !app.input_.worker.joinable();});
         verify(m.zones.size()==count+1 && m.zones.at(firstCustom).title==L"最新分区" && IsWindowVisible(zone));
         const auto board=app.board_.hwnd;
         const auto& buttons=app.board_.layout.buttons;
@@ -256,14 +332,18 @@ struct PanelTest {
             verify(IsWindowVisible(dialog)!=FALSE);
         }
         verify(SetDlgItemTextW(dialog,102,L"有效名称") && IsWindowEnabled(GetDlgItem(dialog,IDOK)));
-        finish(dialog,IDCANCEL);
+        verify(PostMessageW(GetDlgItem(dialog,102),WM_KEYDOWN,VK_ESCAPE,1)!=FALSE);
+        wait([&]{return !app.input_.worker.joinable();});
         verify(m.zones.size()==count+1);
         app.ZoneName(firstCustom);
         dialog=shown();
         verify(SetDlgItemTextW(dialog,102,L"取消重命名")!=FALSE);
-        verify(PostMessageW(dialog,WM_CLOSE,0,0)!=FALSE);
+        verify(PostMessageW(GetDlgItem(dialog,104),BM_CLICK,0,0)!=FALSE);
         wait([&]{return !app.input_.worker.joinable();});
         verify(!IsWindow(dialog) && m.zones.at(firstCustom).title==L"最新分区");
+        app.ZoneName();
+        finish(shown(),IDCANCEL);
+        verify(m.zones.size()==count+1);
         app.Save();
         Model saved;
         verify(saved.Load(app.settings_) && saved.zones.at(firstCustom).title==L"最新分区");

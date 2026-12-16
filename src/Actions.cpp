@@ -1,6 +1,7 @@
 #include "App.h"
 #include "TopPanels.h"
 #include "ContextMenu.h"
+#include "ZoneNameView.h"
 #include <commctrl.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -46,25 +47,27 @@ void reveal(const std::wstring& path) {
 } // namespace
 
 INT_PTR CALLBACK App::NameDialog(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
+    if (msg==WM_INITDIALOG) SetWindowLongPtrW(dialog,DWLP_USER,l);
+    auto session=reinterpret_cast<std::pair<NameInput*,ZoneNameView*>*>(GetWindowLongPtrW(dialog,DWLP_USER));
+    if (!session) return FALSE;
+    auto& state=*session->first;
+    auto& view=*session->second;
     if (msg==WM_INITDIALOG) {
-        auto inputState=reinterpret_cast<NameInput*>(l);
-        inputState->dialog=dialog;
-        if (inputState->canceled) {EndDialog(dialog,IDCANCEL); return TRUE;}
-        auto text=&inputState->text;
-        SetWindowLongPtrW(dialog,DWLP_USER,l);
-        if (!text->empty()) SetWindowTextW(dialog,L"重命名分区");
-        auto input=GetDlgItem(dialog,102);
-        SendMessageW(input,EM_SETLIMITTEXT,36,0);
-        SetWindowTextW(input,text->empty()?L"新建分区":text->c_str());
+        state.dialog=dialog;
+        if (state.canceled) {EndDialog(dialog,IDCANCEL); return TRUE;}
+        view.open(dialog,state.id!=0);
+        auto input=GetDlgItem(dialog,view.edit);
+        SendMessageW(input,EM_SETLIMITTEXT,view.limit,0);
+        SetWindowTextW(input,state.id?state.text.c_str():L"新建分区");
         SendMessageW(input,EM_SETSEL,0,-1);
         // 静默启动可能把首次 ShowWindow 改为隐藏。在初始化时用掉这次显示状态，
         // 再由输入线程显式显示，避免对话框管理器在消息队列空闲后又把它隐藏。
         ShowWindow(dialog,SW_SHOW);
-        PostMessageW(dialog,showNameInput,inputState->aboveBoard,0);
+        PostMessageW(dialog,showNameInput,state.aboveBoard,0);
         return TRUE;
     }
     if (msg==showNameInput) {
-        const auto edit=GetDlgItem(dialog,102);
+        const auto edit=GetDlgItem(dialog,view.edit);
         const auto selection=SendMessageW(edit,EM_GETSEL,0,0);
         if (IsIconic(dialog)) ShowWindow(dialog,SW_RESTORE);
         SetWindowPos(dialog,w?HWND_TOPMOST:HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
@@ -74,26 +77,27 @@ INT_PTR CALLBACK App::NameDialog(HWND dialog,UINT msg,WPARAM w,LPARAM l) {
             SendMessageW(edit,EM_SETSEL,LOWORD(selection),HIWORD(selection));
         return TRUE;
     }
-    if (msg==WM_COMMAND && (LOWORD(w)==IDOK || (LOWORD(w)==102 && HIWORD(w)==EN_CHANGE))) {
-        wchar_t buffer[37]{};
-        GetDlgItemTextW(dialog,102,buffer,37);
+    if (msg==WM_COMMAND && (LOWORD(w)==IDOK || (LOWORD(w)==view.edit && HIWORD(w)==EN_CHANGE))) {
+        wchar_t buffer[ZoneNameView::limit+1]{};
+        GetDlgItemTextW(dialog,view.edit,buffer,view.limit+1);
         std::wstring_view name=buffer;
         constexpr auto spaces=L" \t\r\n\u00a0\u3000";
         const auto first=name.find_first_not_of(spaces);
         if (first!=name.npos) name=name.substr(first,name.find_last_not_of(spaces)-first+1);
         const bool valid=first!=name.npos && name.find_first_of(L"\t\r\n")==name.npos;
         EnableWindow(GetDlgItem(dialog,IDOK),valid);
+        auto r=view.counter().pixels(view.dpi);
+        InvalidateRect(dialog,&r,FALSE);
         if (LOWORD(w)!=IDOK || !valid) return TRUE;
-        auto text=&reinterpret_cast<NameInput*>(GetWindowLongPtrW(dialog,DWLP_USER))->text;
-        *text=name;
+        state.text=name;
         EndDialog(dialog,IDOK);
         return TRUE;
     }
-    if (msg==WM_COMMAND && LOWORD(w)==IDCANCEL) {
+    if (msg==WM_COMMAND && (LOWORD(w)==IDCANCEL || LOWORD(w)==view.close)) {
         EndDialog(dialog,IDCANCEL);
         return TRUE;
     }
-    return FALSE;
+    return view.handle(msg,w,l);
 }
 
 namespace {
@@ -206,9 +210,12 @@ void App::ZoneName(int id) {
     input_.aboveBoard=aboveBoard;
     input_.text=id?model_.zones.at(id).title:L"";
     input_.canceled=false;
-    input_.worker=std::thread([this] {
+    const auto screen=MonitorFromWindow(GetActiveWindow(),MONITOR_DEFAULTTOPRIMARY);
+    input_.worker=std::thread([this,screen,dark=palette_.dark] {
         auto hr=OleInitialize(nullptr);
-        auto code=DialogBoxParamW(instance_,MAKEINTRESOURCEW(101),nullptr,NameDialog,reinterpret_cast<LPARAM>(&input_));
+        ZoneNameView view(screen,dark);
+        std::pair session{&input_,&view};
+        auto code=DialogBoxParamW(instance_,MAKEINTRESOURCEW(101),nullptr,NameDialog,reinterpret_cast<LPARAM>(&session));
         input_.dialog=nullptr;
         if (code!=IDOK) input_.text.clear();
         if (SUCCEEDED(hr)) OleUninitialize();
