@@ -1,5 +1,7 @@
 // 离屏演示单独编译。只绘制项目自带的模拟应用，不录制桌面、光标或声音。
 #include "src/DockMotion.h"
+#include "src/Genie.h"
+#include "src/MissionView.h"
 #include "src/DockReorder.h"
 #include "src/StageView.h"
 #include "src/TopPanels.h"
@@ -104,7 +106,7 @@ struct Movie {
 
 // 仅将刚生成的演示帧解码，用于逐帧检查缩放和色彩。
 void inspectFrame(IMFSample* sample,const wchar_t* file,int count) {
-    if (count!=77 && count!=131 && count!=151 && count!=163 && count!=174 &&
+    if (count!=47 && count!=94 && count!=215 && count!=430 && count!=435 && count!=449 && count!=77 && count!=131 && count!=151 && count!=163 && count!=174 &&
         count!=212 && count!=265 && count!=298 && count!=307 && count!=317 && count!=371 && count!=425 &&
         count!=517 && count!=536 && count!=565 && count!=586) return;
     auto output=std::filesystem::path(file);
@@ -173,7 +175,8 @@ constexpr RECT stage{274,71,874,431};
 class Example {
     Buffer wallpaper;
     Buffer menu{352,352};
-    std::array<Buffer,3> pictures;
+    std::array<Buffer,4> pictures;
+    MissionView mission;
     std::array<HICON,3> icons{};
     HICON logo{};
     Model model;
@@ -326,7 +329,7 @@ class Example {
     }
 public:
     Buffer frame;
-    Example() {
+    explicit Example(bool overview) {
         logo=static_cast<HICON>(LoadImageW(nullptr,L"src\\Lume.ico",IMAGE_ICON,32,32,LR_LOADFROMFILE));
         sample::Background(wallpaper.dc,w,h);
         GdiFlush();
@@ -364,8 +367,38 @@ public:
             item.icon=icons[i];item.canInvoke=true;
             model.trayItems.push_back(std::move(item));
         }
-        focus(lead);
-        arrange(false);
+        if (overview) {
+            // 第四个窗口与第一个窗口同属一个应用，但拥有自己的预览与标题。
+            auto second=model.windows.front();
+            second.handle=CreateWindowExW(WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,0,0,1,1,nullptr,nullptr,nullptr,nullptr);
+            if (!second.handle) check(E_FAIL);
+            model.windows.push_back(second);
+            constexpr const wchar_t* titles[]{L"数据看板 · 本月趋势",L"备忘录 · 设计清单",L"照片 · 海岸日落",L"数据看板 · 年度汇总"};
+            for (int i=0;i<4;++i) {
+                auto& window=model.windows[i];
+                window.title=titles[i];
+                auto dc=pictures[i].dc;
+                sample::Miniature(dc,{0,26,600,360},i,false);
+                RECT header{0,0,600,26};
+                SetDCBrushColor(dc,RGB(246,247,250));
+                FillRect(dc,&header,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+                SetBkMode(dc,TRANSPARENT);
+                SetTextColor(dc,RGB(46,63,90));
+                const auto face=SelectObject(dc,fonts.Get(13,true,false,false));
+                DrawTextW(dc,window.title.c_str(),-1,&header,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                DrawIconEx(dc,9,5,window.icon,16,16,0,nullptr,DI_NORMAL);
+                for (int j=0;j<3;++j) {
+                    RECT hit{496+j*34,0,530+j*34,26};
+                    DrawTextW(dc,j==0?L"—":j==1?L"□":L"×",-1,&hit,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+                }
+                SelectObject(dc,face);
+            }
+            mission.Backdrop({0,0,w,h},&palette.bands.front(),true);
+            present(0,false);
+        } else {
+            focus(lead);
+            arrange(false);
+        }
         dock=model.Dock();
         dockMotion.SetBase(dock,w);
     }
@@ -376,6 +409,107 @@ public:
         for (const auto& window:model.windows) DestroyWindow(window.handle);
         for (auto image:icons) DestroyIcon(image);
         if (logo) DestroyIcon(logo);
+    }
+    void present(int next,bool minimized) {
+        lead=next;
+        auto list=model.windows;
+        for (int i=0;i<int(list.size());++i) {
+            list[i].isActive=i==next;
+            list[i].isMinimized=i!=next;
+            list[i].stageParked=i!=next && !(minimized && i==1);
+        }
+        model.SetWindows(std::move(list));
+        rail=model.Rail(true,model.displays.front(),model.height);
+        bar=model.MenuBar();
+        dock=model.Dock();
+        dockMotion.SetBase(dock,w);
+    }
+
+    void shrink(double progress) {
+        const auto button=std::ranges::find(dock.buttons,Action::RestoreWindow,&Button::action);
+        if (button==dock.buttons.end()) check(E_UNEXPECTED);
+        auto target=button->icon.pixels(96);
+        OffsetRect(&target,dock.bounds.x,dock.bounds.y+top);
+        // 与合成器相同的分段采样、渐隐和轮廓。这里只把示例画面贴进每一段。
+        const auto pose=Genie::Sample(stage,target,{0,0,600,360},progress,30);
+        const auto clip=CreatePolygonRgn(pose.outline.data(),pose.points,WINDING);
+        const int saved=SaveDC(frame.dc);
+        ExtSelectClipRgn(frame.dc,clip,RGN_AND);
+        DeleteObject(clip);
+        for (int i=0;i<pose.count;++i) {
+            const auto& band=pose.strips[i];
+            const auto a=band.source,b=band.destination;
+            AlphaBlend(frame.dc,b.left,b.top,b.right-b.left,b.bottom-b.top,
+                pictures[1].dc,a.left,a.top,a.right-a.left,a.bottom-a.top,{AC_SRC_OVER,0,band.opacity,0});
+        }
+        RestoreDC(frame.dc,saved);
+    }
+
+    void drawMission(int tick) {
+        if (tick==350 || tick==585) present(1,false);
+        if (tick==422) present(-1,true);
+        const bool overview=(tick>=62 && tick<350) || (tick>=512 && tick<585);
+        const auto atTime=[](int i){return Clock::time_point{}+std::chrono::nanoseconds(1000000000LL*i/fps);};
+        auto button=std::ranges::find(dock.buttons,Action::Mission,&Button::action);
+        if (button==dock.buttons.end()) check(E_UNEXPECTED);
+        const auto at=center(button->box.pixels(96));
+        const POINT entry{at.x+dock.bounds.x,at.y+dock.bounds.y+top},minimize{stage.left+513,stage.top+13};
+        const auto all=MissionLayout::Arrange(w,h,96,std::array<SIZE,4>{{{600,360},{600,360},{600,360},{600,360}}});
+        const auto current=MissionLayout::Arrange(w,h,96,std::array<SIZE,2>{{{600,360},{600,360}}});
+        const auto middle=[](Box box){return center(box.pixels(96));};
+        const auto note=middle(all.slots[1].image);
+        struct Stop {int tick;POINT at;};
+        const Stop path[]={{0,{704,438}},{48,entry},{74,entry},{116,middle(all.slots[0].image)},
+            {154,middle(all.current)},{171,middle(all.current)},{208,middle(current.slots[1].image)},
+            {254,middle(all.all)},{280,middle(all.all)},{330,note},{364,note},{409,minimize},{444,minimize},
+            {501,entry},{531,entry},{575,note},{600,note}};
+        POINT p=path[0].at;
+        for (size_t i=1;i<std::size(path);++i) if (tick<=path[i].tick) {
+            const auto a=path[i-1],b=path[i];
+            const auto u=double(tick-a.tick)/(b.tick-a.tick),t=u*u*(3.-2.*u);
+            p={std::lround(std::lerp(a.at.x,b.at.x,t)),std::lround(std::lerp(a.at.y,b.at.y,t))};
+            break;
+        }
+        if (overview) {
+            mission.scope=tick>=161 && tick<260?MissionScope::Current:MissionScope::All;
+            mission.hasCurrent=lead>=0;
+            const auto list=MissionLayout::Members(model.windows,mission.scope,
+                lead>=0?&model.windows[lead]:nullptr,model.displays.front(),model.displays.front());
+            mission.layout=mission.scope==MissionScope::All?all:current;
+            if (list.size()!=mission.layout.slots.size()) check(E_UNEXPECTED);
+            mission.cards.clear();
+            for (int i:list) mission.cards.push_back({&model.windows[i],true});
+            mission.hot=mission.layout.Hit(p);
+            mission.selected=mission.hot>=0?mission.hot:0;
+            const Motion spread{{},MissionLayout::duration,0.,1.};
+            const double progress=spread.Value(atTime(tick-(tick>=512?512:62)));
+            mission.moving=progress<1.;
+            mission.Draw(frame.dc,fonts);
+            for (int i=int(list.size())-1;i>=0;--i) {
+                const bool iconic=model.windows[list[i]].isMinimized;
+                const auto rect=mission.layout.slots[i].Position(iconic?RECT{}:stage,h,progress);
+                drawWindow(list[i],rect,iconic?BYTE(std::lround(255*progress)):255);
+            }
+        } else {
+            BitBlt(frame.dc,0,0,w,h,wallpaper.dc,0,0,SRCCOPY);
+            drawWindow(lead,stage);
+            const POINT origin{rail.bounds.x,rail.bounds.y+top};
+            for (const auto& b:rail.buttons) {
+                auto r=PreviewArea(b.box).pixels(96);
+                OffsetRect(&r,origin.x,origin.y);
+                drawWindow(b.index,r);
+            }
+            strip.DrawTo(frame.dc,origin,rail,model,96,{},palette);
+            if (p.y>=511) dockMotion.Aim(p.x,true,atTime(tick));
+            else dockMotion.Leave(true,atTime(tick));
+            dockMotion.Tick(dock,atTime(tick));
+            if (!glass.DrawTo(frame.dc,{dock.bounds.x,dock.bounds.y+top},96,model,dock,{},palette)) check(E_FAIL);
+            panel(View::MenuBar,bar);
+            const auto progress=(tick-422)*1000./(fps*Genie::duration);
+            if (progress>=0. && progress<1.) shrink(progress);
+        }
+        pointer(p);
+        GdiFlush();
     }
     void draw(int i) {
         const auto at=position(i);
@@ -420,12 +554,13 @@ public:
     }
 };
 
-void generate(const wchar_t* file) {
+void generate(const wchar_t* file,bool overview) {
     if (std::filesystem::exists(file)) throw std::runtime_error("输出文件已存在");
-    Example example;
+    Example example(overview);
     Movie movie(file);
     for (int i=0;i<frames;++i) {
-        example.draw(i);
+        if (overview) example.drawMission(i);
+        else example.draw(i);
         movie.append(i,example.frame.pixels);
     }
     check(movie.writer->Finalize());
@@ -437,7 +572,8 @@ int wmain(int argc,wchar_t** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     const auto previous=GetThreadDesktop(GetCurrentThreadId());
     HDESK temporary{};
-    if (argc==2) {
+    const bool overview=argc==3 && std::wstring_view(argv[2])==L"--mission";
+    if (argc==2 || overview) {
         const auto name=L"Lume.Demo."+std::to_wstring(GetCurrentProcessId());
         temporary=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
         if (!temporary || !SetThreadDesktop(temporary)) return 6;
@@ -449,9 +585,9 @@ int wmain(int argc,wchar_t** argv) {
     if (Gdiplus::GdiplusStartup(&token,&startup,nullptr)!=Gdiplus::Ok) return 5;
     int result=0;
     try {
-        if (argc==2) generate(argv[1]);
+        if (argc==2 || overview) generate(argv[1],overview);
         const bool inspect=argc==3 && std::wstring_view(argv[2])==L"--inspect";
-        if (argc==3 && !inspect && std::wstring_view(argv[2])!=L"--verify") throw std::runtime_error("参数无效");
+        if (argc==3 && !overview && !inspect && std::wstring_view(argv[2])!=L"--verify") throw std::runtime_error("参数无效");
         verify(argv[1],inspect);
     } catch (const std::exception& err) {std::fprintf(stderr,"%s\n",err.what());result=1;}
     Gdiplus::GdiplusShutdown(token);

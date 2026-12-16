@@ -117,7 +117,7 @@ struct MissionControl::Session {
             s->Update(moving?0.:1.);
             InvalidateRect(s->window,nullptr,FALSE);
         }
-        if (moving) spread.Begin(0.,1.,226);
+        if (moving) spread.Begin(0.,1.,L::duration);
     }
     void Settle() {
         if (!spread.duration) return;
@@ -200,9 +200,7 @@ void MissionControl::Session::Screen::Arrange(int page) {
         auto& p=previews[i];
         RECT visible{},client{0,0,w,h};
         if (p.iconic || !IntersectRect(&visible,&client,&p.from)) {
-            const auto box=l.slots[i].image;
-            const int x=box.x+box.w/2,y=h-std::max(8,h/24);
-            p.from={x-box.w/10,y-box.h/5,x+std::max(1,box.w/10),y};
+            p.from={};
             p.iconic=true;
         }
     }
@@ -214,11 +212,7 @@ void MissionControl::Session::Screen::Update(double progress) {
     for (size_t i=0;i<previews.size();++i) {
         auto& p=previews[i];
         if (!p.thumb) continue;
-        auto to=raw(view.layout.slots[i].image);
-        if (view.moving) {
-            auto mix=[progress](LONG a,LONG b){return std::lround(std::lerp(double(a),double(b),progress));};
-            to={mix(p.from.left,to.left),mix(p.from.top,to.top),mix(p.from.right,to.right),mix(p.from.bottom,to.bottom)};
-        }
+        const auto to=view.layout.slots[i].Position(p.from,view.layout.height,progress);
         DWM_THUMBNAIL_PROPERTIES props{};
         props.dwFlags=DWM_TNP_RECTDESTINATION|DWM_TNP_VISIBLE|DWM_TNP_OPACITY;
         props.rcDestination=to;

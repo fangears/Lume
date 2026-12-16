@@ -65,7 +65,10 @@ inline void Miniature(HDC dc,RECT rect,int which,bool clipped=true) {
             fill(38,19,113,45,0xffe4eafa);
             PointF area[]={{38,53},{48,44},{62,48},{75,31},{88,40},{109,25},{131,37},{151,21}};
             Pen pen(Color(0xff5079fb),2.f);
-            g.DrawCurve(&pen,area,8);
+            if (which==3) {
+                constexpr int values[]{18,21,12,26,20,29,24,36,32};
+                for (int i=0;i<9;++i) fill(43+i*12,61-values[i],8,values[i],i<7?0xff81cabe:0xff19938b);
+            } else g.DrawCurve(&pen,area,8);
             for(int i=0;i<3;++i) {
                 fill(38+39*i,70,34,17,0xffe1e7ef);
                 fill(42+39*i,74,12,2,0xff52648b);

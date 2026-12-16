@@ -62,6 +62,12 @@ void layout(SIZE screen,int dpi,int count) {
             const auto& s=l.slots[i];
             add(s.image);
             add(s.label);
+            const RECT frame{15,30,820,521};
+            const auto initial=s.Position(frame,l.height,0.);
+            const auto below=s.Position({},l.height,0.);
+            const auto end=s.Position({},l.height,1.);
+            const auto image=s.image.pixels(96);
+            check(EqualRect(&frame,&initial) && !IsRectEmpty(&below) && below.bottom<=l.height && EqualRect(&image,&end));
             check(l.Hit(center(s.image))==i && l.Hit(center(s.label))==i);
             for (auto key:{VK_LEFT,VK_RIGHT,VK_UP,VK_DOWN,VK_HOME,VK_END})
                 check(size_t(l.Neighbor(i,key))<l.slots.size());

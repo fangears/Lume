@@ -16,6 +16,16 @@ std::vector<int> MissionLayout::Members(std::span<const WindowItem> items,Missio
     return result;
 }
 
+RECT MissionLayout::Slot::Position(RECT from,int screenHeight,double progress) const {
+    if (IsRectEmpty(&from)) {
+        // 最小化或已经移出当前屏幕的窗口从各自卡片下方淡入。
+        const int x=image.x+image.w/2,y=screenHeight-std::max(8,screenHeight/24);
+        from={x-image.w/10,y-std::max(1,image.h/5),x+std::max(1,image.w/10),y};
+    }
+    auto mix=[progress](LONG a,LONG b){return std::lround(std::lerp(double(a),double(b),progress));};
+    return {mix(from.left,image.x),mix(from.top,image.y),mix(from.right,image.right()),mix(from.bottom,image.bottom())};
+}
+
 bool MissionLayout::Slot::Contains(POINT p) const {
     return image.contains(p.x,p.y) || (p.y>=image.bottom() && p.y<label.bottom() &&
            p.x>=label.x && p.x<label.right());
