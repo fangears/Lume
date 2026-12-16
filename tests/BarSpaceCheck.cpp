@@ -63,11 +63,58 @@ void CheckAnchor(const MONITORINFO& info,int width,bool right) {
     Require(Empty(ShellVisibility::InsetArea(info,0,0,base.right-base.left-319,right)),"narrow guarded work area");
 }
 
+void CheckMaximized(RECT screen,int dpi,bool right) {
+    const auto frame=BarSpace::MaximizedFrame;
+    for (int taskbar:{40,48}) for (bool menu:{false,true}) for (bool dock:{false,true})
+        for (bool side:{false,true}) {
+        RECT before=screen;
+        before.bottom-=MulDiv(taskbar,dpi,96);
+        RECT after=before;
+        if (menu) after.top+=MulDiv(28,dpi,96);
+        if (dock) after.bottom=screen.bottom-MulDiv(68,dpi,96);
+        if (side) after=Inset(after,MulDiv(186,dpi,96),right);
+        if (Same(before,after)) {
+            Require(Empty(frame(before,after,before,before,dpi,true)),"disabled bars resized a window");
+            continue;
+        }
+        const int border=MulDiv(8,dpi,96);
+        RECT oldOuter=before,newOuter=after;
+        InflateRect(&oldOuter,border,border);
+        InflateRect(&newOuter,border,border);
+        for (bool zoomed:{true,false}) {
+            Require(Same(frame(before,after,before,before,dpi,zoomed),after),"startup: missed old work area");
+            Require(Same(frame(before,after,oldOuter,before,dpi,zoomed),newOuter),"startup: lost resize border");
+            Require(Empty(frame(before,after,newOuter,after,dpi,zoomed)),"startup: resized twice");
+            Require(Same(frame(after,before,newOuter,after,dpi,zoomed),oldOuter),"exit: lost resize border");
+            Require(Empty(frame(before,after,screen,screen,dpi,zoomed)),"startup: changed full screen");
+            if (menu && dock) {
+                auto partial=before;
+                partial.top=after.top;
+                Require(Same(frame(before,after,partial,partial,dpi,zoomed),after),"startup: partial app resize");
+            }
+            auto snapped=before;
+            snapped.right=(before.left+before.right)/2;
+            Require(Empty(frame(before,after,snapped,snapped,dpi,zoomed)),"startup: moved snapped window");
+        }
+        auto inner=before;
+        InflateRect(&inner,-border,-border);
+        Require(Same(frame(before,after,before,inner,dpi,false),after),"startup: missed custom outer frame");
+        Require(Empty(frame(before,after,inner,inner,dpi,false)),"startup: moved ordinary window");
+        Require(Empty(frame(before,after,before,before,0,true)),"invalid display scaling");
+    }
+}
+
 void Logic() {
+    BarSpace idle;
+    Require(idle.Settle() && !idle.Failed(),"idle workspace was pending");
+    Require(!idle.Apply(nullptr,changed,96,false) && idle.Failed() && !idle.Settle(),"invalid host accepted");
+    idle.Restore();
+    Require(idle.Settle() && !idle.Failed(),"release did not clear startup failure");
     const auto screen=reinterpret_cast<HMONITOR>(UINT_PTR{1});
     unsigned cases{};
     for (RECT bounds:{RECT{0,0,2560,1440},RECT{-1920,-320,0,760},RECT{380,-1920,1460,0},RECT{2560,0,4480,3072}}) {
         for (int dpi:{96,120,144,168,192,240,288}) for (const bool right:{false,true}) {
+            CheckMaximized(bounds,dpi,right);
             const Request rail{screen,186,nullptr,right};
             const int width=MulDiv(rail.width,dpi,96);
             MONITORINFO bare{sizeof(bare),bounds,bounds};
@@ -117,7 +164,7 @@ void Logic() {
             }
         }
     }
-    std::printf("Geometry passed for %u configurations, including both sides, guarded switches and mixed scale.\n",cases);
+    std::printf("Geometry passed for %u side configurations and %u startup layouts.\n",cases,cases/3*16);
 }
 
 struct Display {
@@ -504,6 +551,21 @@ int Live(int width) {
         all.front().width=0;
         step("Release primary",all);
         step("Release all reservations",{});
+        // 仅显式要求实测时登记系统应用栏。逐一验证三种模块组合，尤其是单独开启侧栏。
+        for (unsigned mask=0;mask<8;++mask) {
+            const bool menu=(mask&1)!=0,dock=(mask&2)!=0,side=(mask&4)!=0;
+            const auto requests=std::span<const Request>(all.data(),side?1:0);
+            all.front().width=width;
+            all.front().right=false;
+            Require(bars.Apply(host.hwnd,changed,main.dpi,false,requests,menu,dock),"independent module failed");
+            Require(Empty(bars.Top())!=menu && Empty(bars.Bottom())!=dock &&
+                    Empty(bars.Side(main.screen))!=side,"disabled module retained a reservation");
+            auto expected=main.before.rcWork;
+            if (menu) expected.top+=MulDiv(28,main.dpi,96);
+            if (dock) expected.bottom-=MulDiv(68,main.dpi,96);
+            if (side) expected.left+=MulDiv(width,main.dpi,96);
+            CheckWork(main,expected);
+        }
     } catch (...) {
         restore();
         throw;

@@ -2,6 +2,7 @@
 #include "ShellVisibility.h"
 #include <shellapi.h>
 #include <shellscalingapi.h>
+#include <dwmapi.h>
 #include <algorithm>
 
 namespace lume {
@@ -68,6 +69,27 @@ LONG SharedBottom(const RECT& screen, LONG edge, bool hidden) {
     // 自动隐藏时系统可能只保留两像素唤出边缘。其他不匹配的高度可能属于第三方栏。
     if (occupied <= 2 || occupied == taskHeight) return occupied;
     return 0;
+}
+
+// 只扣回当前仍与本程序的占位吻合的边。其他桌面工具新增的边距保持不变。
+RECT WithoutBars(RECT work,RECT menu,RECT dock,RECT side,bool right) {
+    if (!IsRectEmpty(&menu) && work.top==menu.bottom) work.top=menu.top;
+    if (!IsRectEmpty(&dock) && work.bottom==dock.top) work.bottom=dock.bottom;
+    if (!IsRectEmpty(&side)) {
+        if (right && work.right==side.left) work.right=side.right;
+        if (!right && work.left==side.right) work.left=side.left;
+    }
+    return work;
+}
+
+bool Reposition(HWND window,RECT area) {
+    return SetWindowPos(window,nullptr,area.left,area.top,area.right-area.left,area.bottom-area.top,
+        SWP_ASYNCWINDOWPOS|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER)!=FALSE;
+}
+
+bool Near(RECT a,RECT b,LONG tolerance=2) {
+    return std::abs(a.left-b.left)<=tolerance && std::abs(a.right-b.right)<=tolerance &&
+           std::abs(a.top-b.top)<=tolerance && std::abs(a.bottom-b.bottom)<=tolerance;
 }
 
 } // namespace
@@ -179,6 +201,31 @@ bool BarSpace::Position(Slot& slot, UINT edge, const RECT& proposed) {
     return true;
 }
 
+bool BarSpace::ApplyBand(Slot& slot,UINT edge,HMONITOR primary,const MONITORINFO& info,
+                         int dpi,bool systemHidden,RECT& bounds) {
+    RECT area{};
+    if (!Register(slot,primary,info.rcMonitor) || !Query(slot.window,edge,info,slot.accepted,area))
+        return false;
+    const auto side=Side(primary);
+    const bool right=Right(primary);
+    IncludeSide(area,info,side,right);
+    const bool menu=edge==ABE_TOP;
+    const LONG height=MulDiv(menu?28:68,dpi,96);
+    const LONG shared=menu?0:SharedBottom(info.rcMonitor,area.bottom,systemHidden);
+    if (height<=0 || height>=area.bottom-area.top+shared) return false;
+    if (menu) area.bottom=area.top+height;
+    else area.top=area.bottom-std::max(0L,height-shared);
+    if (!menu && !IsRectEmpty(&top_) && area.top<=top_.bottom) return false;
+    if (!Position(slot,edge,area) || slot.accepted.bottom-slot.accepted.top!=area.bottom-area.top) return false;
+    bounds=IsRectEmpty(&slot.accepted)?area:slot.accepted;
+    if (!menu) {
+        bounds.bottom=std::min(info.rcMonitor.bottom,bounds.bottom+shared);
+        bounds.top=bounds.bottom-height;
+    }
+    IncludeSide(bounds,info,side,right);
+    return true;
+}
+
 void BarSpace::ApplySide(const SideRequest& request,HMONITOR primary,int dpi) {
     const auto found=std::ranges::find(sides_,request.screen,&Slot::screen);
     MONITORINFO info{sizeof(info)};
@@ -227,8 +274,8 @@ void BarSpace::ApplySide(const SideRequest& request,HMONITOR primary,int dpi) {
         return;
     }
     if (request.screen==primary) {
-        area.top=std::max(area.top,top_.bottom);
-        area.bottom=std::min(area.bottom,bottom_.top);
+        if (!IsRectEmpty(&top_)) area.top=std::max(area.top,top_.bottom);
+        if (!IsRectEmpty(&bottom_)) area.bottom=std::min(area.bottom,bottom_.top);
     }
     const auto proposed=request.Proposal(info,area,slot.accepted,dpi);
     if (IsRectEmpty(&proposed) || !Position(slot,edge,proposed) ||
@@ -236,12 +283,16 @@ void BarSpace::ApplySide(const SideRequest& request,HMONITOR primary,int dpi) {
 }
 
 bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
-                     std::span<const SideRequest> sides) {
-    if (busy_ || !target || !message || dpi <= 0) return false;
+                     std::span<const SideRequest> sides,bool showMenu,bool showDock) {
+    if (busy_) return false;
+    failed_=true;
+    if (!target || !message || dpi <= 0) return false;
     const auto primary=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
     if (!GetMonitorInfoW(primary,&monitor)) return false;
+    const auto before=monitor.rcWork;
+    auto after=WithoutBars(before,menu_.accepted,dock_.accepted,Side(primary),Right(primary));
     target_ = target;
     message_ = message;
     pending_ = false;
@@ -259,41 +310,183 @@ bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
             (slot.anchor && slot.anchor!=request->anchor) || !GetMonitorInfoW(slot.screen,&current) ||
             !EqualRect(&current.rcMonitor,&slot.display)) Release(slot);
     }
-    if (menu_.window && (menu_.screen!=primary || !EqualRect(&menu_.display,&monitor.rcMonitor))) {
-        Release(dock_);
-        Release(menu_);
-    }
-    const auto oldSide=Side(primary);
-    const bool oldRight=Right(primary);
-    RECT menu{}, dock{};
-    if (!Register(menu_,primary,monitor.rcMonitor) || !Register(dock_,primary,monitor.rcMonitor) ||
-        !Query(menu_.window, ABE_TOP, monitor, menu_.accepted, menu) ||
-        !Query(dock_.window, ABE_BOTTOM, monitor, dock_.accepted, dock)) {
-        Restore();
-        return false;
-    }
-    IncludeSide(menu,monitor,oldSide,oldRight);
-    IncludeSide(dock,monitor,oldSide,oldRight);
-    const LONG height = MulDiv(68, dpi, 96);
-    const LONG shared = SharedBottom(monitor.rcMonitor, dock.bottom, systemHidden);
-    menu.bottom = menu.top + MulDiv(28, dpi, 96);
-    dock.top = dock.bottom - std::max(0L, height - shared);
-    if (dock.top <= menu.bottom || !Position(menu_, ABE_TOP, menu) || !Position(dock_, ABE_BOTTOM, dock)) {
-        Restore();
-        return false;
-    }
-    top_ = menu_.accepted;
-    bottom_ = IsRectEmpty(&dock_.accepted) ? dock : dock_.accepted;
-    bottom_.bottom = std::min(monitor.rcMonitor.bottom, bottom_.bottom + shared);
-    bottom_.top = bottom_.bottom - height;
-    IncludeSide(top_,monitor,oldSide,oldRight);
-    IncludeSide(bottom_,monitor,oldSide,oldRight);
+    const auto stale=[&](const Slot& slot) {
+        return slot.screen!=primary || !EqualRect(&slot.display,&monitor.rcMonitor);
+    };
+    if (!showMenu || stale(menu_)) Release(menu_);
+    if (!showDock || stale(dock_)) Release(dock_);
+    top_=bottom_={};
+    const bool menuOk=!showMenu || ApplyBand(menu_,ABE_TOP,primary,monitor,dpi,systemHidden,top_);
+    if (!menuOk) Release(menu_);
+    const bool dockOk=!showDock || ApplyBand(dock_,ABE_BOTTOM,primary,monitor,dpi,systemHidden,bottom_);
+    if (!dockOk) Release(dock_);
     for (const auto& request:sides) {
         if (request.screen && wanted(request.screen)==&request) ApplySide(request,primary,dpi);
     }
     std::erase_if(sides_,[](const auto& s){return !s.window && !s.anchor;});
+    if (!IsRectEmpty(&menu_.accepted)) after.top=menu_.accepted.bottom;
+    if (!IsRectEmpty(&dock_.accepted)) after.bottom=dock_.accepted.top;
+    const auto side=Side(primary);
+    if (!IsRectEmpty(&side)) {
+        if (Right(primary)) after.right=side.left;
+        else after.left=side.right;
+    }
+    // 相同的外壳通知不可重置确认期限或重复提交调整。
+    if (change_.screen!=primary || !EqualRect(&monitor.rcMonitor,&change_.display)) {
+        adjusted_.clear();
+        change_={};
+    }
+    if (!EqualRect(&change_.after,&after))
+        change_={primary,monitor.rcMonitor,before,after,dpi,EqualRect(&before,&after)?0:GetTickCount64()};
     busy_ = false;
-    return true;
+    // 一栏申请失败时仍须确认另一栏的工作区，交由上层仅关闭失败的模块。
+    failed_=false;
+    return menuOk && dockOk;
+}
+
+RECT BarSpace::MaximizedFrame(RECT before,RECT after,RECT bounds,RECT visible,int dpi,bool zoomed) {
+    if (dpi<=0 || IsRectEmpty(&before) || IsRectEmpty(&after) || IsRectEmpty(&bounds) ||
+        after.right-after.left<320 || after.bottom-after.top<180 || EqualRect(&before,&after)) return {};
+    // 可见边框排除系统阴影。桌面合成器的结果可能晚一帧，超出外框时改看实际窗口。
+    const int border=MulDiv(16,dpi,96);
+    if (IsRectEmpty(&visible) || !Near(visible,bounds,border) || visible.left<bounds.left-1 ||
+        (!zoomed && (Near(bounds,before,1) || Near(bounds,after,1))) ||
+        visible.top<bounds.top-1 || visible.right>bounds.right+1 || visible.bottom>bounds.bottom+1)
+        visible=bounds;
+    // 一些自绘窗口不报告最大化。只有像素级贴合工作区时才接管，避免移动普通窗口。
+    const int tolerance=zoomed?border:1;
+    // 高缩放竖屏的一半宽度可能恰好接近预留侧栏后的宽度。两侧非对称的
+    // 大块缺口并非最大化边框，不能把贴靠的窗口误判成只调整了一半的应用。
+    const auto left=std::min(std::abs(visible.left-before.left),std::abs(visible.left-after.left));
+    const auto right=std::min(std::abs(visible.right-before.right),std::abs(visible.right-after.right));
+    if (std::abs(left-right)>std::max(2,MulDiv(3,dpi,96))) return {};
+    bool changed=false;
+    auto edge=[&](LONG previous,LONG target,LONG current,LONG& outer) {
+        const auto oldDistance=std::abs(current-previous),newDistance=std::abs(current-target);
+        if (std::min(oldDistance,newDistance)>tolerance) return false;
+        if (oldDistance<newDistance) {
+            outer+=target-previous;
+            changed=true;
+        }
+        return true;
+    };
+    if (!edge(before.left,after.left,visible.left,bounds.left) ||
+        !edge(before.right,after.right,visible.right,bounds.right) ||
+        !edge(before.top,after.top,visible.top,bounds.top) ||
+        !edge(before.bottom,after.bottom,visible.bottom,bounds.bottom) || !changed || IsRectEmpty(&bounds))
+        return {};
+    return bounds;
+}
+
+bool BarSpace::Adjusted::Current(HMONITOR screen,RECT& bounds) const {
+    DWORD owner{},cloaked{};
+    return window && thread && pid && GetWindowThreadProcessId(window,&owner)==thread && owner==pid &&
+        IsWindowVisible(window) && !IsIconic(window) && (IsZoomed(window)!=FALSE)==zoomed &&
+        (!GetWindow(window,GW_OWNER) || GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_APPWINDOW) &&
+        MonitorFromWindow(window,MONITOR_DEFAULTTONULL)==screen &&
+        !IsHungAppWindow(window) && SUCCEEDED(DwmGetWindowAttribute(window,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) &&
+        !cloaked && GetWindowRect(window,&bounds);
+}
+
+void BarSpace::FitMaximized(HWND window) {
+    const auto style=GetWindowLongPtrW(window,GWL_STYLE);
+    if (!(style&WS_VISIBLE) || style&(WS_CHILD|WS_DISABLED|WS_MINIMIZE) ||
+        !(style&(WS_THICKFRAME|WS_MAXIMIZEBOX)) ||
+        GetWindowLongPtrW(window,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_DLGMODALFRAME))
+        return;
+    Adjusted item{window};
+    item.thread=GetWindowThreadProcessId(window,&item.pid);
+    item.zoomed=IsZoomed(window)!=FALSE;
+    if (item.pid==GetCurrentProcessId() || !item.Current(change_.screen,item.previous)) return;
+    RECT visible{};
+    if (FAILED(DwmGetWindowAttribute(window,DWMWA_EXTENDED_FRAME_BOUNDS,&visible,sizeof(visible))))
+        visible=item.previous;
+    // 无边框全屏由全屏策略单独处理，不与应用争抢屏幕。
+    const auto& screen=change_.display;
+    if ((!item.zoomed || (style&WS_CAPTION)!=WS_CAPTION) && visible.left<=screen.left &&
+        visible.top<=screen.top && visible.right>=screen.right && visible.bottom>=screen.bottom) return;
+    item.target=MaximizedFrame(change_.before,change_.after,item.previous,visible,change_.dpi,item.zoomed);
+    RECT current{};
+    if (IsRectEmpty(&item.target) || !item.Current(change_.screen,current) || !EqualRect(&current,&item.previous))
+        return;
+    const auto found=std::ranges::find(adjusted_,window,&Adjusted::window);
+    // 外壳可能已替应用改过一条边；从完整目标减去本次工作区变化才是原外框。
+    const auto& from=change_.before;
+    const auto& to=change_.after;
+    item.original={item.target.left+from.left-to.left,item.target.top+from.top-to.top,
+                   item.target.right+from.right-to.right,item.target.bottom+from.bottom-to.bottom};
+    if (found!=adjusted_.end() && found->pid==item.pid && found->thread==item.thread &&
+        found->zoomed==item.zoomed) item.original=found->original;
+    if (!Reposition(window,item.target)) {failed_=true;return;}
+    item.waiting=true;
+    if (found==adjusted_.end()) adjusted_.push_back(item);
+    else *found=item;
+}
+
+bool BarSpace::Settle() {
+    if (failed_ || busy_) return false;
+    if (!change_.started) return true;
+    MONITORINFO info{sizeof(info)};
+    if (!GetMonitorInfoW(change_.screen,&info) || !EqualRect(&info.rcMonitor,&change_.display)) {
+        failed_=true;
+        return false;
+    }
+    // 外壳先收到应用栏请求，随后才更新工作区。未确认时不向应用发送位置变更。
+    if (EqualRect(&info.rcWork,&change_.after)) {
+        if (!change_.scanned) {
+            change_.scanned=true;
+            change_.started=GetTickCount64();
+            if (!EnumWindows([](HWND h,LPARAM data)->BOOL {
+                reinterpret_cast<BarSpace*>(data)->FitMaximized(h);
+                return TRUE;
+            },reinterpret_cast<LPARAM>(this))) failed_=true;
+        }
+        bool pending=false;
+        std::erase_if(adjusted_,[&](Adjusted& item) {
+            RECT bounds{};
+            if (!item.Current(change_.screen,bounds)) return true;
+            RECT visible{};
+            if (Near(bounds,item.target) || (item.waiting &&
+                SUCCEEDED(DwmGetWindowAttribute(item.window,DWMWA_EXTENDED_FRAME_BOUNDS,&visible,sizeof(visible))) &&
+                Near(visible,change_.after))) {
+                item.waiting=false;
+                item.target=bounds;
+                return Near(item.original,bounds);
+            }
+            if (!item.waiting || (!item.zoomed && !Near(bounds,item.previous))) return true;
+            pending=true;
+            return false;
+        });
+        if (!pending && !failed_) {
+            change_.started=0;
+            return true;
+        }
+    }
+    if (GetTickCount64()-change_.started>=650) failed_=true;
+    return false;
+}
+
+void BarSpace::RestoreMaximized() {
+    MONITORINFO info{sizeof(info)};
+    if (!adjusted_.empty() && GetMonitorInfoW(change_.screen,&info) &&
+        EqualRect(&info.rcMonitor,&change_.display)) {
+        for (const auto& item:adjusted_) {
+            RECT bounds{};
+            if (!item.Current(change_.screen,bounds)) continue;
+            const auto matches=[](LONG edge,LONG a,LONG b) {
+                return std::abs(edge-a)<=2 || std::abs(edge-b)<=2;
+            };
+            // 某些原生窗口随应用栏注销只还原了一部分边。用户手动调整过的普通窗口保持原状。
+            const auto& target=item.target;
+            const auto& old=item.original;
+            const bool partial=item.zoomed && !Near(bounds,old) &&
+                matches(bounds.left,target.left,old.left) && matches(bounds.top,target.top,old.top) &&
+                matches(bounds.right,target.right,old.right) && matches(bounds.bottom,target.bottom,old.bottom);
+            if (Near(bounds,target) || partial || (item.waiting && Near(bounds,item.previous)))
+                Reposition(item.window,old);
+        }
+    }
+    adjusted_.clear();
 }
 
 void BarSpace::Restore() {
@@ -304,6 +497,9 @@ void BarSpace::Restore() {
     sides_.clear();
     Release(dock_);
     Release(menu_);
+    RestoreMaximized();
+    change_={};
+    failed_=false;
     top_ = bottom_ = {};
     busy_ = false;
 }

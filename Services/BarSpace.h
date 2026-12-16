@@ -22,7 +22,12 @@ public:
     };
     // 返回值表示主屏顶底栏是否就绪。各屏侧边占位独立，以 Side 的结果为准。
     bool Apply(HWND target, UINT message, int dpi, bool systemHidden,
-               std::span<const SideRequest> sides={});
+               std::span<const SideRequest> sides={},bool showMenu=true,bool showDock=true);
+    // 在工作区变化后复核已有窗口。未完成时由界面稍后重查，同一窗口只提交一次。
+    bool Settle();
+    bool Failed() const {return failed_;}
+    // 返回仍贴合旧工作区的最大化窗口所需外框。空矩形表示已适配或不应接管。
+    static RECT MaximizedFrame(RECT before,RECT after,RECT bounds,RECT visible,int dpi,bool zoomed);
     void Restore();
     // 屏幕物理坐标。底部包含可复用的隐藏系统任务栏空间。
     RECT Top() const { return top_; }
@@ -43,14 +48,33 @@ private:
     RECT top_{}, bottom_{};
     HWND target_{};
     UINT message_{};
-    bool busy_{}, pending_{};
+    bool busy_{}, pending_{}, failed_{};
+
+    struct Change {
+        HMONITOR screen{};
+        RECT display{},before{},after{};
+        int dpi{};
+        ULONGLONG started{};
+        bool scanned{};
+    } change_;
+    struct Adjusted {
+        HWND window{};
+        DWORD pid{},thread{};
+        RECT original{},previous{},target{};
+        bool zoomed{},waiting{};
+        bool Current(HMONITOR screen,RECT& bounds) const;
+    };
+    std::vector<Adjusted> adjusted_;
 
     static LRESULT CALLBACK Procedure(HWND, UINT, WPARAM, LPARAM);
     bool Register(Slot&, HMONITOR screen, const RECT& display);
     static void Unregister(Slot&);
     static void Release(Slot&);
     bool Position(Slot&, UINT edge, const RECT&);
+    bool ApplyBand(Slot&,UINT edge,HMONITOR primary,const MONITORINFO&,int dpi,bool systemHidden,RECT& bounds);
     void ApplySide(const SideRequest&, HMONITOR primary, int dpi);
+    void FitMaximized(HWND);
+    void RestoreMaximized();
 };
 
 } // namespace lume
