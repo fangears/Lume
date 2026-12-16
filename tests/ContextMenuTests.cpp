@@ -45,7 +45,10 @@ void testTaskMenus() {
     auto has=[&](C command){return std::ranges::count(rows,command,&menu::Entry::command);};
     expectMenu(has(C::NewWindow) && has(C::PrivateWindow) && has(C::Pin) && has(C::Launch));
     expectMenu(has(C::Window)==2 && has(C::CloseWindow) && has(C::CloseAll) && has(C::EndTask));
-    expectMenu(has(C::Minimize) && has(C::Reveal));
+    expectMenu(has(C::Minimize) && has(C::Reveal) && !has(C::NativeTray));
+    m.systemHidden=true;
+    rows=menu::TaskRows(m,*button,item);
+    expectMenu(has(C::NativeTray));
     const std::vector<TaskbarDocument> documents{{L"标题（甲）.txt",L"C:\\Demo\\甲.txt",false},
         {L"常用文件.pdf",L"C:\\Demo\\乙.pdf",true},{L"旧记录",{},false}};
     rows=menu::TaskRows(m,*button,item,documents);

@@ -56,6 +56,11 @@ void actionIcon(HDC dc,C kind,int x,int y,int side,COLORREF ink) {
         g.DrawEllipse(&line,2,2,14,14);
         stroke({{4,4},{14,14}});
         break;
+    case C::NativeTray:
+        g.DrawRectangle(&line,1,3,16,12);
+        stroke({{1,11},{17,11}});
+        stroke({{4,13},{6,13}});
+        break;
     case C::Minimize:
         stroke({{3,9},{15,9}});
         break;
@@ -162,6 +167,8 @@ std::vector<Entry> TaskRows(const Model& m,const Button& b,const WindowItem& ite
     if (pin!=m.pins.end()) rows.push_back({C::Unpin,L"从程序坞取消固定",int(pin-m.pins.begin())});
     else if (m.CanPin(target)) rows.push_back({C::Pin,L"固定到程序坞",b.dockSlot});
     if (!item.exePath.empty() && !explorer) rows.push_back({C::Reveal,L"打开文件所在位置"});
+    if (m.HideNativeTaskbar() && m.systemHidden)
+        rows.push_back({C::NativeTray,L"临时显示系统任务栏"});
     if (item.handle) {
         if (!systemHost(item)) rows.push_back({C::EndTask,L"结束任务…"});
         rows.push_back({C::CloseWindow,L"关闭窗口",b.index});
