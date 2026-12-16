@@ -675,6 +675,65 @@ struct PanelTest {
                !IsWindowVisible(app.overviewEdge_.hwnd));
         app.PlaceDock(dock,m.Dock(),true);
     }
+    void appMenu() {
+        setup(120);
+        WindowItem w;
+        w.handle=reinterpret_cast<HWND>(UINT_PTR(-1));
+        w.processId=0x7fffffff;
+        w.title=L"测试窗口 & 示例";
+        w.appName=L"示例浏览器";
+        w.exePath=L"C:\\Demo\\chrome.exe";
+        w.icon=LoadIconW(nullptr,IDI_INFORMATION);
+        m.SetWindows({w});
+        app.PlaceDock(dock,m.Dock(),true);
+        const auto index=int(&item(dock.layout,0)-dock.layout.buttons.data());
+        const auto point=at(dock.layout.buttons[index].box,app.dpi_);
+        const auto where=MAKELPARAM(point.x,point.y);
+        struct Popup {int enter{},measure{},draw{},exit{};bool keys{};} popup;
+        const SUBCLASSPROC inspect=[](HWND h,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR,DWORD_PTR data)->LRESULT {
+            auto& seen=*reinterpret_cast<Popup*>(data);
+            if (msg==WM_ENTERMENULOOP) ++seen.enter;
+            if (msg==WM_EXITMENULOOP) ++seen.exit;
+            if (msg==WM_INITMENUPOPUP) {
+                const auto n=SendMessageW(h,WM_MENUCHAR,MAKEWPARAM('N',MF_POPUP),wp);
+                const auto i=SendMessageW(h,WM_MENUCHAR,MAKEWPARAM('I',MF_POPUP),wp);
+                seen.keys=HIWORD(n)==MNC_EXECUTE && HIWORD(i)==MNC_EXECUTE && LOWORD(i)==LOWORD(n)+1;
+            }
+            const auto handled=DefSubclassProc(h,msg,wp,lp);
+            if (handled && msg==WM_MEASUREITEM) ++seen.measure;
+            if (handled && msg==WM_DRAWITEM) ++seen.draw;
+            return handled;
+        };
+        verify(SetWindowSubclass(dock.hwnd,inspect,1,reinterpret_cast<DWORD_PTR>(&popup))!=0);
+        auto request=[&] {
+            app.Dispatch(dock,WM_RBUTTONDOWN,MK_RBUTTON,where);
+            app.Dispatch(dock,WM_RBUTTONUP,0,where);
+            verify(app.taskMenu_.worker.joinable());
+            MSG reply{};
+            const auto until=GetTickCount64()+3000;
+            while (!PeekMessageW(&reply,app.board_.hwnd,taskMenuReady,taskMenuReady,PM_REMOVE)) {
+                verify(GetTickCount64()<until);
+                Sleep(5);
+            }
+            return reply;
+        };
+        auto reply=request();
+        // 推迟的返回结果不能把操作交给刚好占据原位置的新进程。
+        ++m.windows[0].processId;
+        DispatchMessageW(&reply);
+        verify(!app.taskMenu_.worker.joinable() && !popup.enter && !app.menuOpen_);
+        reply=request();
+        // 独立桌面的真实弹出菜单。只结束本线程菜单循环，绝不执行应用命令。
+        auto timer=SetTimer(nullptr,0,180,[](HWND,UINT,UINT_PTR,DWORD){EndMenu();});
+        verify(timer!=0);
+        DispatchMessageW(&reply);
+        KillTimer(nullptr,timer);
+        RemoveWindowSubclass(dock.hwnd,inspect,1);
+        std::printf("dock popup enter=%d exit=%d measure=%d draw=%d keys=%d\n",
+                    popup.enter,popup.exit,popup.measure,popup.draw,int(popup.keys));
+        verify(popup.enter==1 && popup.exit==1 && popup.keys && popup.measure>5 && popup.draw>5);
+        verify(!app.taskMenu_.worker.joinable() && !app.menuOpen_ && !app.taskStyle_);
+    }
     void press(int slot) {
         const auto p=at(item(dock.layout,slot).box,app.dpi_);
         SendMessageW(dock.hwnd,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(p.x,p.y));
@@ -813,6 +872,7 @@ int wmain(int argc,wchar_t** argv) {
         else {
             PanelTest{}.firstOpen();
             PanelTest{}.startupChecks();
+            PanelTest{}.appMenu();
             checkMonitorFocus();
             PanelTest{}.screenEdges();
             for (int dpi:{96,120,144,192}) PanelTest{}.zoneDrag(dpi);
