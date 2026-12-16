@@ -27,6 +27,11 @@ struct SettingsView {
     int width{},height{},sidebar{},scroll{},limit{},wheel{},hot{-1},pressed{-1},focus{-1};
     int thumbOffset{-1};
     bool tracking{},keyboard{},dark{};
+    void Navigate(Page target) {
+        page=target;
+        focus=static_cast<int>(target);
+        scroll=wheel=0;
+    }
     void Arrange(const Model&,int w,int h);
     int Hit(POINT client) const;
     bool Scroll(int amount);

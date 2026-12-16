@@ -25,7 +25,7 @@ void titleTheme(HWND window,bool dark) {
 }
 }
 
-void App::OpenSettings() {
+void App::OpenSettings(std::optional<SettingsView::Page> page) {
     if (closing_ || drag_.source) return;
     TrayPanel(false);
     Calendar(false);
@@ -55,10 +55,14 @@ void App::OpenSettings() {
         }
         titleTheme(settingsWindow_,palette_.dark);
     }
+    if (page) {
+        preferences_->Navigate(*page);
+        preferences_->keyboard=false;
+    }
+    if (IsIconic(settingsWindow_)) ShowWindow(settingsWindow_,SW_RESTORE);
     RefreshSettings();
     // 静默启动时，首次 ShowWindow 的显示状态可能受启动参数控制。
     // 用户主动打开设置时与其他面板一样明确显示窗口，保留已调整的尺寸和位置。
-    if (IsIconic(settingsWindow_)) ShowWindow(settingsWindow_,SW_RESTORE);
     SetWindowPos(settingsWindow_,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW|SWP_NOACTIVATE);
 #ifndef LUME_PANEL_TEST
     SetForegroundWindow(settingsWindow_);
@@ -87,9 +91,7 @@ void App::ApplySetting(SettingsView::Row row) {
     auto& m=model_;
     switch (row.option) {
     case Opt::Navigate:
-        v.page=static_cast<SettingsView::Page>(row.index);
-        v.focus=row.index;
-        v.scroll=v.wheel=0;
+        v.Navigate(static_cast<SettingsView::Page>(row.index));
         RefreshSettings();
         return;
     case Opt::Screens:

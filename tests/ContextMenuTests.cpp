@@ -181,19 +181,50 @@ void TestContextMenus() {
     check(View::Dock,Action::Downloads,0,0,{C::Recent,C::Downloads});
     check(View::Dock,Action::Trash,0,0,{C::Trash});
     check(View::Dock,Action::Rail,0,0,{});
-    check(View::Zone,Action::Move,0,1,{C::Fold,C::Rename,C::ZoneAppearance});
+    for (auto hit:{Action::Move,Action::None,Action::Resize,Action::Menu,Action::Fold})
+        check(View::Zone,hit,0,1,{C::Add,C::Rename,C::SortBy,C::Fold,C::Arrange,C::ZoneAppearance,C::ZoneSettings});
     for (const auto style:{ZoneStyle::Frosted,ZoneStyle::Light,ZoneStyle::Dark}) {
         model.zoneStyle=style;
         const auto rows=menu::Build(model,{View::Zone,{{},Action::Menu},1});
         valid(rows);
-        const auto& choices=rows.back().children;
+        const auto& choices=std::ranges::find(rows,C::ZoneAppearance,&menu::Entry::command)->children;
         expectMenu(choices.size()==3 && std::ranges::count(choices,true,&menu::Entry::checked)==1);
         for (int i=0;i<3;++i)
             expectMenu(choices[i].command==C::ZoneAppearance && choices[i].index==i &&
                        choices[i].checked==(i==static_cast<int>(style)) && choices[i].enabled);
     }
-    check(View::Zone,Action::File,0,1,{C::Open,C::Reveal,C::ZoneTo,C::Automatic});
-    check(View::Board,Action::Menu,0,0,{C::Add,C::Locate,C::Arrange,C::FoldAll,C::UnfoldAll,C::Stacks,C::OpenDesktop});
+    check(View::Zone,Action::File,0,1,{C::Open,C::Reveal,C::ZoneTo,C::Automatic,C::ZoneActions});
+    check(View::Board,Action::Menu,0,0,{C::Add,C::Locate,C::Arrange,C::FoldAll,C::UnfoldAll,C::Stacks,C::OpenDesktop,C::ZoneSettings});
+    {
+        const int id=model.AddZone(L"自定义");
+        check(View::Zone,Action::None,0,id,{C::Add,C::Rename,C::Remove,C::SortBy,C::Fold,C::Arrange,C::ZoneAppearance,C::ZoneSettings});
+        expectMenu(model.Assign(model.files[0].path,id));
+        menu::Selection query{View::Zone,{{},Action::File,0},id};
+        for (const auto type:{ZoneSort::Default,ZoneSort::Name,ZoneSort::Type,ZoneSort::Modified,ZoneSort::Created,ZoneSort::Size}) {
+            for (bool descending:{false,true}) {
+                model.SetZoneOrder(id,{type,descending});
+                const auto rows=menu::Build(model,query);
+                valid(rows);
+                const auto& group=rows.back().children;
+                expectMenu(group.front().command==C::Add && group.back().command==C::ZoneSettings);
+                auto it=std::ranges::find(group,C::SortBy,&menu::Entry::command);
+                expectMenu(it!=group.end() && it->children.size()==9);
+                for (const auto& opt:it->children) {
+                    if (opt.command==C::SortBy) expectMenu(opt.checked==(opt.index==int(type)));
+                    if (opt.command==C::SortDirection) expectMenu(opt.checked==(opt.index==int(descending)));
+                }
+                expectMenu(std::ranges::count(it->children,true,&menu::Entry::checked)==2);
+            }
+        }
+        query.renaming=id;
+        query.button.action=Action::Menu;
+        const auto whileEditing=menu::Build(model,query);
+        expectMenu(!std::ranges::find(whileEditing,C::Remove,&menu::Entry::command)->enabled);
+        expectMenu(menu::Build(model,{View::Zone,{},-1}).empty());
+        auto full=model;
+        while (full.zones.size()<64) expectMenu(full.AddZone(L"占位")!=0);
+        expectMenu(!menu::Build(full,query).front().enabled && !menu::Build(full,{View::Board}).front().enabled);
+    }
     menu::Selection rail{View::Rail,{{},Action::Switch,3}};
     rail.canGroup=true;
     for (auto grouped:{false,true}) {

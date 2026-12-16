@@ -320,6 +320,7 @@ void App::Menu(POINT at,Surface* source,int index) {
     using C=menu::Command;
     menu::Selection query{};
     query.appMenu=!source;
+    if (input_.worker.joinable()) query.renaming=input_.id;
     if (source) {
         query.view=source->view;
         query.zone=source->layout.zone;
@@ -401,7 +402,8 @@ void App::Menu(POINT at,Surface* source,int index) {
     const bool canceled=!choice || choice>=commands.size();
     const auto command=canceled?C::Separator:commands[choice]->command;
     if (canceled || command==C::ReserveScreen || command==C::PositionAuto || command==C::PositionLeft ||
-        command==C::PositionRight || command==C::ZoneAppearance || command==C::Pin || command==C::Unpin) {
+        command==C::PositionRight || command==C::ZoneAppearance || command==C::SortBy ||
+        command==C::SortDirection || command==C::Pin || command==C::Unpin) {
         if (host==GetForegroundWindow() && before!=host &&
             std::ranges::any_of(apps,[&](const auto& w){
                 DWORD pid{};
@@ -439,6 +441,22 @@ void App::Menu(POINT at,Surface* source,int index) {
     case C::PositionLeft: SetStageSide(arg,StageSide::Left);break;
     case C::PositionRight: SetStageSide(arg,StageSide::Right);break;
     case C::ZoneAppearance: SetZoneStyle(static_cast<ZoneStyle>(arg));break;
+    case C::ZoneSettings: OpenSettings(SettingsView::Page::Zones);break;
+    case C::SortBy:case C::SortDirection: {
+        const auto target=model_.zones.find(zone);
+        if (!source || target==model_.zones.end()) break;
+        auto& z=target->second;
+        auto next=z.order;
+        if (entry.command==C::SortDirection) next.descending=arg!=0;
+        else if (ZoneSort(arg)!=next.key) next=ZoneOrder::For(ZoneSort(arg));
+        if (model_.SetZoneOrder(zone,next)) {
+            Changed(false);
+            Position(*source,model_.ZoneView(z,source->layout.bounds));
+            // 折叠状态只有封面图标变化，按钮几何可能完全不变。
+            InvalidateRect(source->hwnd,nullptr,FALSE);
+        }
+        break;
+    }
     case C::Pin:case C::Unpin:
         MoveDockItem(arg,entry.command==C::Pin?DockDrop{model_.PinnedCount(),true}:DockDrop{0,false});
         if (IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,model_.Dock(),true);
@@ -449,7 +467,9 @@ void App::Menu(POINT at,Surface* source,int index) {
         Fire(bar_,{{},Action::ZoneVisibility});break;
     case C::Add: ZoneName();break;
     case C::Rename: ZoneName(zone);break;
-    case C::Remove: model_.RemoveZone(zone);Changed();break;
+    case C::Remove:
+        if (zone!=query.renaming && model_.RemoveZone(zone)) Changed();
+        break;
     case C::Fold: Fire(*source,{{},Action::Fold,zone});break;
     case C::FoldAll:case C::UnfoldAll:
         for (auto& [id,z]:model_.zones) z.folded=entry.command==C::FoldAll;

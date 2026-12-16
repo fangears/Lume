@@ -6,6 +6,7 @@ namespace lume::menu {
 enum class Command {
     Separator, Window, Minimize, Group, Separate, Reveal, Open,
     Add, Arrange, FoldAll, UnfoldAll, Locate, Rename, Remove, Fold, ZoneTo, Automatic, Stacks, ZoneAppearance,
+    ZoneActions, ZoneSettings, SortBy, SortDirection,
     Personal, Downloads, Pictures, Documents, OpenDesktop, Trash, Recent, Start,
     ToggleRail, ToggleStage, ReserveMenu, ReserveScreen, PositionMenu, PositionAuto, PositionLeft, PositionRight,
     Control, Settings, Exit, Clock, DateSettings, Today, TaskbarSettings,
@@ -24,6 +25,7 @@ struct Selection {
     int zone{};
     bool appMenu{},canGroup{},together{},railOpen{},canExpand{};
     int screen{-1};
+    int renaming{};
 };
 std::vector<Entry> Build(const Model& model,const Selection& selection);
 } // namespace lume::menu

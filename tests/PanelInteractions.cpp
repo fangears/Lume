@@ -21,11 +21,25 @@ int popupCalls{},popupRows{};
 POINT popupPoint{};
 bool selectSettings{};
 std::wstring chooseFirst;
+std::vector<std::wstring> choosePath;
 UINT settingsCommand{};
-LPARAM requestedName{};
+bool requestedName{};
 INT_PTR InspectNameDialog(HINSTANCE,LPCWSTR resource,HWND,DLGPROC,LPARAM input) {
-    if (resource==MAKEINTRESOURCEW(101)) requestedName=input;
+    requestedName=resource==MAKEINTRESOURCEW(101) && input!=0;
     return IDCANCEL;
+}
+UINT findCommand(HMENU root,size_t level) {
+    if (!root || level>=choosePath.size()) return 0;
+    for (int i=0;i<GetMenuItemCount(root);++i) {
+        wchar_t label[256]{};
+        if (!GetMenuStringW(root,i,label,256,MF_BYPOSITION) || choosePath[level]!=label) continue;
+        MENUITEMINFOW row{sizeof(row)};
+        row.fMask=MIIM_ID|MIIM_SUBMENU|MIIM_STATE;
+        if (!GetMenuItemInfoW(root,i,TRUE,&row) || (row.fState&MFS_DISABLED)) return 0;
+        if (row.hSubMenu) return findCommand(row.hSubMenu,level+1);
+        if (level+1==choosePath.size()) return row.wID;
+    }
+    return 0;
 }
 BOOL IgnoreFocus(HWND){return TRUE;}
 UINT InspectMenu(HMENU root,UINT,int x,int y,int,HWND,const RECT*) {
@@ -50,6 +64,7 @@ UINT InspectMenu(HMENU root,UINT,int x,int y,int,HWND,const RECT*) {
             GetObjectW(row.hbmpItem,sizeof(bits),&bits) && bits.bmWidth>=16 && bits.bmWidth==bits.bmHeight)
             ++popupImages;
     }
+    if (!choosePath.empty()) return settingsCommand=findCommand(root,0);
     return selectSettings || !chooseFirst.empty()?settingsCommand:0;
 }
 void expect(bool yes,std::source_location line=std::source_location::current()) {
@@ -292,7 +307,7 @@ struct PanelTest {
         board.layout=app.model_.Board();
         const auto count=app.model_.zones.size();
         for (bool rightClick:{true,false}) {
-            requestedName=0;
+            requestedName=false;
             chooseFirst=L"新建分区…";
             if (rightClick) app.Dispatch(board,WM_RBUTTONUP,0,MAKELPARAM(16,16));
             else click(board,Action::Menu);
@@ -300,8 +315,85 @@ struct PanelTest {
             expect(settingsCommand && !popupLabels.empty() && popupLabels.front()==L"新建分区…");
             expect(app.input_.worker.joinable() && !app.input_.id);
             app.AcceptZoneName();
-            expect(requestedName==reinterpret_cast<LPARAM>(&app.input_) && app.model_.zones.size()==count);
+            expect(requestedName && app.model_.zones.size()==count);
         }
+        auto& m=app.model_;
+        m.files={{L"Doc2.md",L"Doc2.md",L"文档",{},4,1,10},{L"Doc10.txt",L"Doc10.txt",L"文档",{},5,3,5}};
+        const auto id=m.AddZone(L"临时分区");
+        for (const auto& item:m.files) expect(m.Assign(item.path,id));
+        m.desktopReady=true;
+        app.RenderZones();
+        const auto h=app.zones_.at(id)->hwnd;
+        auto select=[&](Action action,std::vector<std::wstring> path,bool more=false) {
+            auto& s=*app.zones_.at(id);
+            POINT at{6,60};
+            if (action!=Action::None) {
+                const auto it=std::ranges::find(s.layout.buttons,action,&Button::action);
+                expect(it!=s.layout.buttons.end());
+                at={it->box.x+it->box.w/2,it->box.y+it->box.h/2};
+            }
+            const auto point=MAKELPARAM(MulDiv(at.x,app.dpi_,96),MulDiv(at.y,app.dpi_,96));
+            const auto before=popupCalls;
+            choosePath=std::move(path);
+            SendMessageW(h,more?WM_LBUTTONDOWN:WM_RBUTTONDOWN,more?MK_LBUTTON:MK_RBUTTON,point);
+            SendMessageW(h,more?WM_LBUTTONUP:WM_RBUTTONUP,0,point);
+            choosePath.clear();
+            expect(popupCalls==before+1 && settingsCommand && !app.menuOpen_);
+        };
+        for (bool rename:{false,true}) {
+            requestedName=false;
+            if (rename) select(Action::Menu,{L"重命名分区…"},true);
+            else select(Action::None,{L"新建分区…"});
+            expect(app.input_.worker.joinable() && app.input_.id==(rename?id:0));
+            app.AcceptZoneName();
+            expect(requestedName && m.zones.contains(id) && m.zones.at(id).title==L"临时分区");
+        }
+        select(Action::Move,{L"桌面分区设置…"});
+        const auto window=app.settingsWindow_;
+        using Page=SettingsView::Page;
+        expect(window && IsWindowVisible(window) && app.preferences_->page==Page::Zones);
+        app.OpenSettings(Page::Stage);
+        auto& view=*app.preferences_;
+        expect(view.page==Page::Stage);
+        view.Scroll(1000);
+        view.wheel=20;
+        select(Action::File,{L"所在分区",L"桌面分区设置…"});
+        expect(app.settingsWindow_==window && view.page==Page::Zones && !view.scroll && !view.wheel &&
+               view.focus==int(Page::Zones) && view.rows[view.focus].checked);
+        app.OpenSettings();
+        expect(view.page==Page::Zones);
+        closeSettings();
+        const auto& z=m.zones.at(id);
+        auto first=[&] {
+            const auto& buttons=app.zones_.at(id)->layout.buttons;
+            auto it=std::ranges::find(buttons,Action::File,&Button::action);
+            expect(it!=buttons.end());
+            return it->index;
+        };
+        select(Action::Move,{L"排序方式",L"修改时间"});
+        expect(z.order==ZoneOrder{ZoneSort::Modified,true} && first()==1 && app.dirty_);
+        select(Action::File,{L"所在分区",L"排序方式",L"升序（最早在前）"});
+        expect(z.order==ZoneOrder{ZoneSort::Modified,false} && first()==0);
+        select(Action::None,{L"排序方式",L"修改时间"});
+        expect(!z.order.descending && first()==0);
+        select(Action::Menu,{L"排序方式",L"文件大小"},true);
+        expect(z.order==ZoneOrder{ZoneSort::Size,true} && first()==0);
+        select(Action::Move,{L"收起为叠放"});
+        select(Action::Move,{L"排序方式",L"升序"});
+        expect(z.folded && z.files.front()==1 && !z.order.descending);
+        select(Action::Menu,{L"展开分区"},true);
+        expect(!z.folded && first()==1);
+        app.Save();
+        Model restored;
+        restored.files=m.files;
+        expect(restored.Load(app.settings_) && restored.zones.at(id).order==z.order &&
+               restored.zones.at(id).files==z.files);
+        select(Action::Menu,{L"删除分区（保留文件）"},true);
+        expect(!IsWindow(h) && !app.zones_.contains(id) && !m.zones.contains(id) && m.assigned.empty());
+        expect(m.files.size()==2 && m.zones.at(3).files==std::vector<int>{0,1});
+        expect(IsWindowVisible(app.zones_.at(3)->hwnd)!=FALSE);
+        app.Save();
+        expect(restored.Load(app.settings_) && !restored.zones.contains(id) && restored.zones.at(3).files.size()==2);
     }
     void dockMenu() {
         auto& m=app.model_;

@@ -2,6 +2,51 @@
 #include <algorithm>
 
 namespace lume::menu {
+namespace {
+Entry orderMenu(const Zone& zone) {
+    using enum Command;
+    Entry options{SortBy,L"排序方式"};
+    auto key=[&](ZoneSort type,const wchar_t* label) {
+        options.children.push_back({SortBy,label,int(type),zone.order.key==type});
+    };
+    key(ZoneSort::Default,L"默认（类别和名称）");
+    key(ZoneSort::Name,L"名称");
+    key(ZoneSort::Type,L"文件类型");
+    key(ZoneSort::Modified,L"修改时间");
+    key(ZoneSort::Created,L"创建时间");
+    key(ZoneSort::Size,L"文件大小");
+    options.children.push_back({Separator});
+    const bool time=zone.order.key==ZoneSort::Modified || zone.order.key==ZoneSort::Created;
+    options.children.push_back({SortDirection,time?L"升序（最早在前）":L"升序",0,!zone.order.descending});
+    options.children.push_back({SortDirection,time?L"降序（最新在前）":L"降序",1,zone.order.descending});
+    return options;
+}
+
+std::vector<Entry> zoneMenu(const Model& m,const Zone& zone,int renaming) {
+    using enum Command;
+    std::vector<Entry> rows;
+    rows.push_back({Add,L"新建分区…",0,false,m.zones.size()<64});
+    rows.push_back({Rename,L"重命名分区…"});
+    if (zone.id>=firstCustom)
+        rows.push_back({Remove,zone.files.empty()?L"删除分区":L"删除分区（保留文件）",0,false,renaming!=zone.id});
+    rows.push_back({Separator});
+    rows.push_back(orderMenu(zone));
+    rows.push_back({Fold,zone.folded?L"展开分区":L"收起为叠放"});
+    rows.push_back({Arrange,L"自动排列所有分区"});
+    rows.push_back({Separator});
+    Entry appearance{ZoneAppearance,L"所有分区外观"};
+    auto style=[&](ZoneStyle value,const wchar_t* title) {
+        appearance.children.push_back({ZoneAppearance,title,int(value),m.zoneStyle==value});
+    };
+    style(ZoneStyle::Frosted,L"毛玻璃");
+    style(ZoneStyle::Light,L"普通浅色");
+    style(ZoneStyle::Dark,L"普通深色");
+    rows.push_back(std::move(appearance));
+    rows.push_back({ZoneSettings,L"桌面分区设置…"});
+    return rows;
+}
+}
+
 std::vector<Entry> Build(const Model& m,const Selection& s) {
     using enum Command;
     std::vector<Entry> rows;
@@ -61,6 +106,7 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         line();
         add(Stacks,L"在桌面常驻分区",0,m.showZones);
         add(OpenDesktop,L"打开桌面目录");
+        add(ZoneSettings,L"桌面分区设置…");
     };
     // 每个入口只选择一个分支。应用、文件、分区菜单结束后不附加全局菜单。
     if (s.appMenu || (s.view==View::MenuBar && action==Action::Windows && index<0)) {
@@ -111,20 +157,10 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
             for (const auto& [id,z]:m.zones) options.children.push_back({ZoneTo,z.title,id,id==s.zone,id!=s.zone});
             rows.push_back(std::move(options));
             add(Automatic,L"按文件类型归类",0,!m.assigned.contains(m.files[index].path));
-        } else {
-            add(Fold,zone->second.folded?L"展开分区":L"收起为叠放");
-            add(Rename,L"重命名分区");
-            if (s.zone>=firstCustom) add(Remove,L"移除分区并按类型归类");
             line();
-            Entry appearance{ZoneAppearance,L"所有分区外观"};
-            auto style=[&](ZoneStyle value,const wchar_t* title) {
-                appearance.children.push_back({ZoneAppearance,title,static_cast<int>(value),m.zoneStyle==value});
-            };
-            style(ZoneStyle::Frosted,L"毛玻璃");
-            style(ZoneStyle::Light,L"普通浅色");
-            style(ZoneStyle::Dark,L"普通深色");
-            rows.push_back(std::move(appearance));
-        }
+            // 内容排满时也有分区入口，保留文件自身的常用操作。
+            rows.push_back({ZoneActions,L"所在分区",0,false,true,zoneMenu(m,zone->second,s.renaming)});
+        } else rows=zoneMenu(m,zone->second,s.renaming);
     } else if (s.view==View::Board) {
         board();
     } else if (s.view==View::Downloads) {

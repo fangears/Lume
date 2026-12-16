@@ -12,6 +12,7 @@
 #include "Services/BarSpace.h"
 #include <thread>
 #include <atomic>
+#include <optional>
 #include <commctrl.h>
 
 namespace lume {
@@ -239,7 +240,7 @@ private:
     void Calendar(bool show);
     void MoveMonth(int step);
     void Control(bool show);
-    void OpenSettings();
+    void OpenSettings(std::optional<SettingsView::Page> page=std::nullopt);
     void RefreshSettings();
     void ApplySetting(SettingsView::Row row);
     static LRESULT CALLBACK SettingsProcedure(HWND,UINT,WPARAM,LPARAM);

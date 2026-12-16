@@ -1000,13 +1000,16 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (TraySurface(s.view)) {trayDouble_=false;lastTrayId_=0;}
         Press(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
         return 0;
-    case WM_LBUTTONUP:
+    case WM_LBUTTONUP: {
+        // 点击“更多”后可能删除本分区，Release 返回时原来的分区窗口已销毁。
+        const bool wasTray=TraySurface(s.view);
         Release(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
-        if (TraySurface(s.view)) {
+        if (wasTray) {
             trayDouble_=false;
             if (trayPending_) UpdateTray();
         }
         return 0;
+    }
     case WM_LBUTTONDBLCLK: {
         int index=IndexAt(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
         if (index<0) return 0;
