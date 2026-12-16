@@ -4,6 +4,7 @@
 #define STRICT 1
 #endif
 #include <windows.h>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -13,6 +14,7 @@ namespace lume {
 struct DesktopItem {
     std::wstring path, name, category;
     std::shared_ptr<HICON__> icon;
+    std::uint64_t modified{},created{},size{};
 };
 
 class DesktopService {

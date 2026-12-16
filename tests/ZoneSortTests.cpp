@@ -1,0 +1,84 @@
+#include "src/Model.h"
+#include <algorithm>
+#include <filesystem>
+#include <source_location>
+#include <stdexcept>
+
+namespace {
+using namespace lume;
+void check(bool ok,std::source_location loc=std::source_location::current()) {
+    if (!ok) throw std::runtime_error("分区排序失败，第 "+std::to_string(loc.line())+" 行");
+}
+}
+
+void TestZoneSort() {
+    namespace fs=std::filesystem;
+    using K=ZoneSort;
+    Model m;
+    // 延续扫描结果的默认顺序。快捷方式的显示名没有扩展名，同名项来自不同桌面。
+    m.files={
+        {L"E:\\A.v1",L"A.v1",L"文件夹",{},5,3,0},
+        {L"E:\\Link.lnk",L"Link",L"应用",{},3,5,22},
+        {L"E:\\Doc2.txt",L"Doc2.txt",L"文档",{},4,1,0x100000002ULL},
+        {L"C:\\Doc10.TXT",L"Doc10.TXT",L"文档",{},2,2,12},
+        {L"E:\\Doc10.TXT",L"Doc10.TXT",L"文档",{},2,2,12},
+        {L"E:\\Img.jpg",L"Img.jpg",L"图片",{},1,4,3},
+        {L"E:\\other",L"other",L"其他",{},6,6,4}
+    };
+    auto id=m.AddZone(L"工作台");
+    for (int i=0;i<6;++i) m.assigned[m.files[i].path]=id;
+    m.Classify();
+    auto& zone=m.zones.at(id);
+    const auto original=zone.files;
+    m.selectedFile=m.files[2].path;
+    check(original==std::vector<int>{0,1,2,3,4,5});
+    auto apply=[&](K key,bool desc,std::vector<int> want) {
+        zone.offset=80;
+        zone.browse=1;
+        check(m.SetZoneOrder(id,{key,desc}));
+        check(!m.SetZoneOrder(id,{key,desc}));
+        check(zone.files==want && !zone.offset && zone.browse==-1);
+        check(m.selectedFile==m.files[2].path && m.zones.at(5).files==std::vector<int>{6});
+        m.Classify();
+        check(zone.files==want);
+        const auto view=m.ZoneView(zone,{50,100,472,228});
+        std::vector<int> buttons;
+        for (const auto& b:view.buttons) if (b.action==Action::File) buttons.push_back(b.index);
+        check(buttons==want);
+    };
+    apply(K::Name,false,{0,2,3,4,5,1});
+    apply(K::Name,true,{1,5,3,4,2,0});
+    apply(K::Type,false,{0,5,1,2,3,4});
+    apply(K::Type,true,{0,2,3,4,1,5});
+    apply(K::Modified,false,{5,3,4,1,2,0});
+    apply(K::Modified,true,{0,2,1,3,4,5});
+    apply(K::Created,false,{2,3,4,0,5,1});
+    apply(K::Created,true,{1,5,0,3,4,2});
+    apply(K::Size,false,{5,3,4,1,2,0});
+    apply(K::Size,true,{2,1,3,4,5,0});
+    apply(K::Default,true,{5,4,3,2,1,0});
+    apply(K::Default,false,original);
+    check(!m.SetZoneOrder(id,{K(-1)}) && !m.SetZoneOrder(99,{K::Name}));
+    check(!ZoneOrder::For(K::Name).descending && ZoneOrder::For(K::Created).descending);
+    check(m.SetZoneOrder(id,ZoneOrder::For(K::Modified)));
+    check(m.SetZoneOrder(5,ZoneOrder::For(K::Type)));
+    check(m.Assign(m.files[6].path,id) && zone.files.front()==6);
+    zone.folded=true;
+    const auto file=fs::current_path()/(L"zone-sort-"+std::to_wstring(GetCurrentProcessId())+L".layout");
+    check(!fs::exists(file) && m.Save(file.wstring()));
+    Model copy;
+    copy.files=m.files;
+    check(copy.Load(file.wstring()) && copy.zones.at(id).files==zone.files);
+    check(copy.zones.at(id).order==zone.order && copy.zones.at(5).order==m.zones.at(5).order);
+    check(copy.zones.at(id).folded && copy.zones.at(id).Browse(1) && copy.zones.at(id).browse==0);
+    std::ranges::reverse(copy.files);
+    copy.Classify();
+    for (size_t i=0;i<zone.files.size();++i)
+        check(copy.files[copy.zones.at(id).files[i]].path==m.files[zone.files[i]].path);
+    check(copy.RemoveZone(id) && copy.zones.at(3).files.size()==3);
+    check(copy.AddZone(L"新建")==id && copy.zones.at(id).order==ZoneOrder{});
+    // 在已使用的模型中重载旧格式，不留下已删除分区的归类或排序偏好。
+    check(Model{}.Save(file.wstring()) && copy.Load(file.wstring()));
+    check(!copy.zones.contains(id) && copy.assigned.empty() && copy.zones.at(5).order==ZoneOrder{});
+    check(fs::remove(file));
+}

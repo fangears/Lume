@@ -65,6 +65,16 @@ struct Layout {
     bool operator==(const Layout&) const = default;
 };
 
+enum class ZoneSort { Default,Name,Type,Modified,Created,Size };
+struct ZoneOrder {
+    ZoneSort key{};
+    bool descending{};
+    bool operator==(const ZoneOrder&) const=default;
+    static ZoneOrder For(ZoneSort key) {
+        return {key,key==ZoneSort::Modified || key==ZoneSort::Created || key==ZoneSort::Size};
+    }
+};
+
 struct Zone {
     int id{};
     std::wstring title;
@@ -73,6 +83,7 @@ struct Zone {
     int offset{};
     std::vector<int> files;
     int browse{-1};
+    ZoneOrder order;
     bool Browse(int step);
 };
 
@@ -169,6 +180,7 @@ struct Model {
     int AddZone(std::wstring name);
     bool RemoveZone(int id);
     bool Assign(const std::wstring& path, int target);
+    bool SetZoneOrder(int id,ZoneOrder next);
     void Arrange();
     Box ClampZone(Box rect,bool folded=false) const;
     Layout ZoneView(Zone& zone, Box rect) const;
@@ -178,6 +190,7 @@ struct Model {
     bool Save(const std::wstring& path) const;
 
 private:
+    void ResetZones();
     HMONITOR primaryDock_{};
     void UpdatePrimaryDock();
     bool dockScreensApplied_{true},dockDesktopsApplied_{true};

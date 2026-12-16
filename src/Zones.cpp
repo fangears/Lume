@@ -1,4 +1,5 @@
 #include "Model.h"
+#include <shlwapi.h>
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
@@ -7,6 +8,8 @@
 namespace lume {
 namespace {
 constexpr int header=50, row=82, foot=14, gap=zoneGap;
+constexpr std::wstring_view sortKeys[]{L"Default",L"Name",L"Type",L"Modified",L"Created",L"Size"};
+static_assert(std::size(sortKeys)==size_t(ZoneSort::Size)+1);
 struct Preference {const wchar_t* name;bool Model::*value;};
 constexpr Preference preferences[]{
     {L"dockScreens",&Model::dockScreens},{L"dockDesktops",&Model::dockDesktops},
@@ -21,6 +24,41 @@ int category(const DesktopItem& file) {
     return firstCustom-1;
 }
 
+// 仅重排分区持有的索引。打开文件、拖放和其他分区始终引用原始快照。
+void sortZone(Zone& zone,const std::vector<DesktopItem>& files) {
+    const auto [key,descending]=zone.order;
+    if (key==ZoneSort::Default) {
+        std::ranges::sort(zone.files);
+        if (descending) std::ranges::reverse(zone.files);
+        return;
+    }
+    auto compare=[](std::uint64_t a,std::uint64_t b) {return int(a>b)-int(a<b);};
+    std::ranges::sort(zone.files,[&](int one,int two) {
+        const auto& a=files[one];
+        const auto& b=files[two];
+        int result=0;
+        switch (key) {
+        case ZoneSort::Name: result=StrCmpLogicalW(a.name.c_str(),b.name.c_str());break;
+        case ZoneSort::Type:
+        case ZoneSort::Size: {
+            const bool dirA=a.category==categories[1],dirB=b.category==categories[1];
+            // 类型排序时先列出文件夹。文件夹没有单个文件的长度，按大小时单独排在末尾。
+            if (dirA!=dirB) return key==ZoneSort::Type?dirA:dirB;
+            if (!dirA) result=key==ZoneSort::Size?compare(a.size,b.size):
+                _wcsicmp(PathFindExtensionW(a.path.c_str()),PathFindExtensionW(b.path.c_str()));
+            break;
+        }
+        case ZoneSort::Modified: result=compare(a.modified,b.modified);break;
+        case ZoneSort::Created: result=compare(a.created,b.created);break;
+        default:break;
+        }
+        if (result) return descending?result>0:result<0;
+        // 同值按自然名称，个人桌面和公共桌面的同名项再用完整路径稳定区分。
+        if (key!=ZoneSort::Name) result=StrCmpLogicalW(a.name.c_str(),b.name.c_str());
+        return result?result<0:a.path<b.path;
+    });
+}
+
 bool validName(const std::wstring& text) {
     return !text.empty() && text.size()<=36 && text.find_first_not_of(L" \t")!=text.npos &&
         text.find_first_of(L"\r\n\t")==text.npos;
@@ -33,6 +71,12 @@ bool overlaps(Box a,Box b,int padding=0) {
 } // namespace
 
 Model::Model() {
+    ResetZones();
+}
+
+void Model::ResetZones() {
+    zones.clear();
+    assigned.clear();
     for (int id=1;id<firstCustom;++id)
         zones.emplace(id,Zone{id,std::wstring(categories[id])});
 }
@@ -52,6 +96,22 @@ void Model::Classify() {
         int id=it!=assigned.end() && zones.contains(it->second)?it->second:category(files[i]);
         zones.at(id).files.push_back(i);
     }
+    for (auto& [id,zone]:zones) {
+        // 后台扫描已经生成默认顺序，不在界面线程重复排序。
+        if (zone.order.key!=ZoneSort::Default) sortZone(zone,files);
+        else if (zone.order.descending) std::ranges::reverse(zone.files);
+    }
+}
+
+bool Model::SetZoneOrder(int id,ZoneOrder next) {
+    const auto it=zones.find(id);
+    if (it==zones.end() || it->second.order==next || size_t(next.key)>=std::size(sortKeys)) return false;
+    auto& zone=it->second;
+    zone.order=next;
+    zone.offset=0;
+    zone.browse=-1;
+    sortZone(zone,files);
+    return true;
 }
 
 int Model::AddZone(std::wstring name) {
@@ -222,6 +282,8 @@ bool Model::Save(const std::wstring& path) const {
     for (const auto& [id,z]:zones) {
         auto b=z.placement;
         fwprintf(f,L"Z %d %d %d %d %d %d\t%ls\n",id,z.folded,b.x,b.y,b.w,b.h,z.title.c_str());
+        if (z.order!=ZoneOrder{} && size_t(z.order.key)<std::size(sortKeys))
+            fwprintf(f,L"Sort %d %d\t%ls\n",id,z.order.descending,sortKeys[size_t(z.order.key)].data());
     }
     for (const auto& [key,id]:assigned) fwprintf(f,L"F %d\t%ls\n",id,key.c_str());
     const bool ok=!ferror(f);
@@ -245,6 +307,7 @@ bool Model::Load(const std::wstring& path) {
     stageMode=stage==1;
     for (const auto& option:preferences) this->*option.value=true;
     zoneStyle=ZoneStyle::Frosted;
+    ResetZones();
     useFullWidth.clear();
     stageSides.clear();
     pins.clear();
@@ -257,7 +320,7 @@ bool Model::Load(const std::wstring& path) {
         if (!start) continue;
         *start++=0;
         start[wcscspn(start,L"\r\n")]=0;
-        int id{},folded{};
+        int id{},folded{},descending{};
         Box b;
         if (!wcscmp(text,L"Off")) {
             for (const auto& option:preferences)
@@ -283,6 +346,9 @@ bool Model::Load(const std::wstring& path) {
         } else if (swscanf_s(text,L"Z %d %d %d %d %d %d",&id,&folded,&b.x,&b.y,&b.w,&b.h)==6 &&
             id>0 && id<=64 && validName(start)) {
             zones[id]=Zone{id,start,b,folded!=0};
+        } else if (swscanf_s(text,L"Sort %d %d",&id,&descending)==2 && zones.contains(id) && (descending==0 || descending==1)) {
+            const auto key=std::ranges::find(sortKeys,std::wstring_view(start));
+            if (key!=std::end(sortKeys)) zones.at(id).order={ZoneSort(key-sortKeys),descending!=0};
         } else if (swscanf_s(text,L"F %d",&id)==1 && zones.contains(id) &&
                    *start && assigned.size()<65536) assigned[start]=id;
     }

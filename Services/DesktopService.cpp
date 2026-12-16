@@ -28,7 +28,8 @@ public:
         : window_(window), message_(message) {
         handle_ = FindFirstChangeNotificationW(path.c_str(), FALSE,
             FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
-            FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_LAST_WRITE);
+            FILE_NOTIFY_CHANGE_ATTRIBUTES | FILE_NOTIFY_CHANGE_LAST_WRITE |
+            FILE_NOTIFY_CHANGE_CREATION | FILE_NOTIFY_CHANGE_SIZE);
         if (handle_ == INVALID_HANDLE_VALUE) return;
         wait_ = CreateThreadpoolWait(Notify, this, nullptr);
         if (wait_) SetThreadpoolWait(wait_, handle_, nullptr);
@@ -174,6 +175,9 @@ void DesktopService::Watch(HWND hwnd, UINT message) {
 }
 
 std::vector<DesktopItem> DesktopService::Snapshot() {
+    auto timeValue=[](FILETIME t) {
+        return (std::uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;
+    };
     std::vector<DesktopItem> items;
     items.reserve(impl_->paths.size() + 16);
     for (auto& entry : impl_->paths) entry.second.seen = false;
@@ -189,7 +193,10 @@ std::vector<DesktopItem> DesktopService::Snapshot() {
             if (category.empty()) continue;
             auto path = root + L"\\" + file.cFileName;
             auto icon = impl_->IconFor(path, file);
-            items.push_back({std::move(path), std::move(name), std::wstring(category), std::move(icon)});
+            // 目录枚举已经包含时间和文件长度，排序无需再打开任何项目或遍历子目录。
+            items.push_back({std::move(path),std::move(name),std::wstring(category),std::move(icon),
+                timeValue(file.ftLastWriteTime),timeValue(file.ftCreationTime),
+                (std::uint64_t(file.nFileSizeHigh)<<32)|file.nFileSizeLow});
         } while (FindNextFileW(search, &file));
     }
     std::erase_if(impl_->paths, [](const auto& pair) { return !pair.second.seen; });

@@ -177,7 +177,9 @@ void AdjacentZones() {
         CHECK(m.Zones().front().bounds.bottom()==m.height-12);
     }
 }
+void TestZoneSort();
 void ZoneSettings() {
+    TestZoneSort();
     AdjacentZones();
     namespace fs=std::filesystem;
     Model model;
@@ -326,7 +328,7 @@ void DirectoryChanges() {
         CHECK(d.Snapshot().empty());
         d.Watch(target,notify);
         CHECK(fs::create_directory(folder));
-        CHECK(std::ofstream(file).good());
+        CHECK((std::ofstream(file,std::ios::binary)<<"test").good());
         CHECK(std::ofstream(image).good());
         CHECK(std::ofstream(link).good());
         CHECK(std::ofstream(hidden).good());
@@ -343,6 +345,12 @@ void DirectoryChanges() {
         CHECK(files[0].category==L"文件夹" && files[0].name==L"资料");
         CHECK(files[1].category==L"应用" && files[1].name==L"链接");
         CHECK(files[2].category==L"文档" && files[2].name==L"笔记.md");
+        CHECK(files[2].size==4 && files[2].modified && files[2].created);
+        const auto changed=files[2].modified;
+        CHECK((std::ofstream(file,std::ios::binary)<<"edited").good());
+        fs::last_write_time(file,fs::file_time_type::clock::now()+std::chrono::minutes(1));
+        auto updated=d.Snapshot();
+        CHECK(updated[2].size==6 && updated[2].modified>changed && updated[2].created==files[2].created);
         CHECK(files[3].category==L"图片" && files[3].name==L"封面.PNG");
         CHECK(DesktopService::RecentDownloads(root.wstring()).size()==4);
         for (int i=1;i<=10;++i) {

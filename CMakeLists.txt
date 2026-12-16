@@ -23,7 +23,7 @@ set_property(TARGET Lume core PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE
 install(TARGETS Lume RUNTIME DESTINATION .)
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(LumeTests tests/CoreTests.cpp tests/VirtualDesktopTests.cpp tests/StageManagerTests.cpp
+  add_executable(LumeTests tests/CoreTests.cpp tests/VirtualDesktopTests.cpp tests/StageManagerTests.cpp tests/ZoneSortTests.cpp
     tests/DockMotionTests.cpp tests/TransitionTests.cpp tests/GlassSourceTests.cpp
     tests/DockGlassTests.cpp tests/FrameClockTests.cpp tests/ScreenLayoutTests.cpp tests/StageViewTests.cpp
     tests/TopPanelTests.cpp tests/ContextMenuTests.cpp tests/TrayServiceTests.cpp tests/DockTargetTests.cpp tests/DockReorderTests.cpp)
