@@ -43,13 +43,20 @@ function Test-LumePackage {
             Assert-LumeTest ((Get-LumeHash (Join-Path $location $name)) -eq (Get-LumeHash (Join-Path $root $name))) "缺少许可或署名文件 $name。"
         }
         Assert-LumeTest (Test-Path -LiteralPath $link) '快捷方式未生成。'
+        # 非中文系统上的脚本宿主会按系统代码页打开快捷方式。先核对真实中文
+        # 文件名和摘要，再在同一目录读取字节相同的副本，保留相对路径语义。
+        $inspection = Join-Path $programs 'Inspect.lnk'
+        Copy-Item -LiteralPath $link -Destination $inspection
         $shell = New-Object -ComObject WScript.Shell
         try {
-            $shortcut = $shell.CreateShortcut($link)
-            Assert-LumeTest ($shortcut.TargetPath -eq $exe -and $shortcut.WorkingDirectory -eq $location -and !$shortcut.Arguments) '快捷方式目标不正确。'
+            $shortcut = $shell.CreateShortcut($inspection)
+            Assert-LumeTest ($shortcut.TargetPath -eq $exe) "快捷方式目标不正确，实际路径 $($shortcut.TargetPath)。"
+            Assert-LumeTest ($shortcut.WorkingDirectory.TrimEnd('\') -eq $location) "快捷方式工作目录不正确，实际目录 $($shortcut.WorkingDirectory)。"
+            Assert-LumeTest (!$shortcut.Arguments) '快捷方式包含意外参数。'
         } finally {
             if ($shortcut) { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shortcut) }
             [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell)
+            Remove-Item -LiteralPath $inspection -Force
         }
     }
     Assert-LumeTest (!(Test-Path -LiteralPath $case) -and !(Test-Path -LiteralPath $key)) '验证标识已存在。'
