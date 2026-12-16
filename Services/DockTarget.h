@@ -18,6 +18,10 @@ struct DockTarget {
     HICON LoadIcon() const;
     const wchar_t* Argument(DockTask task) const;
     bool Launch(HWND owner,DockTask task=DockTask::Open) const;
+    bool CanOpenDocuments() const;
+    bool OpenDocument(HWND owner,const std::wstring& document) const;
+private:
+    bool Activate(HWND owner,const wchar_t* argument,const std::wstring* document) const;
 };
 
 } // namespace lume

@@ -189,12 +189,14 @@ private:
     void UseTray(int index,TrayGesture gesture=TrayGesture::Click,const Surface* source=nullptr);
     void TrayPanel(bool show,int offset=0);
     void ShowNativeTray();
-    void Menu(POINT at,Surface* source=nullptr,int index=-1,bool taskMenu=false);
+    void Menu(POINT at,Surface* source=nullptr,int index=-1,bool taskMenu=false,
+              std::span<const TaskbarDocument> documents={});
     menu::TaskStyle* taskStyle_{};
     struct PendingMenu {
         std::atomic_bool canceled{};
         std::thread worker;
         WindowItem item;
+        std::vector<TaskbarDocument> documents;
         HWND foreground{};
         POINT at{};
         int index{};

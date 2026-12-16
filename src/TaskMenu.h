@@ -1,10 +1,12 @@
 #pragma once
 #include "ContextMenu.h"
 #include "Paint.h"
+#include "Services/TaskbarMenu.h"
 
 namespace lume::menu {
 WindowItem TaskItem(const Model&,const Button&);
-std::vector<Entry> TaskRows(const Model&,const Button&,const WindowItem&);
+std::vector<Entry> TaskRows(const Model&,const Button&,const WindowItem&,
+                            std::span<const TaskbarDocument> documents={});
 bool CloseTask(const WindowItem&);
 bool EndTask(HWND owner,const WindowItem&);
 

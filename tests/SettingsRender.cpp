@@ -1,5 +1,7 @@
 // 复用产品实际绘制函数，离屏输出不同缩放、尺寸与配色的设置页。
 #include "src/SettingsView.h"
+#include "src/TaskMenu.h"
+#include <algorithm>
 #include <objidl.h>
 #include <gdiplus.h>
 #include <filesystem>
@@ -68,6 +70,63 @@ bool updates(const std::filesystem::path& out,const Model& m) {
     return sample(L"updates-failed.png",Failed) && sample(L"updates-error.png",Failed,480,370,120,true,true) &&
            sample(L"updates-error-scroll.png",Failed,480,370,120,true,false,999);
 }
+bool taskMenu(const std::filesystem::path& path,int dpi,bool dark) {
+    Model model;
+    WindowItem app;
+    app.appName=L"Google Chrome";
+    app.handle=reinterpret_cast<HWND>(UINT_PTR{1});
+    app.processId=1;
+    app.title=L"工作台 - Google Chrome";
+    app.exePath=L"C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
+    app.isActive=true;
+    auto window=app;
+    window.isActive=false;
+    window.handle=reinterpret_cast<HWND>(UINT_PTR{2});
+    window.title=L"项目排期与活动准备资料（示例网页） - Google Chrome";
+    model.SetWindows({app,window});
+    const auto layout=model.Dock();
+    auto b=std::ranges::find(layout.buttons,0,&Button::dockSlot);
+    if (b==layout.buttons.end()) return false;
+    const auto rows=menu::TaskRows(model,*b,app);
+    std::vector<const menu::Entry*> commands{nullptr};
+    for (const auto& e:rows) commands.push_back(&e);
+    FontCache fonts;
+    HICON icon{};
+    PrivateExtractIconsW(app.exePath.c_str(),0,MulDiv(17,dpi,96),MulDiv(17,dpi,96),&icon,nullptr,1,0);
+    menu::TaskStyle style{dpi,dark,icon?icon:LoadIconW(nullptr,IDI_APPLICATION),fonts,commands};
+    int h=0,w=0;
+    std::vector<RECT> bounds;
+    for (UINT i=1;i<commands.size();++i) {
+        MEASUREITEMSTRUCT size{ODT_MENU,0,i};
+        if (!style.Measure(size)) return false;
+        w=size.itemWidth;
+        bounds.push_back({0,h,w,h+int(size.itemHeight)});
+        h+=size.itemHeight;
+    }
+    const auto dc=CreateCompatibleDC(nullptr);
+    BITMAPINFO info{};
+    info.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
+    void* pixels{};
+    auto bitmap=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&pixels,nullptr,0);
+    if (!bitmap) {DeleteDC(dc);if (icon) DestroyIcon(icon);return false;}
+    auto original=SelectObject(dc,bitmap);
+    for (UINT i=1;i<commands.size();++i) {
+        DRAWITEMSTRUCT item{ODT_MENU,0,i,ODA_DRAWENTIRE,i==3?UINT(ODS_SELECTED):0,nullptr,dc,bounds[i-1]};
+        style.Draw(item);
+    }
+    GdiFlush();
+    bool ok{};
+    {
+        Gdiplus::Bitmap image(w,h,w*4,PixelFormat32bppRGB,static_cast<BYTE*>(pixels));
+        ok=image.Save(path.c_str(),&png)==Gdiplus::Ok;
+    }
+    SelectObject(dc,original);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    if (icon) DestroyIcon(icon);
+    return ok;
+}
+
 bool draw(const std::filesystem::path& out) {
     std::filesystem::create_directories(out);
     Model m;
@@ -80,7 +139,8 @@ bool draw(const std::filesystem::path& out) {
         m.zoneStyle=style;
         return save(out/file,m,Page::Zones,w,h,dpi,dark,scroll);
     };
-    return updates(out,m) &&
+    return taskMenu(out/L"task-menu.png",96,false) && taskMenu(out/L"task-menu-night.png",144,true) &&
+           updates(out,m) &&
            save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&
            save(out/L"stage.png",m,Page::Stage,824,610,96,false) &&
            save(out/L"zones.png",m,Page::Zones,824,610,96,false) &&

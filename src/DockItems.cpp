@@ -156,9 +156,19 @@ void Model::UpdatePrimaryDock() {
     }
 }
 
+bool Model::CanPin(const DockTarget& target) const {
+    return pins.size()<maxPins && !target.name.empty() && target.Valid() && !explorerPath(target.path) &&
+        std::ranges::none_of(pins,[&](const DockPin& p){return target.Same(p.target);});
+}
+
+bool Model::PinWindow(const WindowItem& item) {
+    if (!AddPin(DockTarget::From(item))) return false;
+    UpdatePrimaryDock();
+    return true;
+}
+
 bool Model::AddPin(DockTarget target) {
-    if (pins.size()>=maxPins || target.name.empty() || !target.Valid() || explorerPath(target.path) ||
-        std::ranges::any_of(pins,[&](const DockPin& p){return target.Same(p.target);})) return false;
+    if (!CanPin(target)) return false;
     if (!target.appId.empty()) target.path.clear();
     pins.push_back({std::move(target)});
     return true;

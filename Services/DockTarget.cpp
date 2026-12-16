@@ -1,4 +1,5 @@
 #include "DockTarget.h"
+#include "TaskbarMenu.h"
 
 #include <appmodel.h>
 #include <shlobj.h>
@@ -186,7 +187,28 @@ const wchar_t* DockTarget::Argument(DockTask task) const {
 }
 
 bool DockTarget::Launch(HWND owner,DockTask task) const {
-    const auto argument=Argument(task);
+    return Activate(owner,Argument(task),nullptr);
+}
+
+bool DockTarget::CanOpenDocuments() const {
+    if (!Valid()) return false;
+    // 命令解释器和脚本宿主会把普通文本当作指令。不给这类程序附加文件参数。
+    const auto file=View(path).substr(path.rfind(L'\\')+1);
+    for (const auto* host:{L"cmd.exe",L"conhost.exe",L"powershell.exe",L"pwsh.exe",L"wt.exe",
+            L"WindowsTerminal.exe",L"wscript.exe",L"cscript.exe",L"mshta.exe",L"rundll32.exe",
+            L"wsl.exe",L"sh.exe",L"bash.exe",L"node.exe",L"deno.exe",L"bun.exe",L"python.exe",
+            L"pythonw.exe",L"py.exe",L"php.exe",L"ruby.exe",L"perl.exe",L"Lume.exe"})
+        if (Equal(file,host)) return false;
+    return true;
+}
+
+bool DockTarget::OpenDocument(HWND owner,const std::wstring& document) const {
+    // 始终交给本次点击的应用，拒绝执行链接参数、脚本和非本地路径。
+    if (!CanOpenDocuments() || !IsTaskbarDocument(document) || document.find(L'"')!=document.npos) return false;
+    return Activate(owner,L"",&document);
+}
+
+bool DockTarget::Activate(HWND owner,const wchar_t* argument,const std::wstring* document) const {
     if (!argument || !Valid()) return false;
     if (!appId.empty()) {
         Apartment apartment;
@@ -196,12 +218,20 @@ bool DockTarget::Launch(HWND owner,DockTask task) const {
         DWORD pid{};
         if (owner && GetWindowThreadProcessId(owner,&pid) && pid == GetCurrentProcessId())
             CoAllowSetForegroundWindow(manager.Get(), nullptr);
+        if (document) {
+            ComPtr<IShellItem> file;
+            ComPtr<IShellItemArray> files;
+            if (FAILED(SHCreateItemFromParsingName(document->c_str(),nullptr,IID_PPV_ARGS(&file))) ||
+                FAILED(SHCreateShellItemArrayFromShellItem(file.Get(),IID_PPV_ARGS(&files)))) return false;
+            return manager->ActivateForFile(appId.c_str(),files.Get(),L"open",&pid)==S_OK;
+        }
         return manager->ActivateApplication(appId.c_str(), nullptr, AO_NOERRORUI, &pid) == S_OK;
     }
     if (!LocalFile(path)) return false;
     // 只附加由程序内置的任务参数，绝不从窗口标题或布局文件拼接命令。
     auto command = L"\"" + path + L"\"";
-    if (*argument) {command+=L" ";command+=argument;}
+    if (document) command+=L" \""+*document+L"\"";
+    else if (*argument) {command+=L" ";command+=argument;}
     const auto directory = path.substr(0,path.rfind(L'\\')+1);
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};

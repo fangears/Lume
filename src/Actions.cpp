@@ -323,7 +323,7 @@ void App::UseTray(int index,TrayGesture gesture,const Surface* source) {
     ScheduleTray();
 }
 
-void App::Menu(POINT at,Surface* source,int index,bool taskMenu) {
+void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const TaskbarDocument> documents) {
     if (menuOpen_ || drag_.source) return;
     using C=menu::Command;
     menu::Selection query{};
@@ -356,7 +356,7 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu) {
     }
     query.canExpand=trayService_.CanExpand();
     const auto app=taskMenu?menu::TaskItem(model_,b):WindowItem{};
-    auto entries=taskMenu?menu::TaskRows(model_,b,app):menu::Build(model_,query);
+    auto entries=taskMenu?menu::TaskRows(model_,b,app,documents):menu::Build(model_,query);
     if (entries.empty()) return;
     HMENU root=CreatePopupMenu();
     if (!root) return;
@@ -455,6 +455,10 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu) {
     const auto& entry=*commands[choice];
     const int arg=entry.index;
     switch (entry.command) {
+    case C::Document:
+        if (size_t(arg)>=documents.size() || !DockTarget::From(app).OpenDocument(host,documents[arg].path))
+            NotifyProblem(L"无法使用此应用打开所选文档。请检查文件是否仍在原位置。");
+        break;
     case C::Launch: case C::NewWindow: case C::PrivateWindow: {
         const auto mode=command==C::NewWindow?DockTask::NewWindow:
                        command==C::PrivateWindow?DockTask::PrivateWindow:DockTask::Open;
@@ -513,7 +517,13 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu) {
         break;
     }
     case C::Pin:case C::Unpin:
-        MoveDockItem(arg,entry.command==C::Pin?DockDrop{model_.PinnedCount(),true}:DockDrop{0,false});
+        if (taskMenu && arg<0 && entry.command==C::Pin) {
+            if (model_.PinWindow(app)) {
+                Changed(false);
+                LoadPinIcons();
+                palette_.art.Retain(model_);
+            }
+        } else MoveDockItem(arg,entry.command==C::Pin?DockDrop{model_.PinnedCount(),true}:DockDrop{0,false});
         if (IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,model_.Dock(),true);
         break;
     case C::SystemBar: Fire(bar_,{{},Action::SystemBar});break;

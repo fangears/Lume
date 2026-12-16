@@ -118,7 +118,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         row(Option::SystemBar,L"同时显示系统任务栏",{},!m.HideNativeTaskbar(),m.showDock);
         group(L"程序坞");
         row(Option::Screens,L"显示其他屏幕上的应用",{},m.dockScreens,m.showDock);
-        row(Option::Desktops,L"显示其他虚拟桌面上的应用",L"右击应用图标可按桌面选择窗口。",m.dockDesktops,m.showDock);
+        row(Option::Desktops,L"显示其他虚拟桌面上的应用",L"按住 Shift（上档键）右击应用，可按桌面选择窗口。",m.dockDesktops,m.showDock);
         row(Option::Magnify,L"指针悬停时放大图标",{},m.dockMagnify,m.showDock);
     } else if (page==Page::Stage) {
         group(L"窗口切换");

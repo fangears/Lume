@@ -177,7 +177,9 @@ struct Model {
     HICON DockIcon(int slot) const;
     bool CanPin(int slot) const;
     bool MoveDockItem(int slot,DockDrop drop);
+    bool CanPin(const DockTarget& target) const;
     bool AddPin(DockTarget target);
+    bool PinWindow(const WindowItem& item);
     std::wstring BatteryTip() const;
     Layout MenuBar() const;
     Layout TrayPanel(int row=0) const;

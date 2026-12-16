@@ -1,6 +1,8 @@
 #include "src/ContextMenu.h"
 #include "src/TaskMenu.h"
 #include <algorithm>
+#include <objidl.h>
+#include <gdiplus.h>
 #include <set>
 #include <stdexcept>
 #include <source_location>
@@ -44,6 +46,13 @@ void testTaskMenus() {
     expectMenu(has(C::NewWindow) && has(C::PrivateWindow) && has(C::Pin) && has(C::Launch));
     expectMenu(has(C::Window)==2 && has(C::CloseWindow) && has(C::CloseAll) && has(C::EndTask));
     expectMenu(has(C::Minimize) && has(C::Reveal));
+    const std::vector<TaskbarDocument> documents{{L"标题（甲）.txt",L"C:\\Demo\\甲.txt",false},
+        {L"常用文件.pdf",L"C:\\Demo\\乙.pdf",true},{L"旧记录",{},false}};
+    rows=menu::TaskRows(m,*button,item,documents);
+    expectMenu(has(C::Document)==2 && rows.front().label==L"最近使用" && rows[1].index==0);
+    const auto common=std::ranges::find(rows,L"常用",&menu::Entry::label);
+    expectMenu(common!=rows.end() && (common+1)->command==C::Document && (common+1)->index==1);
+    expectMenu(!DockTarget::From(a).OpenDocument(nullptr,L"C:\\Demo\\无效.lnk"));
     auto target=DockTarget::From(a);
     expectMenu(!wcscmp(target.Argument(DockTask::PrivateWindow),L"--incognito"));
     target.path=L"C:\\Apps\\msedge.exe";
@@ -52,6 +61,9 @@ void testTaskMenus() {
     expectMenu(!wcscmp(target.Argument(DockTask::PrivateWindow),L"-private-window"));
     target.path=L"C:\\Apps\\Other.exe";
     expectMenu(!target.Argument(DockTask::PrivateWindow) && !target.Argument(DockTask::NewWindow));
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR token{};
+    expectMenu(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok);
     FontCache fonts;
     std::vector<const menu::Entry*> commands{nullptr};
     for (const auto& row:rows) {
@@ -78,6 +90,7 @@ void testTaskMenus() {
             DeleteDC(dc);
         }
     }
+    Gdiplus::GdiplusShutdown(token);
     expectMenu(m.MoveDockItem(0,{0,true}));
     m.SetWindows({});
     const auto inactive=m.Dock();
@@ -88,6 +101,23 @@ void testTaskMenus() {
     item.exePath=L"C:\\Windows\\explorer.exe";
     rows=menu::TaskRows(m,*button,item);
     expectMenu(!has(C::EndTask) && !has(C::PrivateWindow));
+    const Button directory{{},Action::Directory};
+    rows=menu::TaskRows(m,directory,menu::TaskItem(m,directory));
+    expectMenu(has(C::Personal) && has(C::OpenDesktop) && has(C::Pictures) && !has(C::Pin) && !has(C::EndTask));
+    Model tiles;
+    a.isMinimized=true;
+    tiles.SetWindows({a});
+    const auto layout=tiles.Dock();
+    const auto tile=std::ranges::find(layout.buttons,Action::RestoreWindow,&Button::action);
+    expectMenu(tile!=layout.buttons.end() && tile->dockSlot<0);
+    rows=menu::TaskRows(tiles,*tile,menu::TaskItem(tiles,*tile));
+    expectMenu(has(C::Pin) && !has(C::Minimize) && !has(C::Unpin));
+    expectMenu(tiles.PinWindow(a) && tiles.PinnedCount()==1 && !tiles.PinWindow(a));
+    rows=menu::TaskRows(tiles,*tile,menu::TaskItem(tiles,*tile));
+    expectMenu(!has(C::Pin) && has(C::Unpin) && tiles.minimized.size()==1 && tiles.DockWindow(0)==0);
+    a.exePath=L"C:\\Windows\\cmd.exe";
+    rows=menu::TaskRows(tiles,*tile,a,documents);
+    expectMenu(!has(C::Document) && !DockTarget::From(a).CanOpenDocuments());
 }
 void TestContextMenus() {
     testTaskMenus();

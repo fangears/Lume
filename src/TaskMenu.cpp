@@ -1,6 +1,8 @@
 #include "TaskMenu.h"
 #include <algorithm>
 #include <shlwapi.h>
+#include <objidl.h>
+#include <gdiplus.h>
 
 namespace lume::menu {
 namespace {
@@ -20,21 +22,82 @@ bool current(const WindowItem& app) {
         GetWindowThreadProcessId(app.handle,&pid) && pid==app.processId && IsWindowVisible(app.handle) &&
         app.handle==GetAncestor(app.handle,GA_ROOT) && app.handle!=GetShellWindow();
 }
-const wchar_t* symbol(C command) {
-    switch (command) {
-    case C::Pin: return L"\xe718";
-    case C::Unpin: return L"\xe77a";
-    case C::PrivateWindow: return L"\xe72e";
-    case C::CloseAll: case C::CloseWindow: return L"\xe8bb";
-    case C::EndTask: return L"\xe733";
-    case C::Minimize: return L"\xe921";
-    case C::Reveal: return L"\xe838";
-    default: return L"\xe737";
+// 统一按 18 像素画布绘图。旧系统符号字体可能缺少“结束任务”等字形。
+void actionIcon(HDC dc,C kind,int x,int y,int side,COLORREF ink) {
+    using namespace Gdiplus;
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.TranslateTransform(float(x),float(y)-side*.5f);
+    g.ScaleTransform(side/18.f,side/18.f);
+    Color color(255,GetRValue(ink),GetGValue(ink),GetBValue(ink));
+    Pen line(color,1.22f);
+    line.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+    line.SetLineJoin(LineJoinRound);
+    SolidBrush fill(color);
+    auto stroke=[&](std::initializer_list<PointF> path) {g.DrawLines(&line,path.begin(),int(path.size()));};
+    switch (kind) {
+    case C::Pin: case C::Unpin:
+        stroke({{2,16},{7,11}});
+        stroke({{9,2},{16,9},{14,9},{10,13},{10,15},{3,8},{5,8},{9,4},{9,2}});
+        if (kind==C::Unpin) {
+            stroke({{2,2},{16,16}});
+        }
+        break;
+    case C::PrivateWindow: {
+        const PointF hat[]{{3,8},{5,2},{9,3},{13,2},{15,8}};
+        g.FillPolygon(&fill,hat,5);
+        stroke({{1,8},{17,8}});
+        g.DrawEllipse(&line,2,10,5,5);
+        g.DrawEllipse(&line,11,10,5,5);
+        stroke({{7,12},{9,11.5f},{11,12}});
+        break;
+    }
+    case C::EndTask:
+        g.DrawEllipse(&line,2,2,14,14);
+        stroke({{4,4},{14,14}});
+        break;
+    case C::Minimize:
+        stroke({{3,9},{15,9}});
+        break;
+    case C::Personal: case C::OpenDesktop: case C::Downloads: case C::Documents: case C::Pictures:
+    case C::Reveal:
+        stroke({{2,14},{2,4},{3,3},{7,3},{9,5},{15,5},{16,6},{16,8}});
+        stroke({{2,14},{4,8},{17,8},{15,15},{3,15},{2,14}});
+        break;
+    case C::Document:
+        stroke({{4,16},{4,2},{11,2},{15,6},{15,16},{4,16}});
+        stroke({{10,2},{10,7},{15,7}});
+        stroke({{7,10},{12,10}});
+        stroke({{7,13},{11,13}});
+        break;
+    case C::CloseAll:
+        stroke({{2,12},{2,2},{12,2}});
+        g.DrawRectangle(&line,5,5,11,11);
+        stroke({{8,8},{13,13}});
+        stroke({{13,8},{8,13}});
+        break;
+    case C::CloseWindow:
+        stroke({{3,3},{15,15}});
+        stroke({{15,3},{3,15}});
+        break;
+    default:
+        g.DrawRectangle(&line,2,3,14,12);
+        stroke({{2,6},{16,6}});
+        break;
     }
 }
 }
 
 WindowItem TaskItem(const Model& m,const Button& b) {
+    if (b.action==Action::Directory) {
+        wchar_t dir[MAX_PATH]{};
+        const auto n=GetWindowsDirectoryW(dir,MAX_PATH);
+        if (!n || n>=MAX_PATH) return {};
+        WindowItem explorer;
+        explorer.exePath=std::wstring(dir)+L"\\explorer.exe";
+        explorer.appName=L"文件资源管理器";
+        return explorer;
+    }
     if (b.action==Action::LaunchPin && m.Pinned(b.dockSlot)) {
         const auto& p=m.pins[b.dockSlot];
         WindowItem item;
@@ -49,7 +112,8 @@ WindowItem TaskItem(const Model& m,const Button& b) {
     return {};
 }
 
-std::vector<Entry> TaskRows(const Model& m,const Button& b,const WindowItem& item) {
+std::vector<Entry> TaskRows(const Model& m,const Button& b,const WindowItem& item,
+                            std::span<const TaskbarDocument> documents) {
     std::vector<Entry> rows;
     const auto target=DockTarget::From(item);
     const auto members=item.handle?m.DockMembers(b.index):std::vector<int>{};
@@ -57,6 +121,25 @@ std::vector<Entry> TaskRows(const Model& m,const Button& b,const WindowItem& ite
         if (!rows.empty()) rows.push_back({C::Separator,{},0,false,false});
         rows.push_back({C::Heading,name,0,false,false});
     };
+    const bool explorer=!_wcsicmp(PathFindFileNameW(item.exePath.c_str()),L"explorer.exe");
+    if (explorer) {
+        section(L"常用位置");
+        rows.push_back({C::Personal,L"个人目录"});
+        rows.push_back({C::OpenDesktop,L"桌面目录"});
+        rows.push_back({C::Downloads,L"下载"});
+        rows.push_back({C::Documents,L"文档"});
+        rows.push_back({C::Pictures,L"图片"});
+    }
+    if (target.CanOpenDocuments()) for (bool frequent:{false,true}) {
+        bool first=true;
+        for (size_t i=0;i<std::min<size_t>(6,documents.size());++i) {
+            const auto& file=documents[i];
+            if (file.frequent!=frequent || file.title.empty() || file.path.empty()) continue;
+            if (first) section(frequent?L"常用":L"最近使用");
+            first=false;
+            rows.push_back({C::Document,file.title,int(i)});
+        }
+    }
     if (target.Argument(DockTask::NewWindow) || target.Argument(DockTask::PrivateWindow)) {
         section(L"任务");
         if (target.Argument(DockTask::NewWindow)) rows.push_back({C::NewWindow,L"打开新的窗口(N)"});
@@ -74,9 +157,11 @@ std::vector<Entry> TaskRows(const Model& m,const Button& b,const WindowItem& ite
     }
     if (!rows.empty()) rows.push_back({C::Separator,{},0,false,false});
     if (target.Valid()) rows.push_back({C::Launch,target.name.empty()?L"打开应用":target.name});
-    if (m.Pinned(b.dockSlot)) rows.push_back({C::Unpin,L"从程序坞取消固定",b.dockSlot});
-    else if (m.CanPin(b.dockSlot)) rows.push_back({C::Pin,L"固定到程序坞",b.dockSlot});
-    if (!item.exePath.empty()) rows.push_back({C::Reveal,L"打开文件所在位置"});
+    // 最小化窗口是独立的还原入口，固定操作仍以应用为单位。
+    const auto pin=std::ranges::find_if(m.pins,[&](const DockPin& p){return target.Same(p.target);});
+    if (pin!=m.pins.end()) rows.push_back({C::Unpin,L"从程序坞取消固定",int(pin-m.pins.begin())});
+    else if (m.CanPin(target)) rows.push_back({C::Pin,L"固定到程序坞",b.dockSlot});
+    if (!item.exePath.empty() && !explorer) rows.push_back({C::Reveal,L"打开文件所在位置"});
     if (item.handle) {
         if (!systemHost(item)) rows.push_back({C::EndTask,L"结束任务…"});
         rows.push_back({C::CloseWindow,L"关闭窗口",b.index});
@@ -136,7 +221,8 @@ bool TaskStyle::Draw(DRAWITEMSTRUCT& m) const {
     const auto ink=dark?RGB(248,248,248):RGB(25,25,25);
     if (kind==C::Separator) {
         SetDCBrushColor(dc,dark?RGB(65,65,67):RGB(225,225,225));
-        Rectangle(dc,r.left+px(8),y,r.right-px(8),y+std::max(1,px(1)));
+        const RECT divider{r.left+px(8),y,r.right-px(8),y+1};
+        FillRect(dc,&divider,brush);
     } else {
         if (hot) {
             SetDCBrushColor(dc,dark?RGB(62,62,65):RGB(232,232,234));
@@ -150,12 +236,7 @@ bool TaskStyle::Draw(DRAWITEMSTRUCT& m) const {
             const int side=px(17),x=r.left+px(14);
             if (icon && (kind==C::Window || kind==C::Launch || kind==C::NewWindow))
                 DrawIconEx(dc,x,y-side/2,icon,side,side,0,nullptr,DI_NORMAL);
-            else {
-                RECT glyph{x,r.top,x+side,r.bottom};
-                SelectObject(dc,fonts.Get(px(15),false,true,false));
-                SetTextColor(dc,hot && kind==C::EndTask?RGB(222,76,67):ink);
-                DrawTextW(dc,symbol(kind),-1,&glyph,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX);
-            }
+            else actionIcon(dc,kind,x,y,side,hot && kind==C::EndTask?RGB(222,76,67):ink);
         }
         r.left+=px(heading?14:43);
         r.right-=px(14);

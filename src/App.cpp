@@ -1,7 +1,6 @@
 #include "App.h"
 #include "Services/Dpi.h"
 #include "Services/DesktopPlan.h"
-#include "Services/TaskbarMenu.h"
 #include "TopPanels.h"
 #include "ZoneMaterial.h"
 #include <windowsx.h>
@@ -969,10 +968,12 @@ void App::ClockTick() {
 bool App::RequestTaskMenu(POINT at,int index) {
     if (index<0 || size_t(index)>=dock_.layout.buttons.size() || drag_.source || menuOpen_) return false;
     const auto& b=dock_.layout.buttons[index];
-    if (b.action!=Action::Switch && b.action!=Action::RestoreWindow && b.action!=Action::LaunchPin) return false;
+    if (b.action!=Action::Switch && b.action!=Action::RestoreWindow && b.action!=Action::LaunchPin &&
+        b.action!=Action::Directory) return false;
     auto item=menu::TaskItem(model_,b);
     if ((!item.handle && item.appName.empty()) || item.processId==GetCurrentProcessId()) return false;
-    if (taskMenu_.worker.joinable() || (GetKeyState(VK_SHIFT)&0x8000)) {
+    const bool localOnly=(GetKeyState(VK_SHIFT)&0x8000)!=0;
+    if (taskMenu_.worker.joinable()) {
         Menu(at,&dock_,index,true);
         return true;
     }
@@ -984,9 +985,10 @@ bool App::RequestTaskMenu(POINT at,int index) {
     pending.foreground=GetForegroundWindow();
     pending.canceled=false;
     try {
-        pending.worker=std::thread([this,host=board_.hwnd] {
-            const bool shown=ShowTaskbarMenu(taskMenu_.item,&taskMenu_.canceled);
-            PostMessageW(host,taskMenuReady,shown,0);
+        pending.worker=std::thread([this,host=board_.hwnd,localOnly] {
+            auto result=RequestTaskbarMenu(taskMenu_.item,&taskMenu_.canceled,localOnly);
+            taskMenu_.documents=std::move(result.documents);
+            PostMessageW(host,taskMenuReady,result.shown,0);
         });
         SetTimer(board_.hwnd,TaskMenuTimeout,850,nullptr);
     } catch (const std::system_error&) {
@@ -999,7 +1001,11 @@ void App::CompleteTaskMenu(bool shown,bool timeout) {
     auto& pending=taskMenu_;
     if (!pending.worker.joinable()) return;
     KillTimer(board_.hwnd,TaskMenuTimeout);
-    if (!timeout) pending.worker.join();
+    std::vector<TaskbarDocument> documents;
+    if (!timeout) {
+        pending.worker.join();
+        documents.swap(pending.documents);
+    }
     if (pending.canceled.exchange(true) || shown || closing_ || drag_.source || menuOpen_ ||
         !IsWindowVisible(dock_.hwnd) || pending.foreground!=GetForegroundWindow()) return;
     // 调用期间窗口可能退出、换桌面或重新排序。不可将菜单交给同一位置上的新应用。
@@ -1009,7 +1015,7 @@ void App::CompleteTaskMenu(bool shown,bool timeout) {
     const auto item=menu::TaskItem(model_,dock_.layout.buttons[i]);
     if (old.handle==item.handle && old.processId==item.processId && old.exePath==item.exePath &&
         old.appId==item.appId && old.appName==item.appName)
-        Menu(pending.at,&dock_,i,true);
+        Menu(pending.at,&dock_,i,true,documents);
 }
 
 void App::Timer(UINT_PTR timer) {
