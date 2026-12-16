@@ -133,8 +133,18 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         ZoneSnap move(m,*std::ranges::find(layouts,id,&Layout::zone),false);
         for (const auto& layout:layouts) move.Include(layout);
         const auto landed=move.Preview(first.x-6-start.right(),first.y+5-start.y);
-        if (!move.Finish(m,false) || landed.right()+zoneGap!=first.x || landed.y!=first.y ||
-            m.zones.at(id).placement!=landed) return 5;
+        if (!move.Finish(m,false) || landed.right()+zoneGap!=first.x || landed.y!=first.y) return 5;
+        // 管理工具栏下方的首行仅是临时位置。检查显示、持久化和收起工具栏后的三个坐标。
+        const auto shown=m.Zones(true);
+        const auto visible=std::ranges::find(shown,id,&Layout::zone);
+        if (visible==shown.end() || visible->bounds!=landed) return 6;
+        auto expected=landed;
+        expected.y=ZoneTopInset(m.width);
+        m.overlay=false;
+        const auto normal=m.Zones(true);
+        const auto restored=std::ranges::find(normal,id,&Layout::zone);
+        if (m.zones.at(id).placement!=expected || restored==normal.end() || restored->bounds!=expected) return 7;
+        m.overlay=true;
     }
     if (panel==6) {
         m.trayItems=currentIcons();
