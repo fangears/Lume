@@ -863,7 +863,7 @@ void App::Benchmark(bool status) {
             ++visible;
             if (s->layout.collapsed) ++folded;
         }
-        fprintf(output,R"({"version":"0.7.0","reserveMs":%.3f,"hideMs":%.3f,"name":%u,"show":%u,"move":%u,"focus":%u,"cloak":%u,)",reservedMs_,hideMs_,names_,shows_,moves_,focuses_,cloaks_);
+        fprintf(output,R"({"version":"%s","reserveMs":%.3f,"hideMs":%.3f,"name":%u,"show":%u,"move":%u,"focus":%u,"cloak":%u,)",LUME_VERSION,reservedMs_,hideMs_,names_,shows_,moves_,focuses_,cloaks_);
         fprintf(output,R"("initMs":%.3f,"shellMs":%.3f,"renderMs":%.3f,"events":%u,"samples":%u,"paints":%u,"renders":%u,"areas":%u,"scans":%u,"spaceReads":%u,"barSignals":%u,)",
                 initMs_,shellMs_,renderMs_,events_,snapshots_,paints_,renders_,areas_,scans_,spaceReads_,barSignals_);
         fprintf(output,R"("firstPaintMs":%.3f,"itemsPaintedMs":%.3f,"items":%zu,"windows":%zu,"apps":%zu,"thumbnails":%zu,"dpi":%d,"boardKey":%d,"railKey":%d,)",

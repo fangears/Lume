@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Lume VERSION 0.7.0 LANGUAGES CXX RC)
+project(Lume VERSION 0.8.0 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
@@ -12,6 +12,7 @@ add_library(core STATIC Services/DesktopService.cpp Services/WindowService.cpp S
   src/Model.cpp src/Zones.cpp src/Motion.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/TopPanels.cpp src/ContextMenu.cpp src/SettingsView.cpp)
 set_source_files_properties(src/SettingsView.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
+set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION=\"${PROJECT_VERSION}\"")
 target_include_directories(core PUBLIC .)
 target_link_libraries(core PUBLIC shell32 user32 ole32 comctl32 dwmapi gdiplus gdi32 msimg32 windowscodecs shcore uuid advapi32 uiautomationcore oleacc oleaut32)
 set(LUME_UI src/App.cpp src/Surfaces.cpp src/DockSurfaces.cpp src/StageSurfaces.cpp src/SettingsWindow.cpp src/Drag.cpp)
