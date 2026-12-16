@@ -117,6 +117,25 @@ int App::Run(bool,bool,Clock::time_point,bool) {
         REQUIRE(!captured);
     }
     REQUIRE(joins==20 && moves==50);
+    // 无论朝哪侧停靠，向屏内拖动 70 个逻辑像素才触发合组。
+    for (int dpi:{96,120,144,192}) for (bool right:{false,true}) {
+        rail_.band.dpi=dpi;
+        rail_.layout.rightRail=right;
+        const int sign=right?-1:1;
+        const int prior=joins;
+        for (int distance:{-100,69,70,96}) {
+            input=start;
+            Press(rail_,{22,20});
+            input.x+=sign*MulDiv(distance,dpi,96);
+            DragMotion(input);
+            REQUIRE(drag_.target==(distance>=70));
+            Release(rail_,{22,20});
+            REQUIRE(!captured);
+        }
+        REQUIRE(joins==prior+2);
+    }
+    rail_.band.dpi=96;
+    rail_.layout.rightRail=false;
     // 模拟补位动画在按下、松开之间挪走卡片。指针没动，仍应切换到按下的应用。
     input=start;
     Press(rail_,{4,4});
@@ -124,7 +143,7 @@ int App::Run(bool,bool,Clock::time_point,bool) {
     rail_.layout.buttons.push_back({{0,0,170,34},Action::Switch,1});
     Release(rail_,{4,4});
     REQUIRE(selected==0 && !captured);
-    std::printf("已验证跨分区拖放、取消、快速拖回、单击阈值各 50 轮，以及 20 轮向右拖动触发组合操作。\n");
+    std::printf("已验证跨分区拖放、取消、快速拖回、单击阈值各 50 轮，以及左右两侧在 4 档缩放下的合组方向与阈值。\n");
     return 0;
 }
 }

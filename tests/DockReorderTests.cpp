@@ -30,6 +30,32 @@ const Button& slot(const Layout& l,int pos) {
 POINT center(const Layout& l,const Button& b) {
     return {l.bounds.x+b.box.x+b.box.w/2,l.bounds.y+b.box.y+b.box.h/2};
 }
+Box iconOnScreen(const Layout& l,const Button& b) {
+    auto r=b.icon;
+    r.x+=l.bounds.x;
+    r.y+=l.bounds.y;
+    return r;
+}
+void checkLanding(Model model,const DockReorder& drag) {
+    const auto& view=drag.Preview();
+    const auto& marker=slot(view,drag.Slot());
+    expect(marker.action==Action::DockGap && drag.Drop().position>=0);
+    const int source=model.DockWindow(drag.Slot());
+    model.MoveDockItem(drag.Slot(),drag.Drop());
+    auto after=model.Dock();
+    const int target=drag.Drop().position+(drag.Drop().pin?0:model.PinnedCount());
+    expect(model.DockWindow(target)==source && model.Pinned(target)==drag.Drop().pin);
+    expect(view.offset==after.offset && iconOnScreen(view,marker)==iconOnScreen(after,slot(after,target)));
+    expect(view.viewport.w==after.viewport.w && view.viewport.h==after.viewport.h);
+    expect(view.buttons.size()==after.buttons.size());
+    for (size_t i=0;i<view.buttons.size();++i) {
+        const auto& b=view.buttons[i];
+        if (b.dockSlot<0 || b.action==Action::DockGap) continue;
+        const auto& actual=after.buttons[i];
+        expect(b.action==actual.action && (b.action!=Action::Switch || b.index==actual.index));
+        if (!drag.Moving()) expect(iconOnScreen(view,b)==iconOnScreen(after,actual));
+    }
+}
 void checkOrder() {
     Model m;
     auto one=window(1,L"甲"),two=window(2,L"乙"),three=window(3,L"丙"),four=window(4,L"甲");
@@ -156,7 +182,7 @@ void pointers() {
     auto l=m.Dock();
     auto now=DockReorder::Time{};
     DockReorder d;
-    expect(d.Begin(l,m.Dock(1.,4.),2,0,true,now));
+    expect(d.Begin(m,m.Dock(1.,4.),2,now));
     auto first=center(l,slot(l,0));
     auto left=center(l,l.buttons[1]);
     expect(d.Aim(left,true,now) && d.Drop()==DockDrop{0,true} && d.Moving());
@@ -165,17 +191,82 @@ void pointers() {
     expect(!d.Aim(landing,true,now+17ms) && d.Drop()==DockDrop{0,true});
     expect(d.Aim(first,true,now+19ms) && d.Drop()==DockDrop{0,false});
     expect(d.Aim({left.x,-1},true,now+33ms) && d.Drop().position<0);
+    expect(std::ranges::count(d.Preview().buttons,Action::DockGap,&Button::action)==0);
     expect(d.Aim(left,false,now+64ms) && d.Drop().pin && !d.Moving());
     expect(m.MoveDockItem(d.Slot(),d.Drop()));
     l=m.Dock();
     expect(m.PinnedCount()==1 && slot(l,0).index==2);
-    expect(d.Begin(l,l,0,1,true,now));
+    expect(d.Begin(m,l,0,now));
     expect(d.Aim(center(l,slot(l,2)),true,now) && d.Drop()==DockDrop{2,false});
     expect(d.Tick(now+180ms) && !d.Moving());
     expect(m.MoveDockItem(0,d.Drop()) && m.pins.empty() && m.DockWindow(2)==2);
-    expect(d.Begin(l,l,1,1,false,now));
-    d.Aim(left,false,now);
+    auto blocked=window(4,L"不可常驻");
+    blocked.exePath.clear();
+    m.SetWindows({blocked});
+    l=m.Dock();
+    expect(d.Begin(m,l,0,now));
+    d.Aim(center(l,l.buttons[1]),false,now);
     expect(d.Drop().position<0);
+}
+void landing() {
+    Model m;
+    m.SetWindows({window(1,L"甲"),window(2,L"乙"),window(3,L"丙")});
+    const auto now=DockReorder::Time{};
+    DockReorder d;
+    auto l=m.Dock();
+    expect(d.Begin(m,l,0,now));
+    auto p=center(l,slot(l,0));
+    expect(d.Aim(p,true,now) && !d.Moving());
+    const int edge=l.bounds.x+slot(l,1).box.x;
+    for (int dx:{-2,0,2,-1,1,2}) {
+        d.Aim({edge+dx,p.y},true,now);
+        expect(d.Drop()==DockDrop{0,false} && !d.Moving());
+    }
+    for (int dx:{3,-1,1,0,-3,0}) {
+        d.Aim({edge+dx,p.y},true,now);
+        expect(d.Drop()==DockDrop{1,false});
+        checkLanding(m,d);
+    }
+    d.Aim({edge-4,p.y},true,now);
+    expect(d.Drop()==DockDrop{0,false});
+
+    // 两个常驻应用加一个运行中应用。旧算法指向末格中心左侧 4 像素会预告前一格。
+    expect(m.MoveDockItem(0,{0,true}) && m.MoveDockItem(1,{1,true}));
+    l=m.Dock();
+    expect(d.Begin(m,m.Dock(1.,2.),0,now));
+    p=center(l,slot(l,2));
+    p.x-=4;
+    expect(d.Aim(p,true,now) && d.Drop()==DockDrop{1,false});
+    checkLanding(m,d);
+    for (int dpi:{96,120,144,192,240}) {
+        const int top=-810;
+        const int plate=top+MulDiv(l.bounds.y,dpi,96);
+        const int bottom=top+MulDiv(l.bounds.bottom()+5,dpi,96);
+        int last=plate-MulDiv(40,dpi,96);
+        for (int y=last+1;y<bottom;++y) {
+            const auto lifted=d.Lift({-48,y},top,dpi);
+            expect(lifted.x==-48 && lifted.y>=last && lifted.y<=last+1);
+            expect(lifted.y+MulDiv(13,dpi,96)<=plate+MulDiv(5,dpi,96));
+            last=lifted.y;
+        }
+    }
+    // 最后一个应用也常驻时，下载区前只显示一条分隔线。第一次越线按可见位置判断。
+    expect(m.MoveDockItem(2,{2,true}));
+    l=m.Dock();
+    expect(d.Begin(m,l,0,now));
+    const int divider=l.bounds.x+(slot(l,2).box.right()+l.buttons[5].box.x)/2;
+    expect(d.Aim({divider-1,p.y},false,now) && d.Drop().pin);
+    expect(d.Aim({divider+4,p.y},false,now) && d.Drop()==DockDrop{0,false});
+    checkLanding(m,d);
+    auto projected=center(d.Preview(),slot(d.Preview(),0));
+    expect(!d.Aim(projected,false,now) && !d.Drop().pin);
+    // 取消未运行应用的常驻会移除图标，不能预告一个不存在的运行中位置。
+    m.SetWindows({});
+    l=m.Dock();
+    expect(d.Begin(m,l,0,now));
+    expect(d.Aim(center(l,l.buttons.back()),false,now) && d.Drop()==DockDrop{0,false});
+    expect(std::ranges::count(d.Preview().buttons,Action::DockGap,&Button::action)==0);
+    expect(d.Aim(center(l,slot(l,0)),false,now) && slot(d.Preview(),0).action==Action::DockGap);
 }
 void pages() {
     Model m;
@@ -191,13 +282,14 @@ void pages() {
             const int n=base.offset;
             DockReorder d;
             auto now=DockReorder::Time{};
-            expect(d.Begin(base,base,n,pinned,true,now));
+            expect(d.Begin(m,base,n,now));
             for (int i:{1,int(base.buttons.size())-1,3,1}) {
                 d.Aim(center(base,base.buttons.at(i)),true,now);
                 expect(d.Drop().position>=0);
                 now+=160ms;
                 d.Tick(now);
                 const auto& view=d.Preview();
+                checkLanding(m,d);
                 expect(view.bounds==base.bounds && view.viewport==base.viewport);
                 expect(std::ranges::count(view.buttons,Action::DockGap,&Button::action)==1);
                 int edge=0;
@@ -216,5 +308,6 @@ void TestDockReorder() {
     allDesktops();
     persist();
     pointers();
+    landing();
     pages();
 }

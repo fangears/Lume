@@ -39,6 +39,7 @@ void compare(int dpi,bool crowded) {
     for (int i=0;i<(crowded?15:4);++i) {
         WindowItem app{};
         app.processId=800+i;
+        app.exePath=L"C:\\Demo\\Test"+std::to_wstring(i)+L".exe";
         app.handle=reinterpret_cast<HWND>(UINT_PTR{100}+i);
         app.icon=LoadIconW(nullptr,i%2?IDI_INFORMATION:IDI_APPLICATION);
         apps.push_back(app);
@@ -90,7 +91,7 @@ void compare(int dpi,bool crowded) {
     DockReorder drag;
     auto magnified=m.Dock(1.,4.);
     const int slot=layout.offset+2;
-    if (!drag.Begin(layout,magnified,slot,0,true,time)) throw std::runtime_error("无法测试程序坞拖动");
+    if (!drag.Begin(m,magnified,slot,time)) throw std::runtime_error("无法测试程序坞拖动");
     for (int i=0;i<38;++i) {
         const auto pos=i<4 || (i>=12 && i<17) ? 1u : i<22 ? layout.buttons.size()-1 : 2u;
         const auto& cell=layout.buttons[pos].box;

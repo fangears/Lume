@@ -5,6 +5,9 @@
 
 namespace lume {
 
+// 两个应用分组之间的固定间距。普通布局和拖动预览共用这一宽度。
+inline constexpr int dockDivider=12;
+
 // 全部坐标均为相对主屏工作区的逻辑像素。
 class DockMotion {
 public:

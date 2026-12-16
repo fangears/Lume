@@ -287,13 +287,16 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
     };
     if (glyphs_.capacity()<l.buttons.size()) glyphs_.reserve(l.buttons.size());
     glyphs_.clear();
+    // 拖动全程只保留分组间距，避免分隔线夹住落点或随相邻图标反复闪现。
+    const auto gap=[](Action a){return a==Action::DockGap || a==Action::None;};
+    const bool placing=std::ranges::any_of(l.buttons,gap,&Button::action);
     int previous=-1;
     for (int i=0;i<static_cast<int>(l.buttons.size());++i) {
         const auto& b=l.buttons[i];
         const auto hit=px(b.box);
         auto& g=glyphs_.emplace_back();
         g.hit={hit.left,hit.top,hit.right-hit.left,hit.bottom-hit.top};
-        if (previous>=0 && hit.left-previous>=MulDiv(9,dpi,96)) g.divider=(hit.left+previous)/2;
+        if (!placing && previous>=0 && hit.left-previous>=MulDiv(9,dpi,96)) g.divider=(hit.left+previous)/2;
         previous=hit.right;
         g.action=b.action;
         g.down=i==state.pressed;
@@ -366,20 +369,14 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         }
         prev=hit.right();
         top=hit.y;
+        // 先画落点，保证快速反向时相邻图标从上方滑过。
+        if (g.divider>=0) line(g.divider);
+        if (g.action==Action::DockGap) Stamp(palette.art.Get(g.action,nullptr,dpi),g.icon,false);
     }
     for (const auto& g:previousGlyphs_) {
-        if (g.divider>=0) line(g.divider);
+        if (gap(g.action)) continue;
         const auto& icon=g.icon;
         if (icon.x>=(right_+margin)*64 || icon.x+icon.side<=(left_-margin)*64) continue;
-        if (g.action==Action::DockGap) {
-            const int mid=(icon.x+icon.side/2)/64;
-            const int wide=std::max(2,MulDiv(3,dpi,96));
-            const int inset=MulDiv(12,dpi,96);
-            for (int y=plate.top+inset;y<plate.bottom-inset;++y)
-                for (int x=std::max(left_,mid-wide/2);x<std::min(right_,mid-wide/2+wide);++x)
-                    canvas_[y*stride_+x]=mix(canvas_[y*stride_+x],bright_?0xff0b62dc:0xffc2e6ff,212);
-            continue;
-        }
         Stamp(palette.art.Get(g.action,g.image,dpi),icon,g.down);
         if (g.mark) indicator((icon.x+icon.side/2+32)/64,g.active);
     }

@@ -383,7 +383,7 @@ public:
         const bool dragging=i>=120 && i<164;
         if (dragging) {
             if (i==120) {
-                if (!reorder.Begin(model.Dock(),dock,2,model.PinnedCount(),model.CanPin(2),now)) check(E_FAIL);
+                if (!reorder.Begin(model,dock,2,now)) check(E_FAIL);
                 dockMotion.Clear();
             }
             reorder.Aim({at.x,at.y-top},true,now);
@@ -410,7 +410,7 @@ public:
         const auto& shown=dragging?reorder.Preview():dock;
         if (!glass.DrawTo(frame.dc,{shown.bounds.x,shown.bounds.y+top},96,model,shown,{},palette))
             check(E_FAIL);
-        if (dragging && !ghost.DrawTo(frame.dc,at,96,model.DockIcon(reorder.Slot()),int(reorder.Drop().pin),palette))
+        if (dragging && !ghost.DrawTo(frame.dc,reorder.Lift(at,top,96),96,model.DockIcon(reorder.Slot()),int(reorder.Drop().pin),palette))
             check(E_FAIL);
         panel(View::MenuBar,bar,bar.Hit(at.x,at.y));
         if (i>=369 && i<411) flyout(View::Control,model.Control(),i-369,at);

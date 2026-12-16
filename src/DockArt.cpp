@@ -107,6 +107,16 @@ struct Art {
             if (a==Action::Previous) lines({{65,17},{32,50},{65,83}},16,0xf6233244);
             else lines({{35,17},{68,50},{35,83}},16,0xf6233244);
             break;
+        case Action::DockGap: {
+            // 深色半透明底和浅色细边让落点在深浅两种玻璃上都可辨认。
+            GraphicsPath path;
+            rounded(path,1.6f,1.6f,96.8f,96.8f,25.f);
+            LinearGradientBrush fill(Point(0,0),Point(0,100),Color(0x5c102849),Color(0x33153257));
+            g.FillPath(&fill,&path);
+            Pen edge(Color(0xb6e6f6ff),3.f);
+            g.DrawPath(&edge,&path);
+            break;
+        }
         default:
             tile(0xff85b9ef,0xff2a60ae);
             panel(17,21,66,58,6,0xfffefeff,0xffa6d7ff);
@@ -193,7 +203,7 @@ void DockTile::Build(Action action,HICON image,int resolution) {
         g.ScaleTransform(resolution/100.f,resolution/100.f);
         Art{g}.draw(action);
     }
-    if (action!=Action::Previous && action!=Action::Next) shadow(full,size);
+    if (action!=Action::Previous && action!=Action::Next && action!=Action::DockGap) shadow(full,size);
     half.resize(full.size()/4);
     for (int y=0;y<size;y+=2) for (int x=0;x<size;x+=2) {
         const auto p=full.data()+y*size+x;

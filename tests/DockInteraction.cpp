@@ -151,6 +151,15 @@ struct PanelTest {
     }
     void drag(int slot,Box target,bool cancel=false,bool skipMove=false) {
         const auto p=at(target,app.dpi_);
+        const int source=m.DockWindow(slot);
+        auto iconRect=[&](const Layout& layout,int i) {
+            auto icon=item(layout,i).icon;
+            icon.x+=layout.bounds.x;
+            icon.y+=layout.bounds.y;
+            return icon.pixels(app.dpi_);
+        };
+        RECT prediction{};
+        int landingSlot=-1;
         press(slot);
         auto point=p;
         verify(ClientToScreen(dock.hwnd,&point)!=FALSE);
@@ -159,10 +168,23 @@ struct PanelTest {
             verify(app.drag_.moved && app.drag_.dock && app.drag_.ghost);
             app.AdvanceDock(dock,Clock::now()+std::chrono::milliseconds(100));
             verify(!app.presentFailures_);
+            const auto& preview=app.drag_.dock->Preview();
+            const auto drop=app.drag_.dock->Drop();
+            const bool landing=drop.position>=0 && (drop.pin || source>=0);
+            verify((item(preview,slot).action==Action::DockGap)==landing);
+            if (landing) {
+                prediction=iconRect(preview,slot);
+                landingSlot=drop.position+(drop.pin?0:m.PinnedCount()-int(m.Pinned(slot)));
+            }
         }
         if (cancel) SendMessageW(dock.hwnd,WM_CANCELMODE,0,0);
         else SendMessageW(dock.hwnd,WM_LBUTTONUP,0,MAKELPARAM(p.x,p.y));
         verify(!app.drag_.source && !app.drag_.dock && !app.drag_.ghost && !GetCapture() && !app.presentFailures_);
+        if (!cancel && landingSlot>=0) {
+            verify(m.DockWindow(landingSlot)==source);
+            const auto actual=iconRect(dock.layout,landingSlot);
+            verify(EqualRect(&prediction,&actual)!=FALSE);
+        }
     }
     void run(int dpi,HANDLE signal) {
         setup(dpi);

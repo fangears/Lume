@@ -49,7 +49,7 @@ void App::DragDock(POINT cursor) {
         if (drag_.source!=&s) return;
         const int slot=drag_.button.dockSlot;
         auto order=std::make_unique<DockReorder>();
-        if (!order->Begin(model_.Dock(),s.layout,slot,model_.PinnedCount(),model_.CanPin(slot),now)) {
+        if (!order->Begin(model_,s.layout,slot,now)) {
             EndDrag(true);
             return;
         }
@@ -68,14 +68,15 @@ void App::DragDock(POINT cursor) {
     }
     const auto drop=order.Drop();
     const int badge=drop.position<0?0:int(drop.pin)-int(order.WasPinned());
-    drag_.ghost->Move(cursor,dpi,model_.DockIcon(order.Slot()),badge,palette_);
+    drag_.ghost->Move(order.Lift(cursor,work_.top,dpi),dpi,model_.DockIcon(order.Slot()),badge,palette_);
     SetCursor(LoadCursorW(nullptr,drop.position>=0?IDC_SIZEALL:IDC_NO));
 }
 
 void App::DragMotion(POINT p) {
-    const int dx=MulDiv(p.x-drag_.point.x,96,dpi_),dy=MulDiv(p.y-drag_.point.y,96,dpi_);
-    if (!drag_.moved && std::abs(dx)<5 && std::abs(dy)<5) return;
     auto& s=*drag_.source;
+    const int dpi=s.Scale(dpi_);
+    const int dx=MulDiv(p.x-drag_.point.x,96,dpi),dy=MulDiv(p.y-drag_.point.y,96,dpi);
+    if (!drag_.moved && std::abs(dx)<5 && std::abs(dy)<5) return;
     if (s.view==View::Dock) {DragDock(p);return;}
     const auto action=drag_.button.action;
     if (!drag_.moved && (action==Action::File || action==Action::Switch)) {
@@ -87,7 +88,7 @@ void App::DragMotion(POINT p) {
         }
         const int index=drag_.button.index;
         HICON icon=action==Action::File?model_.files[index].icon.get():model_.windows[index].icon;
-        const int size=MulDiv(32,dpi_,96);
+        const int size=MulDiv(32,dpi,96);
         auto list=icon?ImageList_Create(size,size,ILC_COLOR32|ILC_MASK,1,0):nullptr;
         if (list) {
             if (ImageList_AddIcon(list,icon)>=0 && ImageList_BeginDrag(list,0,-10,-10)) {
@@ -101,7 +102,8 @@ void App::DragMotion(POINT p) {
     SetHot(s,-1);
     if (drag_.icon) ImageList_DragMove(p.x,p.y);
     if (action==Action::Switch) {
-        drag_.target=dx>=70?1:0;
+        const int inward=s.layout.rightRail?drag_.point.x-p.x:p.x-drag_.point.x;
+        drag_.target=inward>=MulDiv(70,dpi,96)?1:0;
         SetCursor(LoadCursorW(nullptr,drag_.target?IDC_HAND:IDC_SIZEALL));
     } else if (action==Action::File) {
         int target=0;

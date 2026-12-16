@@ -7,10 +7,11 @@ namespace lume {
 class DockReorder {
 public:
     using Time=std::chrono::steady_clock::time_point;
-    bool Begin(Layout base,const Layout& showing,int slot,int pins,bool canPin,Time now);
+    bool Begin(Model& model,const Layout& showing,int slot,Time now);
     bool Aim(POINT desk,bool animate,Time now);
     bool Tick(Time now);
     bool Moving() const {return moving_;}
+    POINT Lift(POINT cursor,int top,int dpi) const;
     const Layout& Preview() const {return frame_;}
     DockDrop Drop() const {return drop_;}
     bool WasPinned() const {return slot_<pins_;}
@@ -20,7 +21,8 @@ private:
     struct Position {double x{},y{},size{};};
     std::vector<Position> start_;
     std::vector<Box> goals_;
-    int slot_{-1},pins_{},first_{},last_{},gap_{},line_{};
+    std::vector<int> pageWindows_;
+    int slot_{-1},pins_{},first_{},last_{},gap_{},line_{},crossed_{};
     bool canPin_{},moving_{};
     Time began_{};
     DockDrop drop_;

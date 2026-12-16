@@ -13,7 +13,7 @@ struct DockCapacity { int size,visible; };
 DockCapacity fit(int width,int count,int fixed) {
     const int preferred=width>=580?54:42;
     const int margin=std::min(width/5,preferred*2+8);
-    const int space=width-margin-44;
+    const int space=width-margin-20-2*dockDivider;
     const int normal=preferred-4;
     const int all=space/(fixed+count);
     if (count<=1 || all>=normal) return {std::clamp(all,1,preferred),count};
@@ -167,6 +167,7 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
     if (slot<0 || slot>=DockCount() || drop.position<0) return false;
     const bool wasPinned=Pinned(slot);
     const int i=DockWindow(slot);
+    int landing=-1;
     if (drop.pin) {
         const int end=PinnedCount()-(wasPinned?1:0);
         const int to=std::min(drop.position,end);
@@ -177,13 +178,14 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
         } else if (slot==to) return false;
         if (slot<to) std::rotate(pins.begin()+slot,pins.begin()+slot+1,pins.begin()+to+1);
         if (slot>to) std::rotate(pins.begin()+to,pins.begin()+slot,pins.begin()+slot+1);
-        firstDock=std::min(firstDock,to);
+        landing=to;
     } else {
         const int count=static_cast<int>(dockApps.size());
         const int to=std::min(drop.position,count-(wasPinned?0:1));
         if (wasPinned) pins.erase(pins.begin()+slot);
         else if (slot-PinnedCount()==to) return false;
         if (DockIncludes(i)) {
+            landing=PinnedCount()+to;
             // 同应用多个窗口作为一组移动。最近使用顺序独立，不改变台前调度的顺序。
             auto group=[&](HWND handle,int index) {
                 if (index<0) return false;
@@ -206,6 +208,11 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
         }
     }
     UpdatePrimaryDock();
+    if (landing>=0 && landing<DockCount()) {
+        // 当另一组在翻页箭头后时，松手后仍将落点保留在可见范围内。
+        const int visible=fit(width,DockCount(),width>=460?4:3).visible;
+        firstDock=std::clamp(firstDock,landing-visible+1,landing);
+    }
     return true;
 }
 
@@ -232,16 +239,16 @@ Layout Model::Dock(double magnify,double peak) {
     add(Action::Start,L"开始菜单");
     if (arrows) add(Action::Previous,L"上一项",0,24);
     for (int slot=firstDock;slot<firstDock+show;++slot) {
-        if (slot==std::max(firstDock,PinnedCount())) x+=12;
+        if (slot==std::max(firstDock,PinnedCount())) x+=dockDivider;
         const int index=DockWindow(slot);
         if (index>=0) add(Action::Switch,AppTip(index),index);
         else add(Action::LaunchPin,pins[slot].target.name,slot);
         out.buttons.back().dockSlot=slot;
     }
     // 最后一个临时应用转为常驻时，分隔线移至末端，玻璃底板保持原宽。
-    if (show && firstDock+show<=PinnedCount()) x+=12;
+    if (show && firstDock+show<=PinnedCount()) x+=dockDivider;
     if (arrows) add(Action::Next,L"下一项",0,24);
-    x+=12;
+    x+=dockDivider;
     if (large) add(Action::Downloads,L"下载  ·  单击查看最近项目，右键打开文件夹");
     add(Action::Trash,L"回收站");
     out.bounds={(width-x-10)/2,bottom-65,x+10,60};
