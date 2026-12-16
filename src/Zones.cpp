@@ -11,6 +11,7 @@ constexpr std::wstring_view sortKeys[]{L"Default",L"Name",L"Type",L"Modified",L"
 static_assert(std::size(sortKeys)==size_t(ZoneSort::Size)+1);
 struct Preference {const wchar_t* name;bool Model::*value;};
 constexpr Preference preferences[]{
+    {L"showDock",&Model::showDock},{L"showMenuBar",&Model::showMenuBar},
     {L"dockScreens",&Model::dockScreens},{L"dockDesktops",&Model::dockDesktops},
     {L"dockMagnify",&Model::dockMagnify},{L"stageAnimations",&Model::stageAnimations},
     {L"parkOnDesktop",&Model::parkOnDesktop},{L"zoneCounts",&Model::zoneCounts},
@@ -77,6 +78,11 @@ void Model::ResetZones() {
         zones.emplace(id,Zone{id,std::wstring(categories[id])});
 }
 
+std::wstring Model::ZoneTitle(int id) const {
+    // 手动模式借用兜底分区列出尚未整理的项目，不覆盖用户为「其他」起的名字。
+    return !autoZones && id==otherZone?L"未分区":zones.at(id).title;
+}
+
 bool Zone::Browse(int step) {
     if (!folded || files.empty() || !step) return false;
     const int count=static_cast<int>(files.size());
@@ -89,7 +95,9 @@ void Model::Classify() {
     for (auto& [id,zone]:zones) {zone.files.clear();zone.browse=-1;}
     for (int i=0;i<static_cast<int>(files.size());++i) {
         const auto it=assigned.find(files[i].path);
-        auto& dest=zones.at(it!=assigned.end() && zones.contains(it->second)?it->second:category(files[i]));
+        // 暂停自动分类时保留历史规则，只有用户明确分配给自定义分区的项目单独显示。
+        const bool manual=it!=assigned.end() && (autoZones || it->second>=firstCustom) && zones.contains(it->second);
+        auto& dest=zones.at(manual?it->second:(autoZones?category(files[i]):otherZone));
         (dest.merged?zones.at(otherZone):dest).files.push_back(i);
     }
     for (auto& [id,zone]:zones) {
@@ -126,7 +134,7 @@ bool Model::RemoveZone(int id) {
 
 bool Model::MergeCategory(int id,bool merge) {
     // 内置分类仍要接收新文件。保留它的规则，恢复时不影响用户在此期间移走的文件。
-    if (id<=0 || id>=otherZone || zones.at(id).merged==merge) return false;
+    if (!autoZones || id<=0 || id>=otherZone || zones.at(id).merged==merge) return false;
     zones.at(id).merged=merge;
     Classify();
     return true;
@@ -135,7 +143,8 @@ bool Model::MergeCategory(int id,bool merge) {
 bool Model::Assign(const std::wstring& path,int target) {
     auto it=std::find_if(files.begin(),files.end(),[&](const auto& f){return f.path==path;});
     if (it==files.end() || (target && (!zones.contains(target) || zones.at(target).merged))) return false;
-    if (!target || category(*it)==target) assigned.erase(path);
+    if (!autoZones && target && target<otherZone) return false;
+    if (!target || (autoZones?category(*it):otherZone)==target) assigned.erase(path);
     else assigned.insert_or_assign(path,target);
     if (target) zones.at(target).folded=false;
     Classify();
@@ -147,7 +156,7 @@ void Model::Arrange() {
 
 Box Model::ClampZone(Box rect,bool folded) const {
     const int w=std::max(1,width-24);
-    const int h=std::max(1,height-80-(dockBottom>height?12:74));
+    const int h=std::max(1,height-80-(!showDock || dockBottom>height?12:74));
     rect.w=std::clamp(rect.w,std::min(w,224),w);
     rect.h=std::clamp(rect.h,std::min(h,header+row+foot),h);
     rect.x=std::clamp(rect.x,12,12+w-rect.w);
@@ -194,7 +203,7 @@ Layout Model::ZoneView(Zone& zone,Box rect) const {
 std::vector<Layout> Model::Zones(bool boundsOnly) {
     std::vector<Layout> result;
     // 自动分区靠预览列的对面排列，已经拖动过的分区保留原坐标。
-    const bool mirror=!StageOnRight(0);
+    const bool mirror=!stageMode || !StageOnRight(0);
     std::vector<Box> used;
     std::vector<Zone*> automatic;
     result.reserve(zones.size());
@@ -214,7 +223,7 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
         used.insert(std::ranges::lower_bound(used,taken.y,{},&Box::y),taken);
         return taken;
     };
-    const int placeholder=zones.at(1).merged?otherZone:1;
+    const int placeholder=autoZones?(zones.at(1).merged?otherZone:1):0;
     for (auto& [id,zone]:zones) {
         if (zone.merged || (id<firstCustom && zone.files.empty() && !(files.empty() && id==placeholder))) continue;
         if (zone.placement.w) place(zone,ClampZone(zone.placement,zone.folded));
@@ -222,7 +231,7 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
     }
     if (automatic.empty()) return result;
     const int left=width>840?30:12;
-    const int bottom=height-(dockBottom>height?16:76);
+    const int bottom=height-(!showDock || dockBottom>height?16:76);
     const int available=std::max(1,bottom-80);
     const int maxWidth=width-left*2;
     const int n=static_cast<int>(automatic.size());
@@ -290,6 +299,7 @@ bool Model::Save(const std::wstring& path) const {
     FILE* f{};
     if (_wfopen_s(&f,temp.c_str(),L"wt, ccs=UTF-8") || !f) return false;
     fwprintf(f,L"Lume-2 %d %d %d\n",hideTaskbar,showZones,stageMode);
+    fwprintf(f,L"ZoneMode\t%ls\n",autoZones?L"Automatic":L"Manual");
     // 新选项默认开启，只写用户关闭的项目，旧版仍可读取原有分区和常驻应用。
     for (const auto& option:preferences)
         if (!(this->*option.value)) fwprintf(f,L"Off\t%ls\n",option.name);
@@ -329,6 +339,8 @@ bool Model::Load(const std::wstring& path) {
     hideTaskbar=hide!=0;
     showZones=show!=0;
     stageMode=stage==1;
+    bool modeSaved=false;
+    autoZones=false;
     for (const auto& option:preferences) this->*option.value=true;
     zoneStyle=ZoneStyle::Frosted;
     ResetZones();
@@ -349,6 +361,11 @@ bool Model::Load(const std::wstring& path) {
         if (!wcscmp(text,L"Off")) {
             for (const auto& option:preferences)
                 if (!wcscmp(start,option.name)) {this->*option.value=false;break;}
+        } else if (!wcscmp(text,L"ZoneMode")) {
+            if (!wcscmp(start,L"Automatic") || !wcscmp(start,L"Manual")) {
+                modeSaved=true;
+                autoZones=!wcscmp(start,L"Automatic");
+            }
         } else if (!wcscmp(text,L"ZoneStyle")) {
             if (!wcscmp(start,L"Light")) zoneStyle=ZoneStyle::Light;
             else if (!wcscmp(start,L"Dark")) zoneStyle=ZoneStyle::Dark;
@@ -381,6 +398,15 @@ bool Model::Load(const std::wstring& path) {
                    *start && assigned.size()<65536) assigned[start]=id;
     }
     fclose(f);
+    // 旧版在保存任何设置时都会写入五个初始分区，不能把这些记录当作用户选择。
+    if (!modeSaved) {
+        autoZones=!assigned.empty() || std::ranges::any_of(zones,[](const auto& entry) {
+            const auto& [id,z]=entry;
+            return id>=firstCustom || z.title!=categories[id] || z.folded || z.placement.w ||
+                   z.merged || z.order!=ZoneOrder{};
+        });
+        if (!autoZones) showZones=false;
+    }
     UpdatePrimaryDock();
     Classify();
     return true;
