@@ -7,7 +7,6 @@
 
 namespace lume {
 namespace {
-constexpr wchar_t className[]=L"Lume.Settings";
 constexpr DWORD style=WS_OVERLAPPEDWINDOW,exStyle=WS_EX_APPWINDOW;
 
 SIZE outerSize(int w,int h,UINT dpi) {
@@ -27,13 +26,22 @@ void titleTheme(HWND window,bool dark) {
 }
 }
 
+void App::SettingsForeground() {
+    if (closing_ || drag_.source) return;
+    // 自身窗口不触发跨进程的前台通知。显示或恢复设置前，先同步撤下分区置顶状态。
+    desktopTap_={};
+    desktopFront_=desktopRevealed_=false;
+    if (active_) Board(false);
+    else if (zonesFront_) Render(false);
+}
+
 void App::OpenSettings(std::optional<SettingsView::Page> page) {
     if (closing_ || drag_.source) return;
     TrayPanel(false);
     Calendar(false);
     StackDownloads(false);
     Control(false);
-    if (active_) Board(false);
+    SettingsForeground();
     if (settingsWindow_) {
         windows_.EnsureCurrentDesktop(settingsWindow_,space_);
     } else {
@@ -42,7 +50,7 @@ void App::OpenSettings(std::optional<SettingsView::Page> page) {
         wc.hIcon=logo_;
         wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
         wc.lpfnWndProc=SettingsProcedure;
-        wc.lpszClassName=className;
+        wc.lpszClassName=settingsClass;
         if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return;
         const auto desired=outerSize(824,610,dpi_);
         const auto pad=MulDiv(16,dpi_,96);
@@ -51,7 +59,7 @@ void App::OpenSettings(std::optional<SettingsView::Page> page) {
         const int x=work_.left+(work_.right-work_.left-w)/2;
         const int y=work_.top+(work_.bottom-work_.top-h)/2;
         preferences_=std::make_unique<SettingsView>();
-        if (!CreateWindowExW(exStyle,className,L"微光设置",style,x,y,w,h,nullptr,nullptr,instance_,this)) {
+        if (!CreateWindowExW(exStyle,settingsClass,L"微光设置",style,x,y,w,h,nullptr,nullptr,instance_,this)) {
             preferences_.reset();
             return;
         }
@@ -69,6 +77,7 @@ void App::OpenSettings(std::optional<SettingsView::Page> page) {
 #ifndef LUME_PANEL_TEST
     SetForegroundWindow(settingsWindow_);
 #endif
+    QueueRefresh(true);
 }
 
 // 所有入口直接读写同一份模型。关闭设置时不保留布局或绘制缓冲。
@@ -246,6 +255,7 @@ LRESULT CALLBACK App::SettingsProcedure(HWND h,UINT msg,WPARAM w,LPARAM l) {
         SetWindowLongPtrW(h,GWLP_USERDATA,0);
         app->settingsWindow_=nullptr;
         app->preferences_.reset();
+        app->QueueRefresh(true);
         app=nullptr;
     }
     if (app && app->preferences_) return app->SettingsMessage(h,msg,w,l);
@@ -260,6 +270,14 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
     };
     auto redraw=[h]{InvalidateRect(h,nullptr,FALSE);};
     switch (msg) {
+    case WM_ACTIVATE:
+        if (LOWORD(w)!=WA_INACTIVE && !HIWORD(w)) SettingsForeground();
+        QueueRefresh(true);
+        break;
+    case WM_EXITSIZEMOVE:
+    case WM_SHOWWINDOW:
+        QueueRefresh(true);
+        break;
     case WM_CLOSE: DestroyWindow(h);return 0;
     case WM_GETMINMAXINFO: {
         const auto size=outerSize(480,370,scaleOf(h));
@@ -268,6 +286,7 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
     }
     case WM_SIZE:
         if (w!=SIZE_MINIMIZED) RefreshSettings();
+        QueueRefresh(true);
         return 0;
     case WM_DPICHANGED: {
         const auto& r=*reinterpret_cast<RECT*>(l);

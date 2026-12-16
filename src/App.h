@@ -294,6 +294,7 @@ private:
     void MoveMonth(int step);
     void Control(bool show);
     void OpenSettings(std::optional<SettingsView::Page> page=std::nullopt);
+    void SettingsForeground();
     void RefreshSettings();
     void RefreshUpdate();
     void UpdateChanged();

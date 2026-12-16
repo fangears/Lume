@@ -665,7 +665,14 @@ struct PanelTest {
         expect(IsWindowVisible(app.downloads_.hwnd));
         settingsMenu(true);
         closeSettings();
+        popupLabels.clear();
         click(bar,Action::Windows);
+        expect(popupLabels.empty() && app.settingsWindow_ && IsWindowVisible(app.settingsWindow_));
+        const auto sameSettings=app.settingsWindow_;
+        click(bar,Action::Windows);
+        expect(app.settingsWindow_==sameSettings);
+        closeSettings();
+        app.Menu({0,0},&bar,0);
         expect(popupLabels==std::vector<std::wstring>{L"控制中心",L"设置…",L"退出微光并恢复系统桌面"});
         TrayItem item;
         item.id=42;

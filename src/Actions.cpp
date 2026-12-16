@@ -672,7 +672,10 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
     if (minimize) windows_.Minimize(item.handle);
     else {
         if (!minimized && !switchingSpace_) stage_.CancelPendingMinimize(item,space_.id);
-        if (!windows_.Activate(item.handle)) StopTransition(item.monitor);
+        if (item.isSettings && item.handle==settingsWindow_ && IsSettingsWindow(item.handle)) {
+            if (!minimized) windows_.Recover(item.handle);
+            OpenSettings();
+        } else if (!windows_.Activate(item.handle)) StopTransition(item.monitor);
     }
     if (minimized) {
         restoring_=item.handle;
@@ -848,6 +851,11 @@ void App::Fire(Surface& s,Button button) {
         Changed();break;
     }
     case Action::Menu: case Action::Windows: case Action::StageDisplays: {
+        if (button.action==Action::Windows && s.view==View::MenuBar &&
+            (i<0 || (size_t(i)<model_.windows.size() && model_.windows[i].isSettings))) {
+            OpenSettings();
+            break;
+        }
         auto r=button.box.pixels(dpi_);
         POINT p{r.left,r.bottom+2};
         ClientToScreen(s.hwnd,&p);

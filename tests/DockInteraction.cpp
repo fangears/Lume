@@ -614,17 +614,79 @@ struct PanelTest {
         app.work_={0,0,980,740};
         app.logo_=LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1));
         verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
-        verify(!app.settingsWindow_);
+        verify(!app.settingsWindow_ && (GetWindowLongPtrW(app.board_.hwnd,GWL_EXSTYLE)&WS_EX_TOOLWINDOW));
+        m.width=980;
+        m.height=740;
+        m.showZones=m.desktopReady=true;
+        const int id=m.AddZone(L"右上角");
+        m.zones.at(id).placement={520,140,420,320};
+        app.desktopFront_=true;
+        app.Render();
+        const HWND zone=app.zones_.at(id)->hwnd;
+        verify(IsWindowVisible(zone) && (GetWindowLongPtrW(zone,GWL_EXSTYLE)&WS_EX_TOPMOST));
+        verify(app.windows_.Snapshot().empty());
         app.Dispatch(app.board_,openSettings,0,0);
         const HWND h=app.settingsWindow_;
-        verify(h && IsWindowVisible(h) && !IsIconic(h));
+        verify(h && IsWindowVisible(h) && !IsIconic(h) && IsSettingsWindow(h));
+        auto checkOrder=[&] {
+            RECT frame{},area{},overlap{};
+            verify(GetWindowRect(h,&frame) && GetWindowRect(zone,&area) && IntersectRect(&overlap,&frame,&area));
+            verify(!(GetWindowLongPtrW(h,GWL_EXSTYLE)&WS_EX_TOPMOST) &&
+                   !(GetWindowLongPtrW(zone,GWL_EXSTYLE)&WS_EX_TOPMOST) && !app.zonesFront_);
+            verify(WindowFromPoint({(overlap.left+overlap.right)/2,(overlap.top+overlap.bottom)/2})==h);
+        };
+        checkOrder();
+        verify(app.refreshQueued_);
+        app.Timer(App::WindowsRefresh);
+        verify(m.windows.size()==1 && m.windows[0].handle==h && m.windows[0].isSettings &&
+               m.windows[0].icon && !m.windows[0].genericIcon && m.windows[0].exePath.empty());
+        verify(m.DockCount()==1 && m.DockWindow(0)==0 && !m.CanPin(0));
+        const auto layout=m.Dock();
+        const auto rows=menu::TaskRows(m,item(layout,0),m.windows.front());
+        using C=menu::Command;
+        auto has=[&](C command){return std::ranges::count(rows,command,&menu::Entry::command);};
+        verify(has(C::CloseWindow) && has(C::Minimize) && !has(C::EndTask) && !has(C::Launch) && !has(C::Pin));
         ShowWindow(h,SW_SHOWMINNOACTIVE);
-        verify(IsIconic(h)!=FALSE);
-        app.Dispatch(app.board_,openSettings,0,0);
+        verify(IsIconic(h)!=FALSE && app.refreshQueued_);
+        app.Timer(App::WindowsRefresh);
+        verify(m.minimized==std::vector<int>{0} && !m.DockCount());
+        app.desktopFront_=true;
+        app.Render();
+        verify(app.zonesFront_);
+        app.Fire(app.bar_,m.MenuBar().buttons.front());
         verify(h==app.settingsWindow_ && IsWindowVisible(h) && !IsIconic(h));
         UpdateWindow(h);
-        SendMessageW(h,WM_CLOSE,0,0);
-        verify(!app.settingsWindow_ && !app.preferences_ && !IsWindow(h));
+        checkOrder();
+        app.Timer(App::WindowsRefresh);
+        verify(m.minimized.empty() && m.DockCount()==1 && app.windows_.Snapshot().size()==1);
+        // 程序坞手动还原及侧栏归还均须复用同一个设置窗口。
+        for (bool parked:{false,true}) {
+            ShowWindow(h,SW_SHOWMINNOACTIVE);
+            app.Timer(App::WindowsRefresh);
+            auto items=m.windows;
+            items[0].stageParked=parked;
+            m.SetWindows(std::move(items));
+            m.stageMode=true;
+            const auto before=m.Rail(true,m.windows.front().monitor,740);
+            m.stageMode=false;
+            verify(parked ? (before.count==1 && before.buttons[0].index==0 && m.minimized.empty()) :
+                            (!before.count && m.minimized==std::vector<int>{0}));
+            app.desktopFront_=true;
+            app.Render();
+            app.SwitchTo(parked?app.rail_:app.dock_,0,{},false,true);
+            verify(h==app.settingsWindow_ && !IsIconic(h));
+            checkOrder();
+            app.Timer(App::WindowsRefresh);
+            verify(m.windows.size()==1 && m.DockCount()==1);
+        }
+        verify(menu::CloseTask(m.windows.front()));
+        MSG close{};
+        verify(PeekMessageW(&close,h,WM_CLOSE,WM_CLOSE,PM_REMOVE));
+        DispatchMessageW(&close);
+        verify(!app.settingsWindow_ && !app.preferences_ && !IsWindow(h) && app.refreshQueued_);
+        app.Timer(App::WindowsRefresh);
+        verify(m.windows.empty() && !m.DockCount() && m.minimized.empty() && IsWindowVisible(zone));
+        std::puts("settings: zone order, focus, single dock entry, minimize, restore, close verified");
     }
     void setup(int dpi) {
         wchar_t path[2049]{};

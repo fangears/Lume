@@ -12,6 +12,17 @@ namespace lume {
 
 std::optional<RECT> RecoveryRect(const RECT& window, const RECT& work);
 
+inline constexpr wchar_t settingsClass[]=L"Lume.Settings";
+// 同一进程中的工具层、命名框和消息窗口始终排除，只允许独立的设置主窗口。
+inline bool IsSettingsWindow(HWND h) {
+    DWORD pid{};
+    wchar_t name[64]{};
+    const auto style=GetWindowLongPtrW(h,GWL_EXSTYLE);
+    return (style&WS_EX_APPWINDOW) && !(style&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE)) &&
+           GetWindowThreadProcessId(h,&pid) && pid==GetCurrentProcessId() &&
+           GetClassNameW(h,name,64) && !lstrcmpW(name,settingsClass);
+}
+
 struct WindowItem {
     HWND handle{};
     DWORD processId{};
@@ -25,6 +36,7 @@ struct WindowItem {
     GUID desktopId{};
     int desktopIndex{}; // 其他虚拟桌面的实际序号从 1 开始，当前桌面为 0。
     bool stageParked{}; // 仅本次台前调度主动收起，手动最小化留给程序坞。
+    bool isSettings{};
     bool operator==(const WindowItem&) const = default;
 };
 

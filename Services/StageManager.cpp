@@ -64,7 +64,7 @@ struct Parked {
 DWORD ThreadOf(HWND window, DWORD expectedPid) {
     DWORD pid{};
     const DWORD thread = GetWindowThreadProcessId(window, &pid);
-    return pid && pid == expectedPid && pid != GetCurrentProcessId() ? thread : 0;
+    return pid && pid==expectedPid && (pid!=GetCurrentProcessId() || IsSettingsWindow(window)) ? thread : 0;
 }
 
 bool Ordinary(HWND window) {

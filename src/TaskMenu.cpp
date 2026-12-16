@@ -18,7 +18,8 @@ bool systemHost(const WindowItem& app) {
 }
 bool current(const WindowItem& app) {
     DWORD pid{};
-    return app.handle && app.processId && app.processId!=GetCurrentProcessId() &&
+    return app.handle && app.processId &&
+        (app.processId!=GetCurrentProcessId() || (app.isSettings && IsSettingsWindow(app.handle))) &&
         GetWindowThreadProcessId(app.handle,&pid) && pid==app.processId && IsWindowVisible(app.handle) &&
         app.handle==GetAncestor(app.handle,GA_ROOT) && app.handle!=GetShellWindow();
 }
@@ -167,10 +168,10 @@ std::vector<Entry> TaskRows(const Model& m,const Button& b,const WindowItem& ite
     if (pin!=m.pins.end()) rows.push_back({C::Unpin,L"从程序坞取消固定",int(pin-m.pins.begin())});
     else if (m.CanPin(target)) rows.push_back({C::Pin,L"固定到程序坞",b.dockSlot});
     if (!item.exePath.empty() && !explorer) rows.push_back({C::Reveal,L"打开文件所在位置"});
-    if (m.HideNativeTaskbar() && m.systemHidden)
+    if (!item.isSettings && m.HideNativeTaskbar() && m.systemHidden)
         rows.push_back({C::NativeTray,L"临时显示系统任务栏"});
     if (item.handle) {
-        if (!systemHost(item)) rows.push_back({C::EndTask,L"结束任务…"});
+        if (!item.isSettings && !systemHost(item)) rows.push_back({C::EndTask,L"结束任务…"});
         rows.push_back({C::CloseWindow,L"关闭窗口",b.index});
         if (members.size()>1) rows.push_back({C::CloseAll,L"关闭所有窗口"});
     }
@@ -182,7 +183,7 @@ bool CloseTask(const WindowItem& item) {
 }
 
 bool EndTask(HWND owner,const WindowItem& item) {
-    if (!current(item) || systemHost(item)) return false;
+    if (item.processId==GetCurrentProcessId() || !current(item) || systemHost(item)) return false;
     // 保持同一进程句柄直至对话框关闭，避免进程编号复用。拒绝关键进程和代管窗口。
     HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_TERMINATE,FALSE,item.processId);
     if (!process) return false;

@@ -253,7 +253,8 @@ BOOL CALLBACK Collect(HWND window, LPARAM data) {
     if (style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return TRUE;
     if (!(style & WS_EX_APPWINDOW) && GetWindow(window, GW_OWNER)) return TRUE;
     const DWORD pid = ProcessId(window);
-    if (!pid || pid == GetCurrentProcessId()) return TRUE;
+    const bool own=pid==GetCurrentProcessId();
+    if (!pid || (own && !IsSettingsWindow(window))) return TRUE;
 
     auto& state = *reinterpret_cast<Enumeration*>(data);
     wchar_t title[1024], name[128];
@@ -274,6 +275,7 @@ BOOL CALLBACK Collect(HWND window, LPARAM data) {
     item.desktopId = other;
     item.desktopIndex = index;
     item.handle = window;
+    item.isSettings = own;
     item.processId = pid;
     item.title = title;
     item.isActive = !index && window == state.active;
@@ -362,7 +364,9 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
             GetClassNameW(item.handle, name, static_cast<int>(std::size(name)));
             if (std::wstring_view(name) == L"ApplicationFrameWindow")
                 EnumChildWindows(item.handle, FindHostedApp, reinterpret_cast<LPARAM>(&appPid));
-            meta.exePath = ImagePath(appPid, meta.appId);
+            // 设置随窗口出现和消失。避免把常驻进程当作可固定、可重复启动的应用。
+            if (item.isSettings) meta.appName=L"微光设置";
+            else meta.exePath = ImagePath(appPid, meta.appId);
             const bool local = LocalImage(meta.exePath);
             if (local) meta.appName = Description(meta.exePath.c_str());
             if (meta.appName.empty() && !meta.exePath.empty()) {
@@ -392,6 +396,7 @@ bool WindowService::IsCurrent(HWND handle) const {
     // 窗口可能在两次事件之间关闭，句柄也可能被其他进程复用。
     const auto it = cache_.find(handle);
     return it != cache_.end() && it->second.desktopId == GUID{} && ProcessId(handle) == it->second.processId &&
+           (it->second.processId!=GetCurrentProcessId() || IsSettingsWindow(handle)) &&
            IsWindowVisible(handle) && OnDesktop(desktops_->manager.Get(), handle);
 }
 
@@ -435,8 +440,8 @@ bool WindowService::ActivateOther(const WindowItem& item) {
     const GUID desktop = item.desktopId;
     const int index = item.desktopIndex;
     auto* manager = desktops_->manager.Get();
-    if (!window || !pid || pid == GetCurrentProcessId() || desktop == GUID{} || index <= 0 || !manager)
-        return false;
+    if (!window || !pid || desktop == GUID{} || index <= 0 || !manager) return false;
+    if (pid==GetCurrentProcessId() && (!item.isSettings || !IsSettingsWindow(window))) return false;
     const auto selected = [&] {
         const auto cached = cache_.find(window);
         return cached != cache_.end() && cached->second.processId == pid && cached->second.desktopId == desktop;

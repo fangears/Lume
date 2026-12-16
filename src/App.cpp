@@ -51,7 +51,8 @@ bool App::Create(Surface& s,LPCWSTR name,LPCWSTR title) {
     wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
     if (s.view==View::Zone || TraySurface(s.view)) wc.style=CS_DBLCLKS;
     if (!RegisterClassW(&wc) && GetLastError()!=ERROR_CLASS_ALREADY_EXISTS) return false;
-    DWORD ex=s.view==View::Board?WS_EX_TOPMOST|WS_EX_APPWINDOW:WS_EX_TOOLWINDOW;
+    // 桌面管理栏也属于工具层。只有显式打开的设置窗口使用独立应用样式。
+    DWORD ex=s.view==View::Board?WS_EX_TOPMOST|WS_EX_TOOLWINDOW:WS_EX_TOOLWINDOW;
     if (s.view==View::Control || s.view==View::Calendar || s.view==View::Downloads || s.view==View::TrayPanel) ex|=WS_EX_TOPMOST;
     else if (s.view!=View::Board && s.view!=View::Zone) ex|=WS_EX_TOPMOST|WS_EX_NOACTIVATE;
     const bool glass=s.view==View::Dock || s.view==View::DockEdge || TraySurface(s.view) || s.view==View::Zone ||
@@ -1000,6 +1001,10 @@ bool App::RequestTaskMenu(POINT at,int index) {
     if (b.action!=Action::Switch && b.action!=Action::RestoreWindow && b.action!=Action::LaunchPin &&
         b.action!=Action::Directory) return false;
     auto item=menu::TaskItem(model_,b);
+    if (item.isSettings && item.handle==settingsWindow_ && IsSettingsWindow(item.handle)) {
+        Menu(at,&dock_,index,true);
+        return true;
+    }
     if ((!item.handle && item.appName.empty()) || item.processId==GetCurrentProcessId()) return false;
     const bool localOnly=(GetKeyState(VK_SHIFT)&0x8000)!=0;
     if (taskMenu_.worker.joinable()) {
@@ -1059,7 +1064,11 @@ void App::Timer(UINT_PTR timer) {
         if (active_ && !menuOpen_ && !drag_.source) {
             DWORD pid{};
             GetWindowThreadProcessId(GetForegroundWindow(),&pid);
-            if (pid && pid!=GetCurrentProcessId()) {active_=false; SyncDesktop();Render();}
+            if (pid && (pid!=GetCurrentProcessId() || GetForegroundWindow()==settingsWindow_)) {
+                active_=false;
+                SyncDesktop();
+                Render();
+            }
         }
         RefreshWindows(false);
         break;

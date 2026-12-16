@@ -13,7 +13,8 @@ constexpr GUID desktop{22};
 HWND focus{},remote{};
 HWND WINAPI foreground() {return focus;}
 BOOL WINAPI activate(HWND window) {focus=window;return TRUE;}
-DWORD WINAPI controller() {return 0;}
+bool sameProcess{};
+DWORD WINAPI controller() {return sameProcess?GetCurrentProcessId():0;}
 struct Manager final : IVirtualDesktopManager {
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** out) override {
         if (id!=IID_IUnknown && id!=IID_IVirtualDesktopManager) return E_NOINTERFACE;
@@ -60,13 +61,15 @@ void pump() {
 struct Windows {
     std::vector<WindowItem> items;
     ~Windows() {for (const auto& w:items) DestroyWindow(w.handle);}
-    HWND add(const wchar_t* app,int x,int y) {
-        auto h=CreateWindowExW(0,L"STATIC",app,WS_OVERLAPPEDWINDOW,x,y,316,224,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    HWND add(const wchar_t* app,int x,int y,bool settings=false) {
+        auto h=CreateWindowExW(settings?WS_EX_APPWINDOW:0,settings?settingsClass:L"STATIC",app,
+                               WS_OVERLAPPEDWINDOW,x,y,316,224,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
         require(h!=nullptr);
         ShowWindow(h,SW_SHOWNOACTIVATE);
         auto& w=items.emplace_back();
         w.handle=h;
-        w.exePath=app;
+        w.isSettings=settings;
+        if (!settings) w.exePath=app;
         w.monitor=MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST);
         GetWindowThreadProcessId(h,&w.processId);
         return h;
@@ -197,6 +200,39 @@ void run() {
     require(!reveal.Toggle(std::span(items).first(4),desktop));
     windows.check(0b10000);
 }
+
+void settingsLifecycle() {
+    sameProcess=true;
+    remote=nullptr;
+    WNDCLASSW wc{};
+    wc.hInstance=GetModuleHandleW(nullptr);
+    wc.lpfnWndProc=DefWindowProcW;
+    wc.lpszClassName=settingsClass;
+    require(RegisterClassW(&wc)!=0);
+    Windows windows;
+    focus=windows.add(L"微光设置",42,42,true);
+    const auto panel=windows.add(L"控制中心",374,42);
+    // 即使其他面板误用了独立应用样式，也不能参与窗口管理。
+    SetWindowLongPtrW(panel,GWL_EXSTYLE,GetWindowLongPtrW(panel,GWL_EXSTYLE)|WS_EX_APPWINDOW);
+    require(IsSettingsWindow(focus) && !IsSettingsWindow(panel));
+    StageManager stage;
+    stage.SetEnabled(true);
+    windows.refresh(stage);
+    StageManager::DesktopResults parked;
+    require(stage.ShowDesktop(windows.items,desktop,parked) && parked.submitted==1);
+    windows.check(0b10);
+    windows.refresh(stage);
+    require(windows.items[0].stageParked && !windows.items[1].stageParked);
+    stage.SetEnabled(false);
+    windows.check(0b11);
+    DesktopReveal reveal;
+    focus=windows.items[0].handle;
+    windows.refresh(stage);
+    require(reveal.Toggle(windows.items,desktop));
+    windows.check(0b10);
+    reveal.Restore();
+    windows.check(0b11);
+}
 }
 int main() {
     auto name=L"Lume.Test.Stage."+std::to_wstring(GetCurrentProcessId());
@@ -204,7 +240,7 @@ int main() {
     const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
-    try {fixture::run();}
+    try {fixture::run();fixture::settingsLifecycle();}
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetThreadDesktop(previous);
     CloseDesktop(desktop);

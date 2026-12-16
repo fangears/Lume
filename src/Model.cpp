@@ -194,7 +194,8 @@ Layout Model::MenuBar() const {
     const int spare=width-base;
     // 极窄的工作区仍保留电池图标、时间和托盘入口。
     const bool tight=power && spare<batteryIcon+compact;
-    add(tight?0:7,34,Action::Windows,index,index<0?L"微光菜单":L"当前应用的窗口");
+    add(tight?0:7,34,Action::Windows,index,
+        index<0 || active->isSettings?L"打开微光设置":L"当前应用的窗口");
     // 系统折叠偏好仅决定排列优先级。刚好放得下时不为箭头浪费一格。
     std::vector<int> visible;
     visible.reserve(trayItems.size());
