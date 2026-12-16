@@ -13,12 +13,16 @@ namespace mock {
 struct Slot {UINT edge{99};RECT rect{};};
 std::map<HWND,Slot> slots;
 HMONITOR monitor=reinterpret_cast<HMONITOR>(UINT_PTR{1});
+HMONITOR secondary=reinterpret_cast<HMONITOR>(UINT_PTR{2});
+HWND anchor=reinterpret_cast<HWND>(UINT_PTR{3});
 RECT screen{0,0,1920,1080};
 RECT baseline{0,0,1920,1032};
+RECT other{1920,-120,4480,1320};
+RECT inset{};
 ULONGLONG tick=200;
 UINT refused=98;
 bool stale=false,includeSelf=false,deny=false;
-unsigned edits=0;
+unsigned edits=0,insets=0,denials=0;
 struct App {
     RECT rect{},next{};
     LONG border{};
@@ -42,6 +46,7 @@ void Check(RECT got,RECT expected,const char* name) {
 }
 void Reset() {
     Require(slots.empty(),"leaked appbar");
+    Require(IsRectEmpty(&inset),"leaked shell inset");
     auto outer=baseline;
     InflateRect(&outer,8,8);
     RECT ordinary=baseline;
@@ -49,16 +54,21 @@ void Reset() {
     apps={App{outer,{},8,true},App{baseline},App{screen},App{ordinary},App{baseline,{},0,true,true},App{baseline,{},0,true,false,true}};
     stale=includeSelf=deny=false;
     refused=98;
-    edits=0;
+    edits=insets=denials=0;
 }
-RECT Work(HWND except=nullptr) {
-    auto r=baseline;
+HMONITOR Area(const RECT* rect,DWORD){return rect->left>=other.left?secondary:monitor;}
+RECT Work(HWND except=nullptr,HMONITOR screenId=monitor) {
+    auto r=screenId==monitor?baseline:other;
     for(auto [h,s]:slots) {
-        if(h==except) continue;
+        if(h==except || Area(&s.rect,0)!=screenId) continue;
         if(s.edge==ABE_LEFT) r.left=s.rect.right;
         if(s.edge==ABE_RIGHT) r.right=s.rect.left;
         if(s.edge==ABE_TOP) r.top=s.rect.bottom;
         if(s.edge==ABE_BOTTOM) r.bottom=s.rect.top;
+    }
+    if(!IsRectEmpty(&inset) && Area(&inset,0)==screenId) {
+        if(inset.left==r.left) r.left=inset.right;
+        else if(inset.right==r.right) r.right=inset.left;
     }
     return r;
 }
@@ -67,9 +77,10 @@ UINT_PTR Bar(UINT msg,PAPPBARDATA data) {
     switch(msg) {
         case ABM_GETTASKBARPOS: data->uEdge=ABE_BOTTOM;data->rc={0,1032,1920,1080};return 1;
         case ABM_NEW:return slots.try_emplace(window).second;
-        case ABM_QUERYPOS: data->rc=Work(includeSelf?nullptr:window);return 1;
+        case ABM_QUERYPOS: data->rc=Work(includeSelf?nullptr:window,Area(&data->rc,0));return 1;
         case ABM_SETPOS:
-            if(data->uEdge==refused) return 0;
+            if(data->uEdge==refused) {++denials;return 0;}
+            if(!slots.contains(window)) return 0;
             slots.at(window)={data->uEdge,data->rc};
             ++edits;
             return 1;
@@ -79,12 +90,20 @@ UINT_PTR Bar(UINT msg,PAPPBARDATA data) {
     return 0;
 }
 BOOL Info(HMONITOR s,MONITORINFO* info){
+    if(s==secondary) {
+        info->rcWork=Work(nullptr,secondary);info->rcMonitor=other;info->dwFlags=0;
+        return TRUE;
+    }
     if(s!=monitor)return FALSE;
     info->rcWork=stale?baseline:Work();info->rcMonitor=screen;info->dwFlags=MONITORINFOF_PRIMARY;
     return TRUE;
 }
 HMONITOR Point(POINT,DWORD){return monitor;}
-HMONITOR Area(const RECT*,DWORD){return monitor;}
+HRESULT Dpi(HMONITOR s,MONITOR_DPI_TYPE,UINT* x,UINT* y) {
+    Require(s==secondary,"unexpected monitor scaling request");
+    *x=*y=144;
+    return S_OK;
+}
 HMONITOR ScreenFor(HWND,DWORD){return monitor;}
 BOOL Windows(WNDENUMPROC action,LPARAM p) {
     for (auto& app:apps) if(!action(reinterpret_cast<HWND>(&app),p)) return FALSE;
@@ -125,9 +144,21 @@ BOOL Position(HWND h,HWND, int x,int y,int w,int height, UINT flags) {
 void Flush(){for(auto& a:apps)if(!IsRectEmpty(&a.next)){a.rect=a.next;a.next={};}}
 }
 namespace lume {
-bool ShellVisibility::Inset(HWND,HMONITOR,LONG,bool){throw std::runtime_error("unexpected shell inset");}
+bool ShellVisibility::Inset(HWND owner,HMONITOR screenId,LONG width,bool right){
+    using namespace mock;
+    Require(owner==anchor && (screenId==monitor || screenId==secondary),"unexpected shell inset");
+    inset={};
+    if(width) {
+        inset=Work(nullptr,screenId);
+        if(right) inset.left=inset.right-width;
+        else inset.right=inset.left+width;
+        ++insets;
+    }
+    return true;
+}
 }
 #define SHAppBarMessage mock::Bar
+#define GetDpiForMonitor mock::Dpi
 #define GetMonitorInfoW mock::Info
 #define MonitorFromPoint mock::Point
 #define MonitorFromRect mock::Area
@@ -172,6 +203,96 @@ void Settle(BarSpace& bars){
     Check(apps[0].Visible(),Work(),"maximized border");
     Check(apps[1].Visible(),Work(),"custom border");
     for(size_t i=2;i<apps.size();++i)Require(!apps[i].moves,"changed unrelated window");
+}
+void DelayedReset() {
+    // 旧进程退出后，资源管理器可能在新版本已经收到占位成功应答后才重算工作区。
+    for(bool right:{false,true}) for(bool guarded:{false,true}) for(bool second:{false,true}) {
+        Reset();
+        BarSpace bars;
+        const auto target=second?secondary:monitor;
+        const BarSpace::SideRequest rail{target,186,guarded?anchor:nullptr,right};
+        Require(bars.Apply(reinterpret_cast<HWND>(UINT_PTR{2}),WM_APP+123,96,guarded,
+                           {&rail,1},true,true),"initial reservation");
+        Settle(bars);
+        const auto expected=Work(nullptr,target);
+        Require(bars.SideReady(target),"side not confirmed");
+        Require((right?expected.right:expected.left)==
+                (second?(right?other.right-279:other.left+279):(right?baseline.right-186:baseline.left+186)),
+                "wrong scaled reservation");
+        if(guarded) inset={};
+        else for(auto& [h,s]:slots) if(s.edge==ABE_LEFT || s.edge==ABE_RIGHT) s={};
+        Require(!Same(Work(nullptr,target),expected),"mock did not lose reservation");
+        Require(!bars.SideReady(target),"cached response treated as live work area");
+        if (!second) {
+            apps[1].rect=apps[0].rect=Work();
+            InflateRect(&apps[0].rect,8,8);
+        }
+        for(int i=0;i<8 && !bars.Settle();++i) {
+            Require(!bars.Failed(),"lost side disabled other bands");
+            Flush();
+            tick+=80;
+        }
+        Check(Work(nullptr,target),expected,"lost side not recovered after update");
+        Require(bars.SideReady(target),"repaired side not confirmed");
+        Settle(bars);
+        auto count=edits+insets;
+        for(int i=0;i<4;++i) Require(bars.Settle(),"repeated check failed");
+        Require(count==edits+insets,"stable side resubmitted");
+        bars.Restore();
+        Require(!bars.SideReady(target) && bars.Settle(),"late retry survived shutdown");
+        Check(Work(nullptr,target),second?other:baseline,"side leaked after recovery");
+    }
+}
+void RejectedSide() {
+    for(bool denied:{false,true}) for(bool afterStart:{false,true}) {
+        Reset();
+        BarSpace bars;
+        const BarSpace::SideRequest rails[]{{monitor,186,nullptr,false},{secondary,186,nullptr,true}};
+        auto apply=[&]{return bars.Apply(reinterpret_cast<HWND>(UINT_PTR{2}),WM_APP+123,96,false,
+                                          rails,true,true);};
+        if (!afterStart) refused=ABE_LEFT;
+        Require(apply(),"side rejection disabled bands");
+        if (afterStart) {
+            Settle(bars);
+            refused=ABE_LEFT;
+            std::erase_if(slots,[](const auto& entry){return entry.second.edge==ABE_LEFT;});
+        }
+        const auto top=bars.Top(),bottom=bars.Bottom();
+        Require(!bars.SideReady(monitor) && bars.SideReady(secondary),"failed screen affected other screen");
+        Require(!bars.Settle() && !bars.Failed(),"no independent side retry");
+        const auto attempts=denials;
+        for(int i=0;i<5;++i) Require(!bars.Settle() && denials==attempts,"busy retry");
+        if (!denied) refused=98;
+        for (int i=0;i<10;++i) {
+            tick+=80;
+            if (bars.Settle()) break;
+            Require(!bars.Failed(),"side retry disabled bands");
+            Flush();
+        }
+        Require(bars.Settle() && !bars.Failed(),"missing stable degraded state");
+        Require(bars.SideReady(monitor)!=denied && bars.SideReady(secondary),"incorrect active side");
+        Check(bars.Top(),top,"top changed during side repair");
+        Check(bars.Bottom(),bottom,"bottom changed during side repair");
+        VerifyWork(true,true,!denied,false,false);
+        const auto completed=denials;
+        tick+=1000;
+        Require(bars.Settle() && denials==completed && denials<=3,"permanent rejection kept retrying");
+        if(denied) {
+            refused=98;
+            Require(apply() && bars.SideReady(monitor),"retry required toggling off first");
+            Settle(bars);
+        }
+    }
+    // 用户在等待重试时关闭预留。到期确认不允许重新添加已取消的边。
+    Reset();
+    BarSpace bars;
+    refused=ABE_LEFT;
+    Require(Apply(bars,false,false,true,false) && !bars.Settle(),"cancel setup");
+    refused=98;
+    Require(Apply(bars,false,false,false,false),"cancel failed");
+    tick+=500;
+    Require(bars.Settle() && !bars.SideReady(monitor) && slots.empty(),"canceled side reappeared");
+    Check(Work(),baseline,"work area changed after cancellation");
 }
 void All() {
     unsigned scenarios=0;
@@ -236,7 +357,9 @@ void All() {
         Check(apps[0].Visible(),baseline,"pending zoomed exit");
         Check(apps[1].Visible(),baseline,"pending custom exit");
     }
-    std::printf("已验证 %u 种工作区组合、重复申请、拒绝或延时响应和退出恢复。\n",scenarios);
+    DelayedReset();
+    RejectedSide();
+    std::printf("已验证 %u 种工作区组合、升级后主副屏侧边恢复、独立重试与取消、拒绝或延时响应和退出恢复。\n",scenarios);
 }
 }
 int main() {

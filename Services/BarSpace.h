@@ -33,6 +33,8 @@ public:
     RECT Top() const { return top_; }
     RECT Bottom() const { return bottom_; }
     RECT Side(HMONITOR screen) const;
+    // 同时核对本次申请和系统实际工作区。申请应答本身不代表已生效。
+    bool SideReady(HMONITOR screen) const;
     bool Right(HMONITOR screen) const;
 
 private:
@@ -45,6 +47,14 @@ private:
     };
     Slot menu_, dock_;
     std::vector<Slot> sides_;
+    // 保留未成功登记的请求，外壳刚重建时仍有机会补做。只由现有确认流程驱动。
+    struct SideCheck {
+        SideRequest request;
+        ULONGLONG retryAt{};
+        unsigned retries{};
+        bool unavailable{};
+    };
+    std::vector<SideCheck> sideChecks_;
     RECT top_{}, bottom_{};
     HWND target_{};
     UINT message_{};
@@ -73,6 +83,7 @@ private:
     bool Position(Slot&, UINT edge, const RECT&);
     bool ApplyBand(Slot&,UINT edge,HMONITOR primary,const MONITORINFO&,int dpi,bool systemHidden,RECT& bounds);
     void ApplySide(const SideRequest&, HMONITOR primary, int dpi);
+    bool CheckSides();
     void FitMaximized(HWND);
     void RestoreMaximized();
 };

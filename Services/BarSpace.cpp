@@ -100,6 +100,14 @@ RECT BarSpace::Side(HMONITOR screen) const {
     const auto found=std::ranges::find(sides_,screen,&Slot::screen);
     return found==sides_.end()?RECT{}:found->accepted;
 }
+bool BarSpace::SideReady(HMONITOR screen) const {
+    const auto found=std::ranges::find(sides_,screen,&Slot::screen);
+    MONITORINFO info{sizeof(info)};
+    if (!screen || found==sides_.end() || IsRectEmpty(&found->accepted) ||
+        !GetMonitorInfoW(screen,&info) || !EqualRect(&info.rcMonitor,&found->display) ||
+        IsRectEmpty(&info.rcWork)) return false;
+    return found->right?info.rcWork.right==found->accepted.left:info.rcWork.left==found->accepted.right;
+}
 bool BarSpace::Right(HMONITOR screen) const {
     const auto found=std::ranges::find(sides_,screen,&Slot::screen);
     return found!=sides_.end() && found->right && !IsRectEmpty(&found->accepted);
@@ -282,6 +290,57 @@ void BarSpace::ApplySide(const SideRequest& request,HMONITOR primary,int dpi) {
         slot.accepted.right-slot.accepted.left!=proposed.right-proposed.left) Release(slot);
 }
 
+bool BarSpace::CheckSides() {
+    // 更新重启时，前一个实例注销应用栏引起的工作区重算可能晚于新实例的首次确认。
+    // 逐屏检查真实边界，只有丢失的那一侧需要重新申请。副屏同样要确认。
+    bool pending=false;
+    for (auto& check:sideChecks_) {
+        const auto& request=check.request;
+        const auto screen=request.screen;
+        if (check.unavailable) continue;
+        if (SideReady(screen)) {
+            check.retries=0;
+            check.retryAt=0;
+            continue;
+        }
+        const auto now=GetTickCount64();
+        if (now<check.retryAt) {
+            pending=true;
+            continue;
+        }
+        MONITORINFO info{sizeof(info)};
+        const bool known=GetMonitorInfoW(screen,&info)!=FALSE;
+        const auto previous=Side(screen);
+        const bool right=Right(screen);
+        const auto found=std::ranges::find(sides_,screen,&Slot::screen);
+        check.unavailable=check.retries>=2;
+        // 原应用栏的登记本身也可能丢失，不能复用相同矩形的缓存。
+        // 隐藏任务栏上的标记保留到补做失败，避免先归还再接管造成闪动。
+        if (found!=sides_.end() && (found->window || check.unavailable)) Release(*found);
+        if (!check.unavailable) {
+            if (known) ApplySide(request,change_.screen,change_.dpi);
+            check.retryAt=now+80*++check.retries;
+            pending=true;
+        }
+        std::erase_if(sides_,[](const auto& s){return !s.window && !s.anchor;});
+        if (!known || screen!=change_.screen) continue;
+        // 仅修正主屏发生变化的横向边界。保留尚未确认的上下栏和首次调整前的外框。
+        const auto current=Side(screen);
+        if (IsRectEmpty(&current) && !check.unavailable) continue;
+        const auto base=WithoutBars(info.rcWork,{},{},previous,right);
+        auto next=change_.after;
+        if (request.right) next.right=IsRectEmpty(&current)?base.right:current.left;
+        else next.left=IsRectEmpty(&current)?base.left:current.right;
+        if (!change_.started || !EqualRect(&change_.after,&next)) {
+            if (!change_.started || change_.scanned) change_.before=info.rcWork;
+            change_.after=next;
+            change_.scanned=false;
+            if (!change_.started && !EqualRect(&info.rcWork,&next)) change_.started=now;
+        }
+    }
+    return !pending;
+}
+
 bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
                      std::span<const SideRequest> sides,bool showMenu,bool showDock) {
     if (busy_) return false;
@@ -320,8 +379,11 @@ bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
     if (!menuOk) Release(menu_);
     const bool dockOk=!showDock || ApplyBand(dock_,ABE_BOTTOM,primary,monitor,dpi,systemHidden,bottom_);
     if (!dockOk) Release(dock_);
+    sideChecks_.clear();
     for (const auto& request:sides) {
-        if (request.screen && wanted(request.screen)==&request) ApplySide(request,primary,dpi);
+        if (!request.screen || wanted(request.screen)!=&request) continue;
+        sideChecks_.push_back({request});
+        ApplySide(request,primary,dpi);
     }
     std::erase_if(sides_,[](const auto& s){return !s.window && !s.anchor;});
     if (!IsRectEmpty(&menu_.accepted)) after.top=menu_.accepted.bottom;
@@ -336,7 +398,7 @@ bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
         adjusted_.clear();
         change_={};
     }
-    if (!EqualRect(&change_.after,&after))
+    if (!EqualRect(&change_.after,&after) || (!change_.started && !EqualRect(&before,&after)))
         change_={primary,monitor.rcMonitor,before,after,dpi,EqualRect(&before,&after)?0:GetTickCount64()};
     busy_ = false;
     // 一栏申请失败时仍须确认另一栏的工作区，交由上层仅关闭失败的模块。
@@ -425,6 +487,12 @@ void BarSpace::FitMaximized(HWND window) {
 
 bool BarSpace::Settle() {
     if (failed_ || busy_) return false;
+    if (!sideChecks_.empty()) {
+        busy_=true;
+        const bool ready=CheckSides();
+        busy_=false;
+        if (!ready) return false;
+    }
     if (!change_.started) return true;
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(change_.screen,&info) || !EqualRect(&info.rcMonitor,&change_.display)) {
@@ -495,6 +563,7 @@ void BarSpace::Restore() {
     pending_ = false;
     for (auto& slot:sides_) Release(slot);
     sides_.clear();
+    sideChecks_.clear();
     Release(dock_);
     Release(menu_);
     RestoreMaximized();
