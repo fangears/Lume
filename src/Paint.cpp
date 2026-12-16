@@ -63,7 +63,7 @@ namespace {
 using Color=COLORREF;
 constexpr Color night=RGB(19,24,34), raised=RGB(38,45,58), edge=RGB(71,80,96),
     hover=RGB(56,66,83), primary=RGB(243,246,253), secondary=RGB(170,184,205),
-    mint=RGB(123,234,202), deepMint=RGB(30,65,64), lightInk=RGB(17,47,44);
+    mint=RGB(123,234,202), deepMint=RGB(30,65,64), lightInk=RGB(17,47,44), menuBase=RGB(24,29,39);
 constexpr Color accents[]={mint,RGB(255,200,119),RGB(133,186,255),mint,RGB(203,170,255),
                            RGB(160,183,212),RGB(248,167,177),RGB(122,224,239),RGB(176,214,142)};
 constexpr std::wstring_view marks[]={L"\uE8FD", L"\uE8B7", L"\uECA5", L"\uE8A5", L"\uEB9F",
@@ -177,7 +177,7 @@ bool hit(const Layout& l,const Button& b,int index) {
 }
 void frame(const Canvas& c,View view,const Layout& l,PointerState pointer) {
     if (view==View::MenuBar) {
-        c.rect({0,0,l.bounds.w,l.bounds.h},RGB(24,29,39));
+        c.rect({0,0,l.bounds.w,l.bounds.h},menuBase);
         c.rect({0,l.bounds.h-1,l.bounds.w,1},RGB(51,57,66));
         return;
     }
@@ -324,6 +324,75 @@ void statusSymbol(const Canvas& c,Box r,Action action) {
     }
 }
 
+void statusBattery(const Canvas& c,const BatteryState& battery,Box r,Color background) {
+    const auto bounds=r.pixels(c.dpi);
+    if (!battery.Visible() || !RectVisible(c.dc,&bounds)) return;
+    // 数字右对齐，三位数和短读数切换时电池及相邻图标都保持原位。
+    const bool compact=r.w<batteryFullWidth;
+    const int x=compact?r.x+(r.w-27)/2:r.right()-32;
+    const int y=r.y+(r.h-12)/2;
+    if (!compact) {
+        wchar_t value[6]{};
+        swprintf_s(value,L"%d%%",battery.percent);
+        c.label({r.x+1,r.y-1,x-r.x-5,r.h},value,13,primary,true,
+                DT_SINGLELINE|DT_VCENTER|DT_RIGHT,false,true);
+    }
+    // 起点取整后再缩放，边缘抗锯齿可能多覆盖一个物理像素。
+    const auto icon=Box{x-1,y-4,29,20}.pixels(c.dpi);
+    if (!RectVisible(c.dc,&icon)) return;
+    using namespace Gdiplus;
+    Graphics g(c.dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    const float scale=c.dpi/96.f;
+    g.TranslateTransform(float(c.p(x)),float(c.p(y)));
+    g.ScaleTransform(scale,scale);
+    auto rounded=[](GraphicsPath& path,float w,float h,float offset,float d) {
+        path.AddArc(offset,offset,d,d,180.f,90.f);
+        path.AddArc(offset+w-d,offset,d,d,270.f,90.f);
+        path.AddArc(offset+w-d,offset+h-d,d,d,0.f,90.f);
+        path.AddArc(offset,offset+h-d,d,d,90.f,90.f);
+        path.CloseFigure();
+    };
+    const auto level=battery.charging?RGB(75,224,136):battery.saver?RGB(255,212,70):
+                     battery.percent<=20?RGB(255,91,91):primary;
+    // 极低电量只有一两个像素宽，让外框也传达状态，图标单独显示时仍可辨认。
+    const auto outline=battery.percent<=10?gd(level):gd(primary,188);
+    GraphicsPath shell,tip;
+    rounded(shell,23.f,11.f,.5f,5.6f);
+    Pen edgePen(outline,1.f);
+    g.DrawPath(&edgePen,&shell);
+    tip.AddArc(23.f,3.5f,4.f,5.f,270.f,180.f);
+    tip.CloseFigure();
+    SolidBrush cap(outline);
+    g.FillPath(&cap,&tip);
+    if (battery.percent) {
+        const float w=std::max(1,MulDiv(c.p(20),battery.percent,100))/scale;
+        GraphicsPath charge;
+        rounded(charge,w,8.f,2.f,std::min(3.2f,w));
+        SolidBrush fill(gd(level));
+        g.FillPath(&fill,&charge);
+    }
+    if (!battery.plugged && !battery.charging) return;
+    // 亮色符号周围留出与按钮背景相同的细边，电量填充经过符号时依然清晰。
+    GraphicsPath mark;
+    if (battery.charging) {
+        const PointF bolt[]={{13.9f,-1.8f},{7.5f,7.1f},{11.6f,7.1f},
+                             {10.1f,13.8f},{16.5f,4.9f},{12.4f,4.9f}};
+        mark.AddPolygon(bolt,6);
+    } else {
+        const PointF plug[]={{9.5f,1.f},{11.f,1.f},{11.f,4.f},{13.f,4.f},{13.f,1.f},{14.5f,1.f},
+                             {14.5f,4.f},{15.5f,4.f},{15.5f,7.f},{13.f,9.f},{13.f,11.f},
+                             {11.f,11.f},{11.f,9.f},{8.5f,7.f},{8.5f,4.f},{9.5f,4.f}};
+        mark.AddPolygon(plug,16);
+    }
+    Pen separating(gd(background),2.2f);
+    separating.SetLineJoin(LineJoinRound);
+    g.DrawPath(&separating,&mark);
+    SolidBrush symbol(gd(primary));
+    g.FillPath(&symbol,&mark);
+}
+
 void statusIcon(const Canvas& c,HICON icon,Box r,int size) {
     if (!icon) return;
     const auto bounds=r.pixels(c.dpi);
@@ -339,8 +408,8 @@ void statusIcon(const Canvas& c,HICON icon,Box r,int size) {
 void drawMenuBar(const Canvas& c,const Model& m,const Layout& l,PointerState pointer,HICON logo) {
     for (const auto& b:l.buttons) {
         const auto r=b.box;
-        if (hit(l,b,pointer.hot) || hit(l,b,pointer.pressed))
-            c.rect({r.x+1,r.y+1,r.w-2,r.h-2},hit(l,b,pointer.pressed)?RGB(76,84,99):hover,7);
+        const auto background=hit(l,b,pointer.pressed)?RGB(76,84,99):hit(l,b,pointer.hot)?hover:menuBase;
+        if (background!=menuBase) c.rect({r.x+1,r.y+1,r.w-2,r.h-2},background,7);
         switch (b.action) {
         case Action::Windows: {
             const auto icon=b.index>=0 && size_t(b.index)<m.windows.size()?m.windows[b.index].icon:nullptr;
@@ -348,8 +417,11 @@ void drawMenuBar(const Canvas& c,const Model& m,const Layout& l,PointerState poi
             break;
         }
         case Action::Tray: statusIcon(c,m.TrayIcon(b.index),r,r.h>=34?22:18);break;
+        case Action::Battery: statusBattery(c,m.battery,r,background);break;
         case Action::TrayMore: case Action::Control: statusSymbol(c,r,b.action); break;
         case Action::Clock: {
+            const auto bounds=r.pixels(c.dpi);
+            if (!RectVisible(c.dc,&bounds)) break;
             SYSTEMTIME t{};
             GetLocalTime(&t);
             wchar_t text[32]{};
@@ -358,7 +430,8 @@ void drawMenuBar(const Canvas& c,const Model& m,const Layout& l,PointerState poi
                 c.label({r.x+1,r.y,r.w-57,r.h},text,13,primary,false,center);
             }
             swprintf_s(text,L"%02u:%02u",t.wHour,t.wMinute);
-            c.number({r.right()-57,r.y-1,51,r.h},text,15,primary,true);
+            const Box time=r.w<60?Box{r.x,r.y-1,r.w,r.h}:Box{r.right()-57,r.y-1,51,r.h};
+            c.number(time,text,15,primary,true);
             break;
         }
         default: break;
@@ -424,14 +497,15 @@ void Paint(HWND hwnd,int dpi,View view,const Model& model,const Layout& layout,
     const auto& dirty=ps.rcPaint;
     if (IsRectEmpty(&dirty)) {EndPaint(hwnd,&ps);return;}
     const bool desktop=view==View::Zone || view==View::Board;
+    const bool partial=desktop || view==View::MenuBar;
     RECT bounds=dirty;
-    if (!desktop) GetClientRect(hwnd,&bounds);
+    if (!partial) GetClientRect(hwnd,&bounds);
     HDC dc=CreateCompatibleDC(target);
     HBITMAP image=CreateCompatibleBitmap(target,bounds.right-bounds.left,bounds.bottom-bounds.top);
     if (dc && image) {
         auto old=SelectObject(dc,image);
-        // 大分区中悬停一个文件时，临时缓冲区只需容纳改动的区域。
-        if (desktop) SetViewportOrgEx(dc,-bounds.left,-bounds.top,nullptr);
+        // 顶栏状态变化、悬停文件时只为变化区域分配缓冲，绘制坐标仍相对于窗口。
+        if (partial) SetViewportOrgEx(dc,-bounds.left,-bounds.top,nullptr);
         IntersectClipRect(dc,dirty.left,dirty.top,dirty.right,dirty.bottom);
         POINT origin{};
         if (desktop) ClientToScreen(hwnd,&origin);

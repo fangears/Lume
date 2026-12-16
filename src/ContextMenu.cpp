@@ -232,6 +232,8 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         add(TaskbarSettings,L"系统托盘设置");
     } else if (s.view==View::MenuBar && action==Action::Control) {
         add(Control,L"打开控制中心");
+    } else if (s.view==View::MenuBar && action==Action::Battery && m.battery.Visible()) {
+        add(Open,L"电源和电池设置");
     }
     return rows;
 }

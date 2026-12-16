@@ -118,6 +118,10 @@ void TestContextMenus() {
     check(View::Rail,Action::Switch,3,0,{C::Window,C::Minimize,C::Reveal});
     check(View::MenuBar,Action::Windows,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
     check(View::MenuBar,Action::Clock,0,0,{C::Clock,C::DateSettings});
+    check(View::MenuBar,Action::Battery,0,0,{});
+    model.battery={74,true};
+    check(View::MenuBar,Action::Battery,0,0,{C::Open});
+    model.battery={};
     check(View::Calendar,Action::CalendarDay,20261213,0,{C::Today,C::DateSettings});
     check(View::MenuBar,Action::None,0,0,{C::Settings});
     check(View::MenuBar,Action::Control,0,0,{C::Control});

@@ -241,6 +241,7 @@ void App::UpdateTray() {
     if (closing_) return;
     if (menuOpen_ || bar_.pointer.pressed>=0 || trayPanel_.pointer.pressed>=0 || rightPress_.trayId) {trayPending_=true;return;}
     trayPending_=false;
+    if (pendingBattery_) UpdateBattery(*pendingBattery_);
     auto next=trayService_.Snapshot();
     if (model_.trayItems==next) return;
     if (lastTrayId_) {
@@ -701,6 +702,13 @@ void App::Fire(Surface& s,Button button) {
         TrayPanel(!trayPanel_.hwnd || !IsWindowVisible(trayPanel_.hwnd));
         break;
     case Action::Clock: Flyout();break;
+    case Action::Battery:
+        if (model_.battery.Visible()) {
+            Control(false);
+            if (active_) Board(false);
+            launch(board_.hwnd,L"ms-settings:powersleep");
+        }
+        break;
     case Action::Today:
         GetLocalTime(&model_.calendarDate);
         MoveMonth(0);

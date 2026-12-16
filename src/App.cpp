@@ -96,6 +96,13 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,bool settings) {
 
     taskbarCreated_=RegisterWindowMessageW(L"TaskbarCreated");
     AddTrayIcon();
+    // 只给主窗口订阅电源通知，首帧就为电量留好位置。
+    const HPOWERNOTIFY powerEvents[]{
+        RegisterPowerSettingNotification(board_.hwnd,&GUID_BATTERY_PERCENTAGE_REMAINING,DEVICE_NOTIFY_WINDOW_HANDLE),
+        RegisterPowerSettingNotification(board_.hwnd,&GUID_ACDC_POWER_SOURCE,DEVICE_NOTIFY_WINDOW_HANDLE),
+        RegisterPowerSettingNotification(board_.hwnd,&GUID_POWER_SAVING_STATUS,DEVICE_NOTIFY_WINDOW_HANDLE)
+    };
+    model_.battery=BatteryState::Read();
     space_=windows_.CurrentDesktop();
     model_.desktopName=space_.Label();
     model_.desktopIndex=space_.index;
@@ -145,6 +152,7 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,bool settings) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    for (auto event:powerEvents) if (event) UnregisterPowerSettingNotification(event);
     return static_cast<int>(msg.wParam);
 }
 
@@ -723,10 +731,41 @@ void App::ScheduleTray() {
     SetTimer(board_.hwnd,TrayRefresh,age<2200?static_cast<UINT>(2500-age):300,nullptr);
 }
 
+void App::UpdateBattery(BatteryState next) {
+    pendingBattery_.reset();
+    if (model_.battery==next) return;
+    if (model_.battery.Visible()!=next.Visible()) {
+        // 接入或移除电池会改变托盘容量。按住图标时，先让本次点击完成。
+        if (menuOpen_ || bar_.pointer.pressed>=0 || trayPanel_.pointer.pressed>=0 || rightPress_.surface) {
+            pendingBattery_=next;
+            trayPending_=true;
+            return;
+        }
+        model_.battery=next;
+        if (IsWindowVisible(bar_.hwnd)) Position(bar_,model_.MenuBar());
+        if (IsWindowVisible(trayPanel_.hwnd)) TrayPanel(true,trayPanel_.layout.offset);
+        return;
+    }
+    // 百分比和充电状态不会改变宽度，无需重算托盘或中断按下状态。
+    model_.battery=next;
+    auto& buttons=bar_.layout.buttons;
+    const auto item=std::ranges::find(buttons,Action::Battery,&Button::action);
+    if (item==buttons.end()) return;
+    item->tip=model_.BatteryTip();
+    const auto r=item->box.pixels(dpi_);
+    InvalidateRect(bar_.hwnd,&r,FALSE);
+    if (bar_.pointer.hot==item-buttons.begin() && IsWindowVisible(tip_)) Timer(TipDelay);
+}
+
 void App::ClockTick() {
     SYSTEMTIME time{};
     GetLocalTime(&time);
-    InvalidateRect(bar_.hwnd,nullptr,FALSE);
+    const auto& buttons=bar_.layout.buttons;
+    const auto clock=std::ranges::find(buttons,Action::Clock,&Button::action);
+    if (clock!=buttons.end()) {
+        const auto r=clock->box.pixels(dpi_);
+        InvalidateRect(bar_.hwnd,&r,FALSE);
+    }
     if (calendar_.hwnd && IsWindowVisible(calendar_.hwnd)) InvalidateRect(calendar_.hwnd,nullptr,FALSE);
     SetTimer(board_.hwnd,TimeChanged,(60-time.wSecond)*1000-time.wMilliseconds+40,nullptr);
 }
@@ -772,7 +811,11 @@ void App::Timer(UINT_PTR timer) {
         break;
     }
     case GlassRefresh: RefreshGlass();break;
-    case TimeChanged: ClockTick(); break;
+    case TimeChanged:
+        // 和分钟变化共用一次唤醒，兼容不发电量通知的驱动。
+        UpdateBattery(BatteryState::Read());
+        ClockTick();
+        break;
     case SaveLayout: Save(); break;
     case DesktopChanged: ChangeSpace(); break;
     case ForegroundSettled:
@@ -876,6 +919,10 @@ void App::Benchmark(bool status) {
                 firstPaint_,readyMs_,model_.files.size(),model_.windows.size(),model_.dockApps.size()+(model_.explorer>=0?1:0)+
                 std::ranges::count_if(model_.pins,[](const auto& p){return p.window>=0;}),thumbnails,dpi_,model_.shortcut,railKey_);
         fprintf(output,R"("dockPins":%zu,"dockSlots":%d,"dockItems":%zu,)",model_.pins.size(),model_.DockCount(),dock_.layout.buttons.size());
+        const auto power=std::ranges::find(bar_.layout.buttons,Action::Battery,&Button::action);
+        fprintf(output,R"("battery":%d,"plugged":%d,"charging":%d,"saver":%d,"batteryWidth":%d,)",
+            model_.battery.percent,model_.battery.plugged,model_.battery.charging,model_.battery.saver,
+            power==bar_.layout.buttons.end()?0:power->box.w);
         const char* style=model_.zoneStyle==ZoneStyle::Light?"light":model_.zoneStyle==ZoneStyle::Dark?"dark":"frosted";
         size_t glassBytes{};
         for (const auto& b:palette_.bands) glassBytes+=b.pixels.size()*sizeof(Pixel);
@@ -1140,6 +1187,12 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         else if (w==2) Rail(!AnyRail());
         return 0;
     case WM_TIMECHANGE: if (s.view==View::Board) ClockTick(); break;
+    case WM_POWERBROADCAST:
+        if (s.view==View::Board && !closing_ &&
+            (w==PBT_POWERSETTINGCHANGE || w==PBT_APMPOWERSTATUSCHANGE ||
+             w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND))
+            UpdateBattery(BatteryState::Read());
+        return TRUE;
     case WM_DISPLAYCHANGE:
     case WM_DPICHANGED:
     case WM_SETTINGCHANGE:

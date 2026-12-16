@@ -150,6 +150,16 @@ HICON Model::TrayIcon(int index) const {
     return window<0 || windows[window].genericIcon?nullptr:windows[window].icon;
 }
 
+std::wstring Model::BatteryTip() const {
+    if (!battery.Visible()) return {};
+    auto text=L"电量 "+std::to_wstring(battery.percent)+L"%";
+    if (battery.charging) text+=L" · 正在充电";
+    else if (battery.plugged) text+=battery.percent==100?L" · 已充满":L" · 已接通电源，未充电";
+    else if (battery.percent<=20) text+=L" · 电量低";
+    if (battery.saver) text+=L" · 节能模式";
+    return text;
+}
+
 Layout Model::MenuBar() const {
     Layout out;
     out.bounds={0,-barHeight,width,barHeight};
@@ -158,7 +168,13 @@ Layout Model::MenuBar() const {
     };
     const auto active=std::ranges::find_if(windows,[](const auto& w) {return w.isActive && !w.isMinimized;});
     const auto index=active==windows.end() || overlay?-1:static_cast<int>(active-windows.begin());
-    add(7,34,Action::Windows,index,index<0?L"微光菜单":L"当前应用的窗口");
+    constexpr int compact=24,normal=28,batteryIcon=36;
+    constexpr int base=7+34+12+36+60+8; // 左侧图标、间隔、控制中心、时间及两侧边距。
+    const bool power=battery.Visible();
+    const int spare=width-base;
+    // 极窄的工作区仍保留电池图标、时间和托盘入口。
+    const bool tight=power && spare<batteryIcon+compact;
+    add(tight?0:7,34,Action::Windows,index,index<0?L"微光菜单":L"当前应用的窗口");
     // 系统折叠偏好仅决定排列优先级。刚好放得下时不为箭头浪费一格。
     std::vector<int> visible;
     visible.reserve(trayItems.size());
@@ -167,13 +183,16 @@ Layout Model::MenuBar() const {
             if (trayItems[i].overflow==overflow && TrayIcon(i)) visible.push_back(i);
     const int total=static_cast<int>(visible.size());
     // 先收紧间隔，再把长日期缩成时间。保证宽度增加时能看到的应用不会反而变少。
-    constexpr int compact=24,normal=28;
-    const int left=out.buttons.front().box.right()+12;
-    const int edge=width-8-36;
-    const int timeWidth=width>=500 && (edge-left-158)/compact>=total?158:60;
+    const int left=out.buttons.front().box.right()+(tight?0:12);
+    const int control=tight?28:36,shortTime=tight?54:60;
+    // 百分比按三位数预留固定宽度。始终优先保留至少一个后台入口。
+    const bool iconOnly=power && spare<batteryFullWidth+(total?compact:0);
+    const int batteryWidth=!power?0:iconOnly?batteryIcon:batteryFullWidth;
+    const int edge=width-(tight?5:8)-control-batteryWidth;
+    const int timeWidth=width>=500 && (edge-left-158)/compact>=total?158:shortTime;
     const int x=edge-timeWidth;
     const int available=std::max(0,x-left);
-    const int capacity=available/compact;
+    const int capacity=iconOnly?std::min(1,available/compact):available/compact;
     const int step=total?std::clamp(available/total,compact,normal):normal;
     const bool folded=total>capacity;
     const int count=folded?std::max(0,capacity-1):total;
@@ -184,8 +203,9 @@ Layout Model::MenuBar() const {
         const auto item=visible[n];
         add(x-step*(count-n),step,Action::Tray,item,trayItems[item].tooltip);
     }
-    add(x,36,Action::Control,0,L"控制中心");
-    add(x+36,timeWidth,Action::Clock,0,L"日历");
+    if (power) add(x,batteryWidth,Action::Battery,0,BatteryTip());
+    add(x+batteryWidth,control,Action::Control,0,L"控制中心");
+    add(x+batteryWidth+control,timeWidth,Action::Clock,0,L"日历");
     return out;
 }
 

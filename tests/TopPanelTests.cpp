@@ -34,6 +34,67 @@ void validate(const Model& m,const Layout& l) {
     }
 }
 
+void batteryStatus() {
+    auto read=[](BYTE percent,BYTE flags=0,BYTE source=AC_LINE_OFFLINE,BYTE saver=0) {
+        SYSTEM_POWER_STATUS status{};
+        status.BatteryLifePercent=percent;
+        status.BatteryFlag=flags;
+        status.ACLineStatus=source;
+        status.SystemStatusFlag=saver;
+        return BatteryState::From(status);
+    };
+    verify(!read(100,BATTERY_FLAG_NO_BATTERY,AC_LINE_ONLINE).Visible());
+    verify(!read(255).Visible() && !read(101).Visible());
+    verify(read(0,BATTERY_FLAG_CRITICAL)==BatteryState{0});
+    verify(read(74,BATTERY_FLAG_UNKNOWN,AC_LINE_UNKNOWN)==BatteryState{74});
+    verify(read(74,BATTERY_FLAG_HIGH,AC_LINE_ONLINE)==BatteryState{74,true});
+    verify(read(7,BATTERY_FLAG_LOW|BATTERY_FLAG_CHARGING,AC_LINE_ONLINE)==BatteryState{7,true,true});
+    verify(read(100,BATTERY_FLAG_CHARGING,AC_LINE_ONLINE)==BatteryState{100,true});
+    verify(read(19,BATTERY_FLAG_CHARGING,AC_LINE_OFFLINE,1)==BatteryState{19,false,false,true});
+    Model m;
+    verify(m.BatteryTip().empty() && m.MenuBar().buttons.size()==3);
+    m.battery=read(74,BATTERY_FLAG_HIGH,AC_LINE_ONLINE);
+    verify(m.BatteryTip().find(L"未充电")!=std::wstring::npos);
+    m.battery=read(100,0,AC_LINE_ONLINE);
+    verify(m.BatteryTip().find(L"已充满")!=std::wstring::npos);
+    m.battery=read(12,0,AC_LINE_OFFLINE,1);
+    verify(m.BatteryTip().find(L"节能模式")!=std::wstring::npos);
+    const auto bar=m.MenuBar();
+    for (BYTE i=0;i<=100;++i) {
+        m.battery=read(i,BATTERY_FLAG_CHARGING,AC_LINE_ONLINE);
+        const auto next=m.MenuBar();
+        const auto& power=button(next,Action::Battery);
+        verify(power.tip.find(std::to_wstring(i)+L"%")!=std::wstring::npos);
+        if (i<100) verify(power.tip.find(L"正在充电")!=std::wstring::npos);
+        verify(std::ranges::equal(bar.buttons,next.buttons,{},&Button::box,&Button::box));
+    }
+    // 空间紧张时仍可访问所有托盘应用，增加宽度不会减少直接显示的图标。
+    TrayItem item;
+    item.icon=LoadIconW(nullptr,IDI_INFORMATION);
+    for (int total:{0,1,2,12,40}) {
+        m.trayItems.assign(total,item);
+        int previous=0,lastPowerWidth=0;
+        for (int w=181;w<=1350;++w) {
+            m.width=w;
+            auto l=m.MenuBar();
+            l.bounds.y=0;
+            validate(m,l);
+            const auto power=button(l,Action::Battery).box;
+            verify(power.w==76 || (power.w==36 && w<257));
+            verify(power.w>=lastPowerWidth);
+            lastPowerWidth=power.w;
+            verify(power.right()==button(l,Action::Control).box.x);
+            verify(button(l,Action::Clock).box.right()<=w);
+            const int visible=l.count-l.maxOffset;
+            verify(visible>=previous && visible==std::ranges::count(l.buttons,Action::Tray,&Button::action));
+            previous=visible;
+            verify(std::ranges::count(l.buttons,Action::TrayMore,&Button::action)==(visible<total));
+            const auto more=m.TrayPanel();
+            verify(visible+more.count==total);
+            if (w>=233+24*total) verify(visible==total && power.w==76);
+        }
+    }
+}
 void preferences() {
     using Page=SettingsView::Page;
     using Opt=SettingsView::Option;
@@ -184,6 +245,7 @@ void render(Model& m) {
 
 void TestTopPanels() {
     using namespace lume;
+    batteryStatus();
     preferences();
     Model m;
     const auto l=ControlPanel(m);

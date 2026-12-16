@@ -1,4 +1,5 @@
 #pragma once
+#include "Services/Battery.h"
 #include "Services/DesktopService.h"
 #include "Services/DockTarget.h"
 #include "Services/WindowService.h"
@@ -18,13 +19,14 @@ constexpr std::array<std::wstring_view, 6> categories{
 inline constexpr int firstCustom=static_cast<int>(categories.size());
 inline constexpr int otherZone=firstCustom-1;
 inline constexpr int zoneGap=14;
+inline constexpr int batteryFullWidth=76;
 
 enum class View { Board, Zone, Dock, Rail, MenuBar, Control, Calendar, Downloads, TrayPanel };
 constexpr bool TraySurface(View view) {return view==View::MenuBar || view==View::TrayPanel;}
 enum class Action { None, File, Directory, Downloads, Rail, Close, Switch, LaunchPin, DockGap,
                     Previous, Next, Menu, NewZone, Arrange, Fold, Move, Resize,
                     Start, Clock, Desktop, Trash, Windows, Control, Settings, Stage, StageDisplays, SystemBar, ZoneVisibility,
-                    Overview, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today, Tray, TrayMore };
+                    Overview, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today, Tray, TrayMore, Battery };
 
 struct Box {
     int x{}, y{}, w{}, h{};
@@ -115,6 +117,7 @@ struct Model {
     bool stageAnimations{true},parkOnDesktop{true},zoneCounts{true};
     ZoneStyle zoneStyle{ZoneStyle::Frosted};
     SYSTEMTIME calendarDate{};
+    BatteryState battery;
     std::vector<TrayItem> trayItems;
     std::wstring selectedFile;
     std::wstring desktopName{L"当前桌面"};
@@ -171,6 +174,7 @@ struct Model {
     bool CanPin(int slot) const;
     bool MoveDockItem(int slot,DockDrop drop);
     bool AddPin(DockTarget target);
+    std::wstring BatteryTip() const;
     Layout MenuBar() const;
     Layout TrayPanel(int row=0) const;
     int TrayWindow(int item) const;

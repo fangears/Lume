@@ -50,6 +50,8 @@ std::vector<TrayItem> currentIcons() {
 }
 int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     const bool control=panel==1;
+    constexpr BatteryState power[]={{74},{48,true,true},{100,true},{62,false,false,true},{8}};
+    const bool batteries=panel==11,barOnly=batteries || panel==6;
     Model m;
     // 7、8、9 与默认预览使用相同布局，分别验证普通浅色、普通深色及深色毛玻璃。
     if (panel==7 || panel==8) m.zoneStyle=panel==7?ZoneStyle::Light:ZoneStyle::Dark;
@@ -58,7 +60,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     m.dockBottom=m.height+68;
     m.desktopName=L"桌面 1 / 2";
     m.desktopReady=m.shortcut=m.systemHidden=true;
-    m.overlay=panel==0 || panel>=7;
+    m.overlay=panel==0 || (panel>=7 && !batteries);
     auto logo=local(L"src\\Lume.ico");
     auto folder=stock(SIID_FOLDER);
     auto note=stock(SIID_DOCASSOC);
@@ -94,7 +96,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     app(L"备忘录",notes,main);
     app(L"照片",picture,main);
     app(L"音乐",player,side);
-    if (panel==4 || panel==1 || panel==5) {
+    if (panel==4 || panel==1 || panel==5 || batteries) {
         apps[0].isActive=true;
         // 示例项目使用自己的绘制资源，实际程序只展示系统报告的后台应用。
         for (auto& icon:{chart,notes,picture}) {
@@ -126,9 +128,12 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     if (panel==6) {
         m.trayItems=currentIcons();
         if (m.trayItems.empty()) return 77;
+        m.battery=BatteryState::Read();
         m.width=narrow?283:621;
     }
-    int w=MulDiv(m.width,dpi,96),h=MulDiv(panel==6?28:m.height+96,dpi,96);
+    if (batteries) m.width=narrow?214:520;
+    int w=MulDiv(m.width,dpi,96),h=MulDiv(barOnly?28:m.height+96,dpi,96);
+    if (batteries) h*=static_cast<int>(std::size(power));
     BITMAPINFO info{};
     info.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
     void* bits{};
@@ -143,7 +148,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     StageView stage;
     DockPalette palette;
     palette.dark=panel==9;
-    const int step=MulDiv(7,dpi,96),rows=panel==6?0:(h+step-1)/step,columns=(w+step-1)/step;
+    const int step=MulDiv(7,dpi,96),rows=barOnly?0:(h+step-1)/step,columns=(w+step-1)/step;
     std::vector<Pixel> colors;
     for (int y=0;y<rows;++y) for(int x=0;x<columns;++x) {
         const int cy=std::max(0,h-step*rows+step*y+step/2),cx=std::min(w-1,step*x+step/2);
@@ -172,9 +177,19 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         PaintContent(dc,dpi,view,m,layout,{hot},logo.get(),fonts,&palette,{r.left,r.top+MulDiv(28,dpi,96)});
         RestoreDC(dc,state);
     };
-    draw(View::MenuBar,m.MenuBar());
+    if (batteries) {
+        int y=0;
+        for (const auto& status:power) {
+            m.battery=status;
+            const int state=SaveDC(dc);
+            SetViewportOrgEx(dc,0,y,nullptr);
+            PaintContent(dc,dpi,View::MenuBar,m,m.MenuBar(),{},logo.get(),fonts);
+            RestoreDC(dc,state);
+            y+=MulDiv(28,dpi,96);
+        }
+    } else draw(View::MenuBar,m.MenuBar());
     if (m.overlay) draw(View::Board,m.Board());
-    if (panel!=6) {
+    if (!barOnly) {
         for (auto& zone:m.Zones()) draw(View::Zone,zone);
         draw(View::Rail,m.Rail(panel!=10 || !narrow,main,m.height));
     }
@@ -182,7 +197,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     const auto downloads=std::ranges::find(dock.buttons,Action::Downloads,&Button::action);
     const int target=panel==2?static_cast<int>(downloads-dock.buttons.begin()):3;
     const bool hover=m.overlay || panel==2;
-    if (panel!=6) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
+    if (!barOnly) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
     if (control) draw(View::Control,m.Control());
     if (panel==4) draw(View::Calendar,CalendarPanel(m));
     if (panel==2) {

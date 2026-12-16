@@ -25,6 +25,11 @@ std::wstring chooseFirst;
 std::vector<std::wstring> choosePath;
 UINT settingsCommand{};
 bool requestedName{};
+std::wstring launched;
+BOOL InspectLaunch(SHELLEXECUTEINFOW* info) {
+    launched=info->lpFile?info->lpFile:L"";
+    return TRUE;
+}
 INT_PTR InspectNameDialog(HINSTANCE,LPCWSTR resource,HWND,DLGPROC,LPARAM input) {
     requestedName=resource==MAKEINTRESOURCEW(101) && input!=0;
     return IDCANCEL;
@@ -82,7 +87,9 @@ struct SampleLayout {
 #define SetForegroundWindow IgnoreFocus
 #define TrackPopupMenu InspectMenu
 #define DialogBoxParamW InspectNameDialog
+#define ShellExecuteExW InspectLaunch
 #include "src/Actions.cpp"
+#undef ShellExecuteExW
 #undef DialogBoxParamW
 #undef SetForegroundWindow
 #undef TrackPopupMenu
@@ -453,6 +460,68 @@ struct PanelTest {
         app.Save();
         expect(!app.dirty_ && restored.Load(app.settings_) && !restored.PinnedCount());
     }
+    void battery() {
+        auto& bar=app.bar_;
+        auto& m=app.model_;
+        auto power=[&] {
+            const auto it=std::ranges::find(bar.layout.buttons,Action::Battery,&Button::action);
+            expect(it!=bar.layout.buttons.end());
+            return static_cast<int>(it-bar.layout.buttons.begin());
+        };
+        auto point=[&](const Button& button) {
+            const auto r=button.box.pixels(app.dpi_);
+            return MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2);
+        };
+        auto clean=[&] {
+            UpdateWindow(bar.hwnd);
+            expect(!GetUpdateRect(bar.hwnd,nullptr,FALSE));
+        };
+        const auto normal=bar.layout;
+        app.UpdateBattery({74,true});
+        const int index=power();
+        const auto& b=bar.layout.buttons[index];
+        expect(b.tip.find(L"未充电")!=std::wstring::npos);
+        const auto at=point(b);
+        app.Dispatch(bar,WM_LBUTTONDOWN,MK_LBUTTON,at);
+        clean();
+        app.UpdateBattery({75,true,true});
+        const auto dirty=b.box.pixels(app.dpi_);
+        RECT r{};
+        expect(GetUpdateRect(bar.hwnd,&r,FALSE) && EqualRect(&dirty,&r));
+        expect(bar.pointer.pressed==index && b.tip.find(L"75%")!=std::wstring::npos);
+        clean();
+        app.UpdateBattery(m.battery);
+        expect(!GetUpdateRect(bar.hwnd,nullptr,FALSE));
+        launched.clear();
+        app.Dispatch(bar,WM_LBUTTONUP,0,at);
+        expect(launched==L"ms-settings:powersleep");
+        launched.clear();
+        choosePath={L"电源和电池设置"};
+        app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,at);
+        app.Dispatch(bar,WM_RBUTTONUP,0,at);
+        expect(launched==L"ms-settings:powersleep" && popupLabels==choosePath);
+        choosePath.clear();
+        clean();
+        app.ClockTick();
+        const auto clock=std::ranges::find(bar.layout.buttons,Action::Clock,&Button::action);
+        expect(clock!=bar.layout.buttons.end());
+        const auto clockBox=clock->box.pixels(app.dpi_);
+        expect(GetUpdateRect(bar.hwnd,&r,FALSE) && EqualRect(&clockBox,&r));
+        KillTimer(app.board_.hwnd,App::TimeChanged);
+        // 右键尚未松开时移除电池，不能让托盘项目滑入原位置。
+        app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,at);
+        app.UpdateBattery({});
+        expect(app.pendingBattery_ && m.battery.Visible() && index==power());
+        app.Dispatch(bar,WM_CANCELMODE,0,0);
+        expect(!app.pendingBattery_ && !m.battery.Visible() && bar.layout==normal);
+        for (auto event:{PBT_POWERSETTINGCHANGE,PBT_APMPOWERSTATUSCHANGE,PBT_APMRESUMEAUTOMATIC}) {
+            const auto before=BatteryState::Read();
+            expect(app.Dispatch(app.board_,WM_POWERBROADCAST,event,0));
+            expect(m.battery==before || m.battery==BatteryState::Read());
+        }
+        app.UpdateBattery({});
+        expect(!app.dirty_ && !app.Animating());
+    }
     void rejectedSettingsGestures() {
         auto& bar=app.bar_;
         const auto at=blankPoint();
@@ -487,6 +556,7 @@ struct PanelTest {
     }
     void run() {
         auto& bar=app.bar_;auto& calendar=app.calendar_;auto& panel=app.control_;
+        battery();
         using Tap=App::DesktopTap;
         constexpr auto held=static_cast<SHORT>(0x8000);
         expect(Tap::Recent(245,230,held,false,false,0));
@@ -621,6 +691,10 @@ struct PanelTest {
         click(bar,Action::TrayMore);
         auto& extra=app.trayPanel_;
         expect(IsWindowVisible(extra.hwnd) && extra.layout.buttons.size()==4);
+        app.UpdateBattery({58});
+        expect(extra.layout.count==bar.layout.maxOffset && extra.layout.count==8 && IsWindowVisible(extra.hwnd));
+        app.UpdateBattery({});
+        expect(extra.layout.count==4 && IsWindowVisible(extra.hwnd));
         settingsMenu(true);
         closeSettings();
         click(bar,Action::TrayMore);
@@ -675,7 +749,7 @@ int main() {
     int code=0;
     try {
         for (int dpi:{96,120,144,192}) lume::PanelTest(dpi).run();
-        std::puts("已核验 4 档缩放下的独立设置、程序坞右键常驻与取消、托盘手势、日期导航、过渡及面板互斥。");
+        std::puts("已核验 4 档缩放下的电池与时间局部更新、独立设置、程序坞右键常驻与取消、托盘手势、日期导航、过渡及面板互斥。");
     } catch (const std::exception& err) {std::fprintf(stderr,"%s\n",err.what());code=1;}
     Gdiplus::GdiplusShutdown(token);
     OleUninitialize();
