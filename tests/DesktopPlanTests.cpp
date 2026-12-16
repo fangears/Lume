@@ -257,6 +257,7 @@ void realFiles(const fs::path& root) {
 
 int wmain(int argc,wchar_t** args) {
     if (FAILED(RoInitialize(RO_INIT_SINGLETHREADED))) return 2;
+    struct Cleanup {~Cleanup() {RoUninitialize();}} cleanup;
     const auto root=fs::current_path()/("desktop-plan-"+std::to_string(GetCurrentProcessId()));
     try {
         if (argc==2) return client(reinterpret_cast<HWND>(std::wcstoull(args[1],nullptr,10)));
@@ -274,6 +275,5 @@ int wmain(int argc,wchar_t** args) {
         std::cerr<<error.what()<<'\n';
         return 1;
     }
-    RoUninitialize();
     return 0;
 }

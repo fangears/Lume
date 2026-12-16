@@ -81,18 +81,27 @@ std::string snapshot(const Model& m,Operation op) {
         zones.Append(zone);
     }
     response.SetNamedValue(L"zones",zones);
-    JsonArray files;
+    // 桌面可能有上万个项目。逐条追加已转义的字段，避免同时持有同等数量的系统对象。
+    std::wstring result(response.Stringify());
+    if (result.empty() || result.back()!=L'}') throw Invalid{L"无法生成清单。"};
+    result.pop_back();
+    result+=L",\"files\":[";
     for (size_t i=0;i<m.files.size();++i) {
         const auto& f=m.files[i];
-        JsonObject file;
-        file.SetNamedValue(L"path",text(f.path));
-        file.SetNamedValue(L"name",text(f.name));
-        file.SetNamedValue(L"category",text(f.category));
-        file.SetNamedValue(L"zone",number(targets[i]));
-        files.Append(file);
+        if (i) result+=L',';
+        result+=L"{\"path\":";
+        result+=text(f.path).Stringify();
+        result+=L",\"name\":";
+        result+=text(f.name).Stringify();
+        result+=L",\"category\":";
+        result+=text(f.category).Stringify();
+        result+=L",\"zone\":";
+        result+=std::to_wstring(targets[i]);
+        result+=L'}';
+        if (result.size()>maxReplyBytes) throw Invalid{L"桌面清单过大。"};
     }
-    response.SetNamedValue(L"files",files);
-    return winrt::to_string(response.Stringify());
+    result+=L"]}";
+    return winrt::to_string(result);
 }
 
 int resolveZone(Model& m,const JsonObject& entry) {
@@ -142,7 +151,7 @@ void patch(Model& m,const JsonObject& plan) {
         if (!touched.insert(id).second) throw Invalid{L"请将同一分区的修改放在一条记录内。"};
         auto& z=m.zones.at(id);
         if (entry.HasKey(L"items")) {
-            if (id<firstCustom) throw Invalid{L"只可指定自定义分区作为目标，移出请使用 unassign。"};
+            if (id<firstCustom) throw Invalid{L"只能移入自定义分区，移出请使用取消归类字段。"};
             assign(entry.GetNamedArray(L"items"),id);
         }
         if (entry.HasKey(L"folded")) z.folded=entry.GetNamedBoolean(L"folded");
