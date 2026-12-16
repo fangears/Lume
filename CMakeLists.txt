@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(Lume VERSION 0.10.0 LANGUAGES CXX RC)
+project(Lume VERSION 0.11.0 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
