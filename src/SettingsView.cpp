@@ -103,7 +103,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         groups.back().area.h+=appearanceHeight;
         row(Option::Counts,L"在分区标题旁显示项目数量",{},m.zoneCounts,m.showZones);
         group(L"整理文件");
-        row(Option::Manage,L"管理桌面分区",L"调整位置和大小，或在分区间拖动文件。",false);
+        row(Option::Manage,L"管理桌面分区",L"拖动分区可自动对齐，右击标题可排序或重命名。",false);
         row(Option::NewZone,L"新建分区",{},false,m.zones.size()<64);
     }
     const int padding=height>=420 && (page!=Page::Zones || height>=590)?26:12;
