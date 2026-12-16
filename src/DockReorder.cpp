@@ -28,10 +28,6 @@ bool DockReorder::Begin(Model& model,const Layout& showing,int slot,Time now) {
     frame_=showing;
     const auto& buttons=base_.buttons;
     const int edge=std::clamp(first_+pins_-base_.offset,first_,last_+1);
-    line_=(buttons[edge-1].box.right()+buttons[edge].box.x)/2;
-    // 全部应用常驻时两道间距合并，初次跨线仍按实际可见的分隔线处理。
-    const auto& nearEdge=buttons[WasPinned()?edge-1:edge].box;
-    crossed_=nearEdge.x+nearEdge.w/2+(WasPinned()?dockDivider:-dockDivider);
     start_.resize(buttons.size());
     goals_.resize(buttons.size());
     // 分组边界在当前页以外时，跨线会翻到另一页。只在此时记录页外应用的窗口序号。
@@ -44,16 +40,36 @@ bool DockReorder::Begin(Model& model,const Layout& showing,int slot,Time now) {
     return true;
 }
 
+DockReorder::Boundary DockReorder::Divider(const Layout& view) {
+    // 应用列的第一道间距就是分组边界。全部常驻时会与下载区的间距合并。
+    for (size_t i=1;i<view.buttons.size();++i) {
+        const auto& a=view.buttons[i-1];
+        const auto& b=view.buttons[i];
+        if ((a.dockSlot<0 && b.dockSlot<0) || b.box.x-a.box.right()<dockDivider) continue;
+        const int center=(a.box.right()+b.box.x)/2;
+        // 同组内不移动分隔线。跨组时让挡住分隔线的图标带着它一起滑动。
+        auto gap=[](const Button& item) {return item.action==Action::DockGap || item.action==Action::None;};
+        const auto& prev=gap(a) && i>=2?view.buttons[i-2]:a;
+        const auto& next=gap(b) && i+1<view.buttons.size()?view.buttons[i+1]:b;
+        // 翻页箭头只占据按钮中央的八个像素。
+        const int left=prev.icon.w?prev.icon.right():prev.box.x+prev.box.w/2+4;
+        const int right=next.icon.w?next.icon.x:next.box.x+next.box.w/2-4;
+        if (left>=right) return {center,center};
+        const int margin=std::min(dockDivider/2,(right-left)/2);
+        return {center,std::clamp(center,left+margin,right-margin)};
+    }
+    return {};
+}
+
 DockDrop DockReorder::Locate(POINT desk) const {
     const int x=desk.x-base_.bounds.x,y=desk.y-base_.bounds.y;
     if (y < -82 || y>base_.bounds.h+22 || x < -40 || x>base_.bounds.w+40) return {};
-    // 以原分隔线判定跨区。让位后允许移回新插槽的中心再松手，防止分隔线来回跳。
-    int line=line_;
-    if (drop_.position>=0) {
-        if (drop_.pin!=WasPinned()) line=drop_.pin?std::max(line,crossed_):std::min(line,crossed_);
-        line+=drop_.pin?3:-3;
-    }
-    const bool pin=x<=line;
+    // 快速反向时按上一次绘制的分隔线判定。指针没有横向移动时不因让位动画而越线。
+    if (drop_.position>=0 && desk.x==cursorX_) return drop_;
+    const auto split=Divider(frame_);
+    const int line=(drop_.position>=0?split.visible:split.target)-frame_.viewport.x;
+    const int slack=drop_.position<0?0:drop_.pin?3:-3;
+    const bool pin=x<=line+slack;
     if (pin && !canPin_) return {};
     // 跨线后分隔线也会移动。直接使用松手后的格子边界，不能用旧图标的中心逐个计数。
     const int boundary=pins_+int(pin)-int(WasPinned());
@@ -75,6 +91,7 @@ DockDrop DockReorder::Locate(POINT desk) const {
 bool DockReorder::Aim(POINT desk,bool animate,Time now) {
     if (slot_<0) return false;
     auto next=Locate(desk);
+    cursorX_=desk.x;
     if (next==drop_ && (animate || !moving_)) return false;
     Tick(now);
     drop_=next;
@@ -121,6 +138,10 @@ void DockReorder::Arrange(int target,int boundary,bool animate,Time now) {
                 b.tip.clear();
             }
         }
+        // 从放大状态抓起时，翻页箭头也要一起归位。直接跳回原位会盖住分隔线。
+        const bool arrow=b.action==Action::Previous || b.action==Action::Next;
+        auto arrowIcon=[](Box box){return Box{box.x+(box.w-14)/2,box.y+(box.h-14)/2,14,14};};
+        if (arrow && !b.icon.w) b.icon=arrowIcon(b.box);
         start_[i]={b.icon.x+b.fine.x/64.,b.icon.y+b.fine.y/64.,b.icon.w+b.fine.size/64.};
         int shift=plate.x;
         if (i>=first_ && i<=last_) shift+=dockDivider*(int(i>=boundary)-int(i>=oldBoundary));
@@ -128,7 +149,7 @@ void DockReorder::Arrange(int target,int boundary,bool animate,Time now) {
         b.box.x+=shift;
         b.box.y+=plate.y;
         auto& goal=goals_[i];
-        goal=cell.icon;
+        goal=arrow?arrowIcon(cell.box):cell.icon;
         if (goal.w) {goal.x+=shift;goal.y+=plate.y;}
         if (i==gap_ || !animate) {b.icon=goal;b.fine={};}
         else if (goal.w && (goal!=b.icon || b.fine!=Button::Residual{})) moving_=true;

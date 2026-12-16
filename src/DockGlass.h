@@ -60,6 +60,7 @@ private:
     };
     std::vector<Glyph> previousGlyphs_,glyphs_;
     int plateX_{},plateY_{},plateW_{},plateH_{},scale_{};
+    int dragLine_{-1};
     unsigned generation_{};
     bool bright_{},submitted_{};
     HWND lastWindow_{};

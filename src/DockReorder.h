@@ -12,6 +12,9 @@ public:
     bool Tick(Time now);
     bool Moving() const {return moving_;}
     POINT Lift(POINT cursor,int top,int dpi) const;
+    // 以程序坞窗口为原点。让位过程中，绘制用的分隔线避开滑动的图标。
+    struct Boundary {int target{-1},visible{-1};};
+    static Boundary Divider(const Layout&);
     const Layout& Preview() const {return frame_;}
     DockDrop Drop() const {return drop_;}
     bool WasPinned() const {return slot_<pins_;}
@@ -22,7 +25,7 @@ private:
     std::vector<Position> start_;
     std::vector<Box> goals_;
     std::vector<int> pageWindows_;
-    int slot_{-1},pins_{},first_{},last_{},gap_{},line_{},crossed_{};
+    int slot_{-1},pins_{},first_{},last_{},gap_{},cursorX_{};
     bool canPin_{},moving_{};
     Time began_{};
     DockDrop drop_;

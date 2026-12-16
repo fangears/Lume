@@ -1,4 +1,5 @@
 #include "DockGlass.h"
+#include "DockReorder.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -287,7 +288,7 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
     };
     if (glyphs_.capacity()<l.buttons.size()) glyphs_.reserve(l.buttons.size());
     glyphs_.clear();
-    // 拖动全程只保留分组间距，避免分隔线夹住落点或随相邻图标反复闪现。
+    // 拖动时只强调常驻与运行区域的分隔线，收起下载区的次要线条。
     const auto gap=[](Action a){return a==Action::DockGap || a==Action::None;};
     const bool placing=std::ranges::any_of(l.buttons,gap,&Button::action);
     int previous=-1;
@@ -322,6 +323,15 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         if (!full && previousGlyphs_[i]!=g) {dirty(g);dirty(previousGlyphs_[i]);}
     }
     previousGlyphs_.swap(glyphs_);
+    const auto split=placing?DockReorder::Divider(l):DockReorder::Boundary{};
+    const int lineX=split.visible<0?-1:MulDiv(l.bounds.x+split.visible,dpi,96)-rect.left;
+    if (lineX!=dragLine_) {
+        for (int x:{lineX,dragLine_}) if (x>=0) {
+            left_=std::min(left_,std::max(0,x-margin));
+            right_=std::max(right_,std::min(w_,x+margin));
+        }
+        dragLine_=lineX;
+    }
     if (left_>=right_) return true;
     for (int y=0;y<h_;++y) {
         auto row=canvas_+y*stride_;
@@ -371,7 +381,30 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         top=hit.y;
         // 先画落点，保证快速反向时相邻图标从上方滑过。
         if (g.divider>=0) line(g.divider);
-        if (g.action==Action::DockGap) Stamp(palette.art.Get(g.action,nullptr,dpi),g.icon,false);
+        if (g.action==Action::DockGap) {
+            // 动画中只揭示对应分区内的落点，不让分隔线穿过圆角空位。
+            const int left=left_,right=right_;
+            if (split.target!=split.visible) {
+                const int target=MulDiv(l.bounds.x+split.target,dpi,96)-rect.left;
+                const int pad=MulDiv(4,dpi,96);
+                if (g.hit.x+g.hit.w/2<target) right_=std::min(right_,dragLine_-pad);
+                else left_=std::max(left_,dragLine_+pad);
+            }
+            Stamp(palette.art.Get(g.action,nullptr,dpi),g.icon,false);
+            left_=left;
+            right_=right;
+        }
+    }
+    if (dragLine_>=0) {
+        const auto ink=bright_?0xff183052:0xffeff8ff;
+        const int thickness=std::max(1,MulDiv(2,dpi,96));
+        const int x0=dragLine_-thickness/2;
+        const int inset=MulDiv(10,dpi,96);
+        for (int y=plate.top+inset;y<plate.bottom-inset;++y) {
+            auto row=canvas_+y*stride_;
+            for (int x=std::max(left_,x0);x<std::min(right_,x0+thickness);++x)
+                row[x]=mix(row[x],ink,bright_?152:186);
+        }
     }
     for (const auto& g:previousGlyphs_) {
         if (gap(g.action)) continue;

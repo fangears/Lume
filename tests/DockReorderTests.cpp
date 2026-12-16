@@ -48,6 +48,14 @@ void checkLanding(Model model,const DockReorder& drag) {
     expect(view.offset==after.offset && iconOnScreen(view,marker)==iconOnScreen(after,slot(after,target)));
     expect(view.viewport.w==after.viewport.w && view.viewport.h==after.viewport.h);
     expect(view.buttons.size()==after.buttons.size());
+    auto edge=std::ranges::find(after.buttons,after.offset,&Button::dockSlot);
+    edge+=std::clamp(model.PinnedCount()-after.offset,0,after.count-after.maxOffset);
+    const int split=after.bounds.x+(edge[-1].box.right()+edge->box.x)/2;
+    const auto line=DockReorder::Divider(view);
+    expect(view.bounds.x+line.target==split);
+    if (!drag.Moving()) expect(line.visible==line.target);
+    const auto predicted=iconOnScreen(view,marker);
+    expect(drag.Drop().pin?predicted.right()<split:predicted.x>split);
     for (size_t i=0;i<view.buttons.size();++i) {
         const auto& b=view.buttons[i];
         if (b.dockSlot<0 || b.action==Action::DockGap) continue;
@@ -187,9 +195,15 @@ void pointers() {
     auto left=center(l,l.buttons[1]);
     expect(d.Aim(left,true,now) && d.Drop()==DockDrop{0,true} && d.Moving());
     expect(d.Tick(now+16ms));
+    auto divider=[&]{return d.Preview().bounds.x+d.Divider(d.Preview()).visible;};
+    expect(!d.Aim({divider()-4,left.y},true,now+17ms) && d.Drop().pin);
+    now+=180ms;
+    expect(d.Tick(now) && !d.Moving());
     auto landing=center(d.Preview(),slot(d.Preview(),2));
     expect(!d.Aim(landing,true,now+17ms) && d.Drop()==DockDrop{0,true});
-    expect(d.Aim(first,true,now+19ms) && d.Drop()==DockDrop{0,false});
+    // 跨线后第一格已归常驻区。沿着新分隔线拖动，只有回到右侧时才取消常驻。
+    expect(!d.Aim(first,true,now+19ms) && d.Drop()==DockDrop{0,true});
+    expect(d.Aim({divider()+4,left.y},true,now+20ms) && d.Drop()==DockDrop{0,false});
     expect(d.Aim({left.x,-1},true,now+33ms) && d.Drop().position<0);
     expect(std::ranges::count(d.Preview().buttons,Action::DockGap,&Button::action)==0);
     expect(d.Aim(left,false,now+64ms) && d.Drop().pin && !d.Moving());
@@ -268,6 +282,41 @@ void landing() {
     expect(std::ranges::count(d.Preview().buttons,Action::DockGap,&Button::action)==0);
     expect(d.Aim(center(l,slot(l,0)),false,now) && slot(d.Preview(),0).action==Action::DockGap);
 }
+void reverseAtDivider() {
+    Model m;
+    std::vector<WindowItem> apps;
+    for (int i=1;i<=14;++i) apps.push_back(window(i,std::to_wstring(i)));
+    m.SetWindows(apps);
+    for (int pins:{0,2,5,14}) {
+        while (m.PinnedCount()<pins) expect(m.MoveDockItem(m.PinnedCount(),{m.PinnedCount(),true}));
+        for (int width:{410,680,1440}) {
+            m.width=width;
+            m.firstDock=0;
+            const auto base=m.Dock();
+            const int source=base.count-base.maxOffset-2;
+            const auto& b=slot(base,source);
+            auto now=DockReorder::Time{};
+            DockReorder d;
+            expect(d.Begin(m,m.Dock(1.,double(&b-base.buttons.data())),source,now));
+            for (int i=0;i<40;++i) {
+                const auto& view=d.Preview();
+                const auto line=d.Divider(view);
+                const bool pin=i%2==0;
+                const int x=i?line.visible:line.target;
+                const POINT at{view.bounds.x+x+(pin?-6:6),base.bounds.y+27};
+                d.Aim(at,true,now);
+                expect(d.Drop().position>=0 && d.Drop().pin==pin);
+                now+=i%3?4ms:16ms;
+                d.Tick(now);
+                // 让位动画不应盖住分隔线，也不能在同一指针位置改变落点。
+                const int split=d.Divider(view).visible;
+                for (const auto& icon:view.buttons) if (icon.action!=Action::DockGap)
+                    expect(split<icon.icon.x || split>icon.icon.right());
+                expect(!d.Aim(at,true,now) && d.Drop().pin==pin);
+            }
+        }
+    }
+}
 void pages() {
     Model m;
     std::vector<WindowItem> windows;
@@ -309,5 +358,6 @@ void TestDockReorder() {
     persist();
     pointers();
     landing();
+    reverseAtDivider();
     pages();
 }

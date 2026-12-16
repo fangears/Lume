@@ -57,7 +57,7 @@ void compare(int dpi,bool crowded) {
     const auto bounds=layout.bounds;
     motion.SetBase(layout,m.width);
     auto time=DockMotion::Time{};
-    auto check=[&](const Layout& visible,int i,PointerState pointer={}) {
+    auto check=[&](const Layout& visible,int i,PointerState pointer={},bool settled=false) {
         auto rect=visible.bounds.pixels(dpi);
         auto at=POINT{rect.left,rect.top};
         cache.Clear();
@@ -75,6 +75,33 @@ void compare(int dpi,bool crowded) {
         }
         if (cache.pixels[at.y*w+at.x]!=0xff1e4057u)
             throw std::runtime_error("程序坞圆角外应透明");
+        if (!std::ranges::any_of(visible.buttons,[](const auto& b){
+            return b.action==Action::DockGap || b.action==Action::None;
+        })) return;
+        // 在实际合成结果上核验分隔线的对比度。拖动时下载区不应再出现第二条线。
+        auto hasLine=[&](int split) {
+            const int x=MulDiv(visible.bounds.x+split,dpi,96);
+            const int y=MulDiv(visible.bounds.y+visible.viewport.y+30,dpi,96);
+            const auto row=cache.pixels+y*w;
+            const int side=MulDiv(4,dpi,96);
+            auto difference=[&](int dx) {
+                int largest=0;
+                for (int c:{0,8,16})
+                    largest=std::max(largest,std::abs(int(row[x]>>c&255)-int(row[x+dx]>>c&255)));
+                return largest;
+            };
+            return std::min(difference(-side),difference(side))>=26;
+        };
+        const auto split=DockReorder::Divider(visible);
+        if (split.visible<=0 || !hasLine(split.visible))
+            throw std::runtime_error("拖动分隔线不清晰，帧 "+std::to_string(i));
+        if (!settled) return;
+        int lines=0;
+        for (size_t j=1;j<visible.buttons.size();++j) {
+            const int left=visible.buttons[j-1].box.right(),right=visible.buttons[j].box.x;
+            if (right-left>=dockDivider && hasLine((left+right)/2)) ++lines;
+        }
+        if (lines!=1) throw std::runtime_error("程序坞拖动时应只展示常驻区分隔线");
     };
     for (int i=0;i<=42;++i) {
         if (i==29) motion.Leave(true,time);
@@ -101,6 +128,26 @@ void compare(int dpi,bool crowded) {
         check(drag.Preview(),43+i);
     }
     check(layout,81);
+    // 从无常驻到全部常驻，检查跨线、原路返回、取消以及页面两端。
+    for (int pins:{0,2,m.DockCount()}) {
+        while (m.PinnedCount()<pins)
+            if (!m.MoveDockItem(m.PinnedCount(),{m.PinnedCount(),true})) throw std::runtime_error("常驻应用失败");
+        auto base=m.Dock();
+        const int index=base.offset;
+        if (!drag.Begin(m,base,index,time)) throw std::runtime_error("无法启动跨组测试");
+        for (int side:{-1,1,-1,1}) {
+            const auto line=DockReorder::Divider(drag.Preview()).visible;
+            drag.Aim({base.bounds.x+line+side*6,base.bounds.y+30},false,time);
+            check(drag.Preview(),82+pins,{},true);
+        }
+        check(base,83+pins);
+    }
+    m.SetWindows({});
+    auto stopped=m.Dock();
+    if (!drag.Begin(m,stopped,stopped.offset,time)) throw std::runtime_error("未运行的常驻图标不可拖动");
+    drag.Aim({stopped.bounds.right(),stopped.bounds.y+30},false,time);
+    check(drag.Preview(),110,{},true);
+    check(stopped,111);
 }
 }
 void TestDockGlass() {
