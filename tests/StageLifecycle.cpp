@@ -164,6 +164,8 @@ void run() {
     windows.refresh(stage);
     require(reveal.Toggle(items,desktop));
     windows.check(0b10000);
+    require(reveal.Holds(items[0],desktop) && reveal.Holds(items[1],desktop));
+    require(!reveal.Holds(items[3],desktop) && !reveal.Holds(items[0],GUID{23}));
     // 仍有未参与收起的可见窗口，不能影响再次点击归还。
     windows.refresh(stage);
     require(reveal.Toggle(items,desktop));

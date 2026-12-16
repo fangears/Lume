@@ -69,6 +69,35 @@ void App::FailDock() {
     SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);
 }
 
+RECT App::MinimizedIcon(HWND source) const {
+    if (!source || !model_.showDock || !IsWindowVisible(dock_.hwnd)) return {};
+    const auto& l=dock_.layout;
+    for (const auto& b:l.buttons) {
+        if (b.action!=Action::RestoreWindow || size_t(b.index)>=model_.windows.size() ||
+            model_.windows[b.index].handle!=source) continue;
+        const auto& icon=b.icon;
+        const int dpi=dock_.Scale(dpi_);
+        auto absolute=[dpi](int at,int fine){return MulDiv(at*64+fine,dpi,96*64);};
+        const int x=l.bounds.x+icon.x,y=l.bounds.y+icon.y;
+        return {work_.left+absolute(x,b.fine.x),work_.top+absolute(y,b.fine.y),
+                work_.left+absolute(x+icon.w,b.fine.x+b.fine.size),
+                work_.top+absolute(y+icon.h,b.fine.y+b.fine.size)};
+    }
+    return {};
+}
+
+void App::AnimateMinimize(int index,RECT frame) {
+    if (size_t(index)>=model_.windows.size()) return;
+    const auto& app=model_.windows[index];
+    StopTransition(app.monitor);
+    if (!animations_ || !model_.showDock || app.stageParked || !app.isMinimized || switchingSpace_) return;
+    const auto dest=MinimizedIcon(app.handle);
+    if (!IsRectEmpty(&dest) && genie_.Start(app.handle,app.processId,frame,dest,animations_)) {
+        if (frameScreen_) {frameScreen_=nullptr;clock_.Refresh();}
+        clock_.Request();
+    }
+}
+
 void App::PresentDock(Surface& s) {
     const auto& area=work_;
     const int dpi=s.Scale(dpi_);
@@ -82,7 +111,7 @@ void App::PresentDock(Surface& s) {
     if (!s.glass.Present(s.hwnd,position,dpi,model_,layout,s.pointer,palette_,footer)) {
         ++presentFailures_;
         if (!IsWindowVisible(s.hwnd)) FailDock();
-    }
+    } else if (genie_.Active() && !genie_.SetLanding(MinimizedIcon(genie_.Source()))) genie_.Stop();
 }
 
 void App::PlaceDock(Surface& s,Layout layout,bool force) {
@@ -143,6 +172,7 @@ void App::DockEdges(bool show) {
 }
 
 void App::HideDock(Surface& s) {
+    genie_.Stop();
     dockPreview_.Hide();
     DockEdges(false);
     if (s.pointer.hot>=0) SetHot(s,-1);
@@ -198,6 +228,7 @@ void App::AdvancePanel(Surface& panel,Clock::time_point now) {
 }
 
 bool App::Animating() const {
+    if (genie_.Active()) return true;
     if (drag_.dock && drag_.dock->Moving()) return true;
     if (control_.appear.duration || calendar_.appear.duration) return true;
     if (rail_.strip.transition.Active() || dock_.motion.Active() || rail_.strip.slide.duration || rail_.strip.Moving()) return true;
@@ -231,6 +262,7 @@ void App::Frame() {
         }
     });
     AdvanceDock(dock_,now);
+    if (genie_.Active()) genie_.Tick(now);
     if (reveal) Render(false);
     if (Animating()) clock_.Request();
     const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-now).count();

@@ -13,6 +13,7 @@ public:
     DesktopAction Next(std::span<const WindowItem> current, const GUID& desktop, bool stage);
     bool Run(DesktopAction action, std::span<const WindowItem> current, const GUID& desktop);
     bool Toggle(std::span<const WindowItem> current,const GUID& desktop);
+    bool Holds(const WindowItem& item,const GUID& desktop) const;
     void Restore();
     ~DesktopReveal();
 private:

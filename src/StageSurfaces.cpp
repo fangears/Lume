@@ -375,7 +375,8 @@ void App::AnimateStageChange(HWND previous,RECT previousFrame,RECT arrival,bool 
             (next==apps.end() && previous && previous==current.Departing())) return;
     }
     const bool parked=old!=apps.end() && stage_.Enabled() && stage_.JustParked(*old,space_.id);
-    const bool minimize=old!=apps.end() && (parked || old->isMinimized);
+    // 仅替台前调度自己收起的窗口播放侧栏转场。主动最小化由程序坞处理。
+    const bool minimize=old!=apps.end() && (parked || (old->isMinimized && old->stageParked));
     const bool restore=next!=apps.end() && (wasMinimized || parked);
     if (!minimize && !restore) return;
     const auto* leaving=minimize?&*old:nullptr;

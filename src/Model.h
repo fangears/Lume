@@ -173,6 +173,8 @@ struct Model {
     // 切换前传入预计获得前台的窗口，只预测布局，不改变最近使用顺序。
     Layout Rail(bool expanded,HMONITOR screen,int availableHeight,int offset=0,HWND foregroundOverride=nullptr,HWND stack=nullptr) const;
     Layout Dock(double magnify=0,double peak=-1);
+    int NewlyMinimized(std::span<const WindowItem> next) const;
+    void RevealMinimized(int index);
     int PinnedCount() const { return static_cast<int>(pins.size()); }
     int DockCount() const { return PinnedCount()+static_cast<int>(dockApps.size()); }
     bool Pinned(int slot) const { return slot>=0 && slot<PinnedCount(); }

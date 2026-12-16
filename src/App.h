@@ -2,6 +2,7 @@
 #include "Paint.h"
 #include "TaskMenu.h"
 #include "Motion.h"
+#include "Genie.h"
 #include "DockMotion.h"
 #include "DockPreview.h"
 #include "DockReorder.h"
@@ -129,6 +130,7 @@ private:
     StageSpace stageSpace_;
     FontCache fonts_;
     DockPreview dockPreview_;
+    Genie genie_;
     DockPalette palette_;
     std::thread glassWorker_;
     std::thread iconWorker_;
@@ -289,6 +291,8 @@ private:
     void HideDock(Surface&);
     void DockEdges(bool show);
     void ShowDesktop();
+    RECT MinimizedIcon(HWND source) const;
+    void AnimateMinimize(int index,RECT frame);
     void AimDock(Surface&,const POINT* client=nullptr);
     void AdvanceDock(Surface&,Clock::time_point);
     bool Animating() const;

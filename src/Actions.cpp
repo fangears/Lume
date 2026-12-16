@@ -562,8 +562,7 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
     case C::Separate: stage_.Separate(apps[b.index],space_.id);RefreshWindows();break;
     case C::Minimize: {
         const auto& item=apps[b.index];
-        auto dest=source->view==View::Dock && model_.OnScreen(item,nullptr)?DockOrigin(*source,item,b.box):CardFor(item);
-        if (!IsIconic(item.handle)) TransitionTo(&item,dest,nullptr,{});
+        StopTransition(item.monitor);
         windows_.Minimize(item.handle);
         break;
     }
@@ -600,6 +599,7 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
         if (windows_.ActivateOther(other)) {
             // 外壳异步切换桌面，目标窗口始终留在所属桌面。等待新桌面快照后再调度。
             switchingSpace_=true;
+            genie_.Stop();
             desktopTap_={};
             StopTransition();
             SetTimer(board_.hwnd,DesktopChanged,65,nullptr);
@@ -638,25 +638,26 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
         else if (transitioning) return;
     }
     const bool minimized=IsIconic(item.handle)!=FALSE;
-    if ((!item.isActive || minimize) && stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_) {
+    if (genie_.Active()) genie_.Stop();
+    if (!minimize && !item.isActive && stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_) {
         const bool rail=s.view==View::Rail;
         const bool fromDock=s.view==View::Dock && model_.OnScreen(item,nullptr);
         auto to=rail?CardFor(item):fromDock?DockOrigin(s,item,source):CardFor(item);
-        // 预览可见时，程序坞与预览入口沿用同一条路径。主动最小化仍然落到坞中。
-        if (!minimize && fromDock && local && local->strip.open)
+        if (fromDock && local && local->strip.open)
             to=local->strip.LaunchPoint(item.handle,to);
-        if (minimize) TransitionTo(&item,to,nullptr,{});
-        else {
-            const WindowItem* leaving=nullptr;
-            RECT from{};
-            const auto planned=std::ranges::find(apps,intended,&WindowItem::handle);
-            const auto* front=planned!=apps.end()?&*planned:transitioning?nullptr:model_.FrontOn(item.monitor);
-            if (!join && front && front->handle!=item.handle && !stage_.Together(*front,item,space_.id)) {
-                leaving=front;
-                from=CardFor(*leaving,item.handle);
-            }
-            if (minimized || leaving || transitioning) TransitionTo(leaving,from,&item,to);
+        if (minimized && !item.stageParked && s.view==View::Dock) {
+            const auto icon=MinimizedIcon(item.handle);
+            if (!IsRectEmpty(&icon)) to=icon;
         }
+        const WindowItem* leaving=nullptr;
+        RECT from{};
+        const auto planned=std::ranges::find(apps,intended,&WindowItem::handle);
+        const auto* front=planned!=apps.end()?&*planned:transitioning?nullptr:model_.FrontOn(item.monitor);
+        if (!join && front && front->handle!=item.handle && !stage_.Together(*front,item,space_.id)) {
+            leaving=front;
+            from=CardFor(*leaving,item.handle);
+        }
+        if (minimized || leaving || transitioning) TransitionTo(leaving,from,&item,to);
     }
     // 从程序坞点击单张缩略图或菜单里指定的窗口，也只还原所选窗口。
     if ((s.view==View::Rail || (s.view==View::Dock && exact)) && !join && !minimize &&
@@ -669,7 +670,7 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
             previewsDirty_=true;
         }
     }
-    if (minimize) windows_.Minimize(item.handle);
+    if (minimize) {StopTransition(item.monitor);windows_.Minimize(item.handle);}
     else {
         if (!minimized && !switchingSpace_) stage_.CancelPendingMinimize(item,space_.id);
         if (item.isSettings && item.handle==settingsWindow_ && IsSettingsWindow(item.handle)) {
@@ -688,6 +689,7 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
 }
 
 void App::ShowDesktop() {
+    genie_.Stop();
     if (switchingSpace_ || drag_.source || menuOpen_) return;
     if (active_) Board(false);
     if (space_.id==GUID{} || space_.id!=windows_.CurrentDesktop().id) {

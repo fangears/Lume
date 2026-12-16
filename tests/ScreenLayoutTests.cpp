@@ -97,6 +97,43 @@ void CheckStacks(HMONITOR a,HMONITOR b) {
     CheckScreen(m.Rail(true,b,650).count==1);
 }
 
+void CheckMinimizedLanding(HMONITOR a,HMONITOR b) {
+    for (int width:{350,480,640,800,1366,2560}) {
+        Model m;
+        m.width=width;
+        m.displays={a,b};
+        std::vector<WindowItem> apps;
+        for (unsigned i=0;i<42;++i) apps.push_back(Window(i+1,i==22?b:a));
+        apps[3].isMinimized=true;
+        CheckScreen(m.NewlyMinimized(apps)<0);
+        m.SetWindows(apps);
+        auto next=apps;
+        next[22].isMinimized=true;
+        CheckScreen(m.NewlyMinimized(next)==22);
+        next[22].stageParked=true;
+        CheckScreen(m.NewlyMinimized(next)<0);
+        next[22].stageParked=false;
+        m.dockScreens=false;
+        CheckScreen(m.NewlyMinimized(next)<0);
+        m.dockScreens=true;
+        next[22].processId++;
+        CheckScreen(m.NewlyMinimized(next)<0);
+        next[22].processId--;
+        next[26].isMinimized=true;
+        CheckScreen(m.NewlyMinimized(next)<0);
+        next[26].isMinimized=false;
+        std::swap(next[22],next[5]);
+        CheckScreen(m.NewlyMinimized(next)==5);
+        m.SetWindows(next);
+        CheckScreen(m.NewlyMinimized(next)<0);
+        m.RevealMinimized(5);
+        const auto dock=m.Dock();
+        CheckScreen(std::ranges::count_if(dock.buttons,[](const auto& button) {
+            return button.action==Action::RestoreWindow && button.index==5 && button.icon.w>0;
+        })==1);
+    }
+}
+
 void CheckSides(HMONITOR a,HMONITOR b,HMONITOR c) {
     Model m;
     m.stageMode=true;
@@ -241,6 +278,7 @@ void TestScreenLayout() {
     const auto second=reinterpret_cast<HMONITOR>(UINT_PTR{2});
     const auto third=reinterpret_cast<HMONITOR>(UINT_PTR{3});
     CheckSides(first,second,third);
+    CheckMinimizedLanding(first,second);
     CheckStacks(first,second);
     for (bool automatic:{false,true}) CheckLocalFront(first,second,third,automatic);
     Model m;

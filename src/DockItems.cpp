@@ -10,7 +10,9 @@ bool explorerPath(const std::wstring& path) {
     return !_wcsicmp(path.c_str()+(path.find_last_of(L"\\/")+1),L"explorer.exe");
 }
 struct DockCapacity { int size,visible; };
-DockCapacity fit(int width,int count,int fixed) {
+DockCapacity fit(int width,int count,bool minimized) {
+    const int fixed=width>=460?4:3;
+    if (minimized) width-=dockDivider;
     const int preferred=width>=580?54:42;
     const int margin=std::min(width/5,preferred*2+8);
     const int space=width-margin-20-2*dockDivider;
@@ -225,10 +227,33 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
     UpdatePrimaryDock();
     if (landing>=0 && landing<DockCount()) {
         // 当另一组在翻页箭头后时，松手后仍将落点保留在可见范围内。
-        const int visible=fit(width,DockCount(),width>=460?4:3).visible;
+        const int visible=fit(width,DockCount()+int(minimized.size()),!minimized.empty()).visible;
         firstDock=std::clamp(firstDock,landing-visible+1,landing);
     }
     return true;
+}
+
+int Model::NewlyMinimized(std::span<const WindowItem> next) const {
+    // 只在同一应用窗口从可见变为手动最小化时收起。不为首次枚举或批量收窗播放动效。
+    if (!showDock) return -1;
+    int found=-1;
+    for (int i=0;i<int(next.size());++i) {
+        const auto& item=next[i];
+        if (!MinimizedInDock(item) || !item.handle || !item.processId) continue;
+        const auto before=std::ranges::find(windows,item.handle,&WindowItem::handle);
+        if (before==windows.end() || before->processId!=item.processId || before->isMinimized || before->stageParked) continue;
+        if (found>=0) return -1;
+        found=i;
+    }
+    return found;
+}
+
+void Model::RevealMinimized(int index) {
+    auto it=std::ranges::find(minimized,index);
+    if (it==minimized.end()) return;
+    const auto slot=DockCount()+int(it-minimized.begin());
+    const auto visible=fit(width,DockCount()+int(minimized.size()),true).visible;
+    firstDock=std::clamp(firstDock,slot-visible+1,slot);
 }
 
 Layout Model::Dock(double magnify,double peak) {
@@ -239,7 +264,7 @@ Layout Model::Dock(double magnify,double peak) {
     const int regular=DockCount();
     const int count=regular+static_cast<int>(minimized.size());
     const bool large=width>=460;
-    const auto [size,show]=fit(width-(minimized.empty()?0:dockDivider),count,large?4:3);
+    const auto [size,show]=fit(width,count,!minimized.empty());
     const bool arrows=count>show;
     out.count=count;
     out.maxOffset=count-show;

@@ -165,6 +165,13 @@ bool DesktopReveal::Toggle(std::span<const WindowItem> items,const GUID& desktop
     return (action==DesktopAction::Show || action==DesktopAction::Restore) && Run(action,items,desktop);
 }
 
+bool DesktopReveal::Holds(const WindowItem& item,const GUID& desktop) const {
+    return std::ranges::any_of(held_,[&](const Entry& e) {
+        return e.handle==item.handle && e.pid==item.processId && e.desktop==desktop &&
+               ThreadOf(e.handle,e.pid)==e.thread;
+    });
+}
+
 DesktopReveal::~DesktopReveal() { Restore(); }
 
 void DesktopReveal::Restore() {

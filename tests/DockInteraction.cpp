@@ -796,6 +796,25 @@ struct PanelTest {
         GetWindowThreadProcessId(src.handle,&src.processId);
         ShowWindow(src.handle,SW_SHOWMINNOACTIVE);
         src.isMinimized=true;
+        auto other=src;
+        other.handle=reinterpret_cast<HWND>(UINT_PTR{42});
+        m.SetWindows({other,src});
+        app.PlaceDock(dock,m.Dock(),true);
+        const auto dest=app.MinimizedIcon(src.handle);
+        const auto first=app.MinimizedIcon(other.handle);
+        verify(!IsRectEmpty(&dest) && !IsRectEmpty(&first) && first.right<dest.left);
+        app.animations_=false;
+        app.AnimateMinimize(1,{120,100,760,580});
+        verify(!app.genie_.Active());
+        app.animations_=true;
+        app.AnimateMinimize(1,{120,100,760,580});
+        if (app.genie_.Active()) {
+            verify(app.genie_.Source()==src.handle && app.Animating() && app.clock_.Pending());
+            ShowWindow(src.handle,SW_SHOWNOACTIVATE);
+            app.Frame();
+            verify(!app.genie_.Active());
+            ShowWindow(src.handle,SW_SHOWMINNOACTIVE);
+        }
         auto& p=app.dockPreview_;
         for (int scale:{96,120,144,192}) {
             for (int x:{0,640,1280}) {

@@ -194,6 +194,7 @@ void App::AddTrayIcon() {
 
 void App::ReleaseShell() {
     // 先交还桌面，再等待图标、文件、托盘等后台任务。
+    genie_.Stop();
     dockPreview_.Hide();
     for (auto* s:{&board_,&overviewEdge_,&leftEdge_,&rightEdge_,&dock_,&bar_,&control_,&trayPanel_,&downloads_,&calendar_})
         if (s->hwnd && IsWindowVisible(s->hwnd)) ShowWindow(s->hwnd,SW_HIDE);
@@ -351,6 +352,7 @@ void App::DropReservations() {
 
 void App::WorkArea(BarSpace::Update update) {
     ++areas_;
+    genie_.Stop();
     dpi_=static_cast<int>(lume::dpi::Window(board_.hwnd));
     if (!dpi_) dpi_=96;
     BOOL animate=TRUE;
@@ -661,6 +663,7 @@ void App::ChangeSpace() {
     auto next=windows_.CurrentDesktop();
     if (next==space_) return;
     if (next.id!=space_.id) {
+        genie_.Stop();
         bluetoothMenu_.Cancel();
         desktopTap_={};
         if (drag_.source) EndDrag(true);
@@ -804,7 +807,17 @@ void App::RefreshWindows(bool force) {
             }
         }
     }
+    // 以系统确认的最小化为准，涵盖标题栏按钮、快捷键、程序坞菜单和微光设置。
+    int shrinking=localChanged && !active_ && !switchingSpace_ && !fullscreen && !clicked &&
+                  !parkResults_.Pending()?model_.NewlyMinimized(next):-1;
+    RECT shrinkFrame{};
+    if (shrinking>=0) {
+        const auto& app=next[shrinking];
+        if (reveal_.Holds(app,space_.id)) shrinking=-1;
+        else if (app.handle==priorWindow && app.processId==priorPid) shrinkFrame=priorRect;
+    }
     model_.SetWindows(std::move(next),std::move(others));
+    if (shrinking>=0) model_.RevealMinimized(shrinking);
     if (dockDirty_) palette_.art.Retain(model_);
     model_.desktopAction=reveal_.Next(model_.windows,space_.id,stage_.Enabled());
     if (IsWindowVisible(control_.hwnd)) Position(control_,model_.Control());
@@ -819,9 +832,10 @@ void App::RefreshWindows(bool force) {
             }
         }
         if (stage_.Enabled() && !nowDesktop && !parkResults_.Pending()) stage_.Focus(model_.windows,GetForegroundWindow(),space_.id);
-        if (previous || wasMinimized) AnimateStageChange(previous,previousFrame,arrival,wasMinimized);
+        if (shrinking<0 && (previous || wasMinimized)) AnimateStageChange(previous,previousFrame,arrival,wasMinimized);
     }
     Render(force || surfaceChange);
+    if (shrinking>=0) AnimateMinimize(shrinking,shrinkFrame);
 }
 
 void App::DesktopScanFailed() {
