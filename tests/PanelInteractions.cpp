@@ -182,7 +182,7 @@ struct PanelTest {
                 return r.option==option && r.index==index && r.side==side;
             });
             expect(it!=v.rows.end());
-            if (option==Opt::Position) expect(v.Focus(static_cast<int>(it-v.rows.begin())));
+            if (option==Opt::Position || option==Opt::Appearance) expect(v.Focus(static_cast<int>(it-v.rows.begin())));
             auto rect=it->area;
             if (option!=Opt::Navigate) rect.y-=v.scroll;
             auto p=rect.pixels(GetDpiForWindow(h));
@@ -236,11 +236,36 @@ struct PanelTest {
         expect(v.rows[v.focus].option==Opt::Zones);
         SendMessageW(h,WM_KEYDOWN,VK_LEFT,0);
         expect(v.focus==2);
+        expect(m.zoneStyle==ZoneStyle::Frosted);
+        press(Opt::Appearance,int(ZoneStyle::Dark),true);
+        expect(m.zoneStyle==ZoneStyle::Frosted);
+        press(Opt::Appearance,int(ZoneStyle::Light));
+        expect(m.zoneStyle==ZoneStyle::Light && v.rows[v.focus].checked && app.dirty_);
+        app.Save();
+        expect(restored.Load(app.settings_) && restored.zoneStyle==ZoneStyle::Light);
+        SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
+        expect(m.zoneStyle==ZoneStyle::Dark && v.rows[v.focus].checked);
+        app.Save();
+        expect(restored.Load(app.settings_) && restored.zoneStyle==ZoneStyle::Dark);
+        SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
+        SendMessageW(h,WM_KEYDOWN,VK_SPACE,0);
+        expect(m.zoneStyle==ZoneStyle::Dark && !app.dirty_);
+        SendMessageW(h,WM_KEYDOWN,VK_LEFT,0);
+        expect(m.zoneStyle==ZoneStyle::Light);
+        // 隐藏分区时仍能预选外观，不调用系统任务栏和桌面图标开关。
+        const bool shown=m.showZones;
+        m.showZones=false;
+        app.RefreshSettings();
+        press(Opt::Appearance,int(ZoneStyle::Frosted));
+        expect(m.zoneStyle==ZoneStyle::Frosted && !m.showZones && v.rows[v.focus].checked);
+        m.showZones=shown;
+        app.RefreshSettings();
         SendMessageW(h,WM_CLOSE,0,0);
         expect(!app.settingsWindow_ && !app.preferences_);
         KillTimer(app.board_.hwnd,App::SaveLayout);
         app.Save();
-        expect(!app.dirty_ && restored.Load(app.settings_) && restored.dockScreens && restored.dockDesktops);
+        expect(!app.dirty_ && restored.Load(app.settings_) && restored.dockScreens && restored.dockDesktops &&
+               restored.zoneStyle==ZoneStyle::Frosted && restored.showZones==shown);
         const auto handles=[](DWORD kind) {return GetGuiResources(GetCurrentProcess(),kind);};
         const auto graphics=handles(GR_GDIOBJECTS),windows=handles(GR_USEROBJECTS);
         for (int i=0;i<12;++i) {

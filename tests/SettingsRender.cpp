@@ -44,9 +44,19 @@ bool draw(const std::filesystem::path& out) {
                      {nullptr,43,L"屏幕 2  ·  1920 × 3072",{2560,0,4480,3072}}};
     if (m.ReserveStage(1)) m.ToggleReserve(1);
     using Page=SettingsView::Page;
+    auto zone=[&](const wchar_t* file,ZoneStyle style,int w,int h,int dpi,bool dark,int scroll=0) {
+        m.zoneStyle=style;
+        return save(out/file,m,Page::Zones,w,h,dpi,dark,scroll);
+    };
     return save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&
            save(out/L"stage.png",m,Page::Stage,824,610,96,false) &&
            save(out/L"zones.png",m,Page::Zones,824,610,96,false) &&
+           zone(L"zones-light.png",ZoneStyle::Light,824,610,96,false) &&
+           zone(L"zones-dark.png",ZoneStyle::Dark,824,610,96,false) &&
+           zone(L"zones-compact.png",ZoneStyle::Frosted,480,370,120,false) &&
+           zone(L"zones-scrolled.png",ZoneStyle::Light,480,370,120,false,999) &&
+           zone(L"zones-narrow.png",ZoneStyle::Dark,610,540,144,true) &&
+           zone(L"zones-night.png",ZoneStyle::Frosted,824,610,192,true) &&
            save(out/L"dark.png",m,Page::Stage,824,610,192,true) &&
            save(out/L"compact.png",m,Page::Dock,480,370,120,false) &&
            save(out/L"narrow.png",m,Page::Stage,614,496,144,true,100) &&

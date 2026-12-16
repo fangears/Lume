@@ -50,13 +50,22 @@ void preferences() {
                 verify(v.groups.size()==2 && v.groups[0].area.bottom()<v.groups[1].area.y);
                 verify(v.rows[static_cast<int>(page)].checked);
                 verify(v.Hit({-1,0})==-1 && v.Hit({width,0})==-1 && v.Hit({width/2,height})==-1);
-                if (height>=590) verify(!v.limit && v.Scrollbar()==Box{});
+                if (height>=590 || (page==Page::Zones && height>=540)) verify(!v.limit && v.Scrollbar()==Box{});
+                if (page==Page::Zones) {
+                    verify(v.hero.h>0 && v.hero.bottom()<v.groups.front().area.y);
+                    verify(std::ranges::count(v.rows,Opt::Appearance,&SettingsView::Row::option)==3);
+                }
                 for (int i=0;i<static_cast<int>(v.rows.size());++i) {
                     const auto& row=v.rows[i];
                     const auto& area=row.area;
                     verify(area.x>=0 && area.right()<=width && area.w>0 && area.h>0);
                     if (row.option==Opt::Reserve) verify(row.checked==(row.index==0));
                     if (row.option==Opt::Position) verify(row.checked==(row.side==StageSide::Auto));
+                    if (row.option==Opt::Appearance) {
+                        verify(row.enabled && row.checked==(row.index==int(m.zoneStyle)) && area.w>=88);
+                        verify(area.x-v.groups[0].area.x>=86 && area.right()<=v.groups[0].area.right()-16);
+                        verify(row.index==0?area.y>v.rows[i-1].area.bottom():area.x==v.rows[i-1].area.right());
+                    }
                     if (row.option==Opt::Reserve || row.option==Opt::StageMotion || row.option==Opt::Position ||
                         row.option==Opt::DesktopTap || row.option==Opt::Counts) verify(row.enabled==enabled);
                     if (!row.enabled) continue;
@@ -67,6 +76,27 @@ void preferences() {
                     verify(v.Hit({area.right()-18,y+area.h/2})==i);
                 }
             }
+        }
+    }
+    // 选中样式不随缩放、滚动或外层配色改变。三段按钮共用边界，边缘点击只命中一项。
+    v.page=Page::Zones;
+    for (const auto style:{ZoneStyle::Light,ZoneStyle::Dark,ZoneStyle::Frosted}) {
+        m.zoneStyle=style;
+        for (const bool dark:{false,true}) {
+            v.dark=dark;
+            v.Arrange(m,480,370);
+            v.Scroll(v.limit);
+            int selected=0;
+            for (int i=0;i<static_cast<int>(v.rows.size());++i) {
+                const auto& row=v.rows[i];
+                if (row.option!=Opt::Appearance) continue;
+                if (row.checked) {++selected;verify(int(style)==row.index);}
+                const auto r=row.area;
+                const int y=r.y+r.h/2-v.scroll;
+                verify(v.Hit({r.x,y})==i && v.Hit({r.right()-1,y})==i);
+                verify(v.Hit({r.right(),y})!=i);
+            }
+            verify(selected==1);
         }
     }
     // 多屏列表可滚动；换屏或缩放时收紧偏移，禁用项目不响应输入。

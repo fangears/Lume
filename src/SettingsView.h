@@ -8,7 +8,7 @@ struct SettingsView {
     enum class Page { Dock,Stage,Zones };
     enum class Option {
         Navigate, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Position, Reserve,
-        Zones, Counts, Manage, NewZone
+        Zones, Appearance, Counts, Manage, NewZone
     };
     struct Row {
         Box area;

@@ -10,6 +10,7 @@ using Page=SettingsView::Page;
 constexpr const wchar_t* names[]={L"程序坞",L"台前调度",L"桌面分区"};
 constexpr int navCount=3;
 constexpr int screenHeight=58;
+constexpr int appearanceHeight=56;
 struct DisplayRow {
     Box selector,space;
     explicit DisplayRow(Box area) {
@@ -30,6 +31,8 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     const int top=height>=520?69:53;
     hero={left,top,span,height>=590?126:height>=540?96:0};
     if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
+    // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
+    if (page==Page::Zones) hero.h=height>=590?126:height>=552?104:88;
     rows.clear();
     groups.clear();
     for (int i=0;i<navCount;++i)
@@ -89,12 +92,22 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     } else {
         group(L"桌面显示");
         row(Option::Zones,L"显示桌面分区",L"按类型整理桌面文件，保留原始文件位置。",m.showZones);
+        const int step=std::clamp((span-110)/3,72,108);
+        Box segment{left+span-16-3*step,y+(appearanceHeight-36)/2,step,36};
+        for (auto style:{ZoneStyle::Frosted,ZoneStyle::Light,ZoneStyle::Dark}) {
+            const auto label=style==ZoneStyle::Frosted?L"毛玻璃":style==ZoneStyle::Light?L"普通浅色":L"普通深色";
+            rows.push_back({segment,Option::Appearance,int(style),label,{},m.zoneStyle==style});
+            segment.x+=step;
+        }
+        y+=appearanceHeight;
+        groups.back().area.h+=appearanceHeight;
         row(Option::Counts,L"在分区标题旁显示项目数量",{},m.zoneCounts,m.showZones);
         group(L"整理文件");
         row(Option::Manage,L"管理桌面分区",L"调整位置和大小，或在分区间拖动文件。",false);
         row(Option::NewZone,L"新建分区",{},false,m.zones.size()<64);
     }
-    limit=std::max(0,y+(height>=420?26:12)-height);
+    const int padding=height>=420 && (page!=Page::Zones || height>=590)?26:12;
+    limit=std::max(0,y+padding-height);
     scroll=std::clamp(scroll,0,limit);
     if (focus>=int(rows.size()) || (focus>=0 && !rows[focus].enabled)) focus=int(page);
     pressed=hot=-1;
@@ -238,6 +251,46 @@ struct Pencil {
             fill({plot+i*(w*4/5-21)/6,y+h-9-len,(w*4/5-30)/6,len},2,ink);
         }
     }
+    void zoneDemo(int center,int y,int h,const Model& m,bool dark) {
+        const bool glass=m.zoneStyle==ZoneStyle::Frosted;
+        const bool night=glass?dark:m.zoneStyle==ZoneStyle::Dark;
+        const int x=center-116,t=y-h/2;
+        const Box card{x,t,232,h};
+        const DWORD ink=night?0xfff7fbff:0xff143043;
+        fill({x,t+4,232,h},13,0x190e334b);
+        fill({x,t+2,232,h},13,0x190e334b);
+        if (glass) {
+            // 仅绘制预览中的柔和底色和玻璃高光，无需读取桌面或模糊整个设置窗口。
+            GraphicsPath pane;
+            shape(pane,card,13);
+            LinearGradientBrush tint(Point(x-1,t-1),Point(x+233,t+h+1),
+                Color(night?0xff21556c:0xff89c8d4),Color(night?0xff286563:0xffabe5c9));
+            g.FillPath(&tint,&pane);
+            fill(card,13,0x4dffffff,0x200a456c);
+            edge(card,13,0xb8ffffff);
+        } else {
+            fill(card,13,night?0xff272932:0xfffafbfe);
+            edge(card,13,night?0xff494c56:0xffdfe5ea);
+        }
+        text({x+14,t+3,41,22},L"文件夹",12,ink,true);
+        if (m.zoneCounts) {
+            fill({x+57,t+7,18,14},7,night?0x32ffffff:0x170f2b42);
+            text({x+57,t+6,18,16},L"5",10,ink,true,false,true);
+        }
+        for (int i=0;i<3;++i) dot(x+193+i*4,t+14,1,ink);
+        line(x+212,t+15,x+215,t+12,ink,1.3f);
+        line(x+215,t+12,x+218,t+15,ink,1.3f);
+        line(x+13,t+28,x+219,t+28,night?0x39ffffff:0x260c2c44);
+        const int cy=t+28+(h-28)/2-9;
+        for (int i=0;i<5;++i) {
+            const int cx=x+17+i*43;
+            fill({cx,cy+1,26,20},3,0x220e3142);
+            fill({cx,cy-2,12,8},2,0xffffdd70);
+            fill({cx,cy+1,26,18},3,0xfff6b549);
+            fill({cx+2,cy+3,22,4},1,0xfffeffff);
+            fill({cx,cy+5,26,15},3,0xffffe587,0xffffb938);
+        }
+    }
     void banner(Box area,const SettingsView& view,const Model& m,DockArt& artCache,int dpi) {
         if (area.h<=0 || area.w<160) return;
         const auto page=view.page;
@@ -297,23 +350,7 @@ struct Pencil {
             } else fill({x-89,y-h/2-4,141,h},7,0x96e7e5ff);
             demoWindow(x-(m.stageMode?(right?98:49):64),y-h/2+1,147,h,0xff8264de);
         } else {
-            const int r=x-102,t=y-34;
-            if (m.showZones) {
-                fill({r,t+3,204,70},11,0x25122c37);
-                fill({r,t,204,70},11,0xd12d4755,0xd816293c);
-                edge({r,t,204,70},11,0x60e7fbff);
-                fill({r+13,t+11,35,5},2,0xe4f9fbff);
-                if (m.zoneCounts) fill({r+54,t+8,16,11},5,0x63ffdc94);
-                for (int i=0;i<3;++i) dot(r+178+i*5,t+14,1,0xffe5f5ff);
-                line(r+12,t+25,r+192,t+25,0x27ffffff);
-            }
-            for (int i=0;i<5;++i) {
-                const int cx=r+13+i*38,cy=t+(m.showZones?36:25);
-                fill({cx,cy-2,12,8},2,0xffffdd70);
-                fill({cx,cy+1,26,18},3,0xfff6b549);
-                fill({cx+2,cy+3,22,4},1,0xfffeffff);
-                fill({cx,cy+5,26,15},3,0xffffe587,0xffffbf4e);
-            }
+            zoneDemo(x,y,std::min(82,area.h-16),m,view.dark);
         }
         g.Restore(state);
     }
@@ -382,8 +419,16 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 p.fill({x-13,y-12,26,25},7,row.checked?0x36ffffff:accents[i]);
                 p.symbol(i,x,y);
                 if (!compact) p.text({x+23,r.y,r.w-51,r.h},row.name,14,row.checked?0xffffffff:ink,row.checked);
-            } else if (row.option==Option::Position) {
-                if (row.side==StageSide::Auto) p.fill({r.x,r.y,3*r.w,r.h},8,dark?0xff1e1f23:0xffedeef2);
+            } else if (row.option==Option::Position || row.option==Option::Appearance) {
+                const bool appearance=row.option==Option::Appearance;
+                if (appearance && row.index==int(ZoneStyle::Frosted)) {
+                    const auto group=groups.front().area;
+                    for (const int dy:{-appearanceHeight/2,appearanceHeight/2})
+                        p.line(group.x+16,y+dy,group.right()-16,y+dy,separator);
+                    p.text({group.x+17,y-12,r.x-group.x-24,24},L"分区外观",14,ink);
+                }
+                if (appearance?row.index==int(ZoneStyle::Frosted):row.side==StageSide::Auto)
+                    p.fill({r.x,r.y,3*r.w,r.h},8,dark?0xff1e1f23:0xffedeef2);
                 const Box segment{r.x+2,r.y+2,r.w-4,r.h-4};
                 if (row.checked) {
                     p.fill({segment.x,segment.y+1,segment.w,segment.h},6,0x23000000);
@@ -391,7 +436,18 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     p.edge(segment,6,dark?0xff65676e:0x10000000);
                 }
                 if (over) p.fill(segment,6,down?0x251181ff:0x101181ff);
-                p.text(r,row.name,13,row.enabled?(row.checked?ink:muted):faint,row.checked,false,true);
+                auto label=r;
+                if (appearance && r.w>=88) {
+                    const Box swatch{r.x+(r.w-(row.index==int(ZoneStyle::Frosted)?59:72))/2,y-7,14,14};
+                    if (row.index==int(ZoneStyle::Frosted)) {
+                        p.fill(swatch,4,0xffaceacf,0xff479cc1);
+                        p.line(swatch.x+4,y-3,swatch.x+10,y-3,0xc4ffffff,1.2f);
+                    } else p.fill(swatch,4,row.index==int(ZoneStyle::Light)?0xfffafbfe:0xff272932);
+                    p.edge(swatch,4,dark?0x60ffffff:0x45182c48);
+                    label.x+=20;
+                    label.w-=20;
+                }
+                p.text(label,row.name,13,row.enabled?(row.checked?ink:muted):faint,row.checked,false,true);
             } else {
                 const bool display=row.option==Option::Reserve && size_t(row.index)<m.stageDisplays.size();
                 if (display) {

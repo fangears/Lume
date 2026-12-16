@@ -122,6 +122,7 @@ void App::ApplySetting(SettingsView::Row row) {
         else RefreshGlass();
         break;
     case Opt::Zones: Fire(bar_,{{},Action::ZoneVisibility});return;
+    case Opt::Appearance: SetZoneStyle(static_cast<ZoneStyle>(row.index));return;
     case Opt::Counts: m.zoneCounts=!m.zoneCounts;Changed();return;
     case Opt::Manage: DestroyWindow(settingsWindow_);Board(true);return;
     case Opt::NewZone: ZoneName();return;
@@ -258,10 +259,13 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
         case VK_UP: v.Focus(v.focus-1);break;
         case VK_DOWN: v.Focus(v.focus+1);break;
         case VK_LEFT:case VK_RIGHT: {
-            if (v.focus>=0 && v.rows[v.focus].option==SettingsView::Option::Position) {
+            using Opt=SettingsView::Option;
+            const auto option=v.focus>=0?v.rows[v.focus].option:Opt::Navigate;
+            if (option==Opt::Position || option==Opt::Appearance) {
                 const auto next=v.focus+(w==VK_RIGHT?1:-1);
-                if (next>=0 && next<int(v.rows.size()) && v.rows[next].option==SettingsView::Option::Position &&
-                    v.rows[next].index==v.rows[v.focus].index && v.Focus(next)) ApplySetting(v.rows[next]);
+                if (next>=0 && next<int(v.rows.size()) && v.rows[next].option==option &&
+                    (option==Opt::Appearance || v.rows[next].index==v.rows[v.focus].index) && v.Focus(next))
+                    ApplySetting(v.rows[next]);
             } else v.Focus(w==VK_LEFT?static_cast<int>(v.page):3);
             break;
         }
