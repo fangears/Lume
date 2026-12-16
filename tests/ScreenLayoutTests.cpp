@@ -54,8 +54,42 @@ void CheckPage(const Layout& page,int height) {
     }
 }
 
+void CheckStacks(HMONITOR a,HMONITOR b) {
+    Model m;
+    m.displays={a,b};
+    auto one=Window(1,a,L"edit.exe"),two=Window(2,a,L"EDIT.exe"),three=Window(3,a,L"edit.exe");
+    auto other=Window(4,a),remote=Window(5,b,L"Edit.exe");
+    one.isMinimized=two.isMinimized=three.isMinimized=remote.isMinimized=true;
+    one.stageParked=two.stageParked=true;
+    m.SetWindows({one,two,three,other,remote});
+    CheckScreen(!m.Rail(true,a,650).count && !m.Rail(false,a,650).bounds.w);
+    m.stageMode=true;
+    m.SetWindows({one,two,three,other,remote});
+    const auto rail=m.Rail(true,a,650);
+    CheckScreen(rail.count==2 && rail.buttons.front().stackSize==2);
+    CheckScreen(m.Rail(true,b,650).count==0);
+    CheckScreen(m.minimized==std::vector<int>{2,4});
+    const auto dock=m.Dock();
+    CheckScreen(std::ranges::count(dock.buttons,Action::RestoreWindow,&Button::action)==2);
+    CheckScreen(m.dockApps==std::vector<int>{3});
+    const auto stack=m.Rail(true,a,650,0,nullptr,one.handle);
+    CheckScreen(stack.membersOnly && Switches(stack)==std::vector<int>{0,1});
+    CheckScreen(Switches(m.Rail(true,a,110,1,nullptr,one.handle))==std::vector<int>{1});
+    CheckScreen(!m.Rail(true,a,650,0,nullptr,remote.handle).membersOnly);
+    one.stageParked=one.isMinimized=false;
+    one.isActive=true;
+    m.SetWindows({one,two,three,other,remote});
+    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{1,3});
+    m.showDock=false;
+    CheckScreen(m.Dock().buttons.empty() && m.Rail(true,b,650).count==1);
+    m.showDock=true;
+    m.dockScreens=false;
+    CheckScreen(m.Rail(true,b,650).count==1);
+}
+
 void CheckSides(HMONITOR a,HMONITOR b,HMONITOR c) {
     Model m;
+    m.stageMode=true;
     m.displays={a,b};
     m.stageDisplays={{a,31,L"主屏",{0,0,2560,1080}},{b,32,L"屏幕 2",{2560,-990,4480,2082}}};
     m.SetWindows({Window(1,a),Window(2,b)});
@@ -106,7 +140,8 @@ void CheckSides(HMONITOR a,HMONITOR b,HMONITOR c) {
 void CheckLocalFront(HMONITOR a,HMONITOR b,HMONITOR c,bool automatic) {
     Model m;
     m.displays={a,b,c};
-    m.stageMode=automatic;
+    m.stageMode=true;
+    m.showDock=automatic;
     std::vector<WindowItem> items{
         Window(10,a,L"C:\\Shared.exe"),Window(11,a),Window(12,b),
         Window(13,b,L"c:\\shared.EXE"),Window(14,b),Window(15,c)
@@ -115,6 +150,7 @@ void CheckLocalFront(HMONITOR a,HMONITOR b,HMONITOR c,bool automatic) {
     // 使用与窗口刷新相同的顺序。每个新快照都只有一个全局焦点或完全失焦。
     auto refresh=[&](int active,bool reset=false,HMONITOR clicked=nullptr) {
         auto next=items;
+        for (auto& item:next) item.stageParked=item.isMinimized;
         for (int i=0;i<static_cast<int>(next.size());++i) next[i].isActive=i==active;
         m.PreserveFront(next,clicked,reset);
         for (int i=0;i<static_cast<int>(next.size());++i) {
@@ -195,8 +231,10 @@ void TestScreenLayout() {
     const auto second=reinterpret_cast<HMONITOR>(UINT_PTR{2});
     const auto third=reinterpret_cast<HMONITOR>(UINT_PTR{3});
     CheckSides(first,second,third);
+    CheckStacks(first,second);
     for (bool automatic:{false,true}) CheckLocalFront(first,second,third,automatic);
     Model m;
+    m.stageMode=true;
     m.dockScreens=false;
     m.displays={first,second,third};
     std::vector<WindowItem> apps{
@@ -230,7 +268,7 @@ void TestScreenLayout() {
         CheckScreen(Switches(test.Rail(true,second,800))==std::vector<int>{3,7});
         auto done=apps;
         done[2].isActive=false;
-        for (auto& item:done) if (item.monitor==first) item.isMinimized=true;
+        for (auto& item:done) if (item.monitor==first) item.stageParked=item.isMinimized=true;
         test.PreserveFront(done,nullptr);
         test.SetWindows(done);
         CheckScreen(!test.FrontOn(first) && test.FrontOn(second)==&test.windows[0]);
@@ -239,20 +277,20 @@ void TestScreenLayout() {
     CheckScreen(m.OnScreen(apps[6],nullptr) && !m.OnScreen(apps[6],second));
     CheckScreen(m.explorer==-1 && Switches(m.Dock())==std::vector<int>{2,5,6});
     for (bool automatic:{false,true}) {
-        m.stageMode=automatic;
+        m.showDock=automatic;
         // 同应用的另一扇窗口不能代替前台出现在预览中。副屏同应用仍可见。
         CheckScreen(Switches(m.Rail(true,first,800))==std::vector<int>{5,6});
         CheckScreen(Switches(m.Rail(true,second,800))==std::vector<int>{0,3,7});
     }
-    apps[2].isMinimized=true;
+    apps[2].stageParked=apps[2].isMinimized=true;
     m.SetWindows(apps);
     for (bool automatic:{false,true}) {
-        m.stageMode=automatic;
+        m.showDock=automatic;
         // 系统可能先报告最小化、再撤掉活动标志，期间就应重新列出该应用。
         CheckScreen(Switches(m.Rail(true,first,800))==std::vector<int>{2,5,6});
     }
     apps[2].isActive=false;
-    apps[3].isMinimized=true;
+    apps[3].stageParked=apps[3].isMinimized=true;
     apps[4].isActive=true;
     m.SetWindows(apps);
     const auto mainDock=m.Dock();
@@ -262,7 +300,7 @@ void TestScreenLayout() {
         if (b.action==Action::Switch && b.index==1) CheckScreen(b.tip.find(L"2 个窗口")!=b.tip.npos);
     const auto order=m.order,recent=m.recent;
     for (bool automatic:{false,true}) {
-        m.stageMode=automatic;
+        m.showDock=automatic;
         CheckScreen(Switches(m.Rail(true,nullptr,800))==std::vector<int>{2,5,6});
         CheckScreen(Switches(m.Rail(true,second,800))==std::vector<int>{3,7});
         // 预测恢复已最小化的应用，原前台按最近记录排在第一位。
@@ -277,7 +315,7 @@ void TestScreenLayout() {
         Model committed=m;
         auto restored=apps;
         restored[4].isActive=false;
-        restored[3].isMinimized=false;
+        restored[3].stageParked=restored[3].isMinimized=false;
         restored[3].isActive=true;
         committed.SetWindows(std::move(restored));
         CheckScreen(predicted==committed.Rail(true,second,800));
@@ -287,10 +325,10 @@ void TestScreenLayout() {
         CheckScreen(empty.bounds==Box{} && empty.buttons.empty() && !empty.count);
     }
     m.displays={second,first,third};
-    CheckScreen(Switches(m.Dock())==std::vector<int>{7,4,3,6} && m.explorer==7);
+    CheckScreen(Switches(m.Dock())==std::vector<int>{7,4,6} && m.explorer==7);
     m.SetWindows({apps[0],apps[4]});
     for (bool automatic:{false,true}) {
-        m.stageMode=automatic;
+        m.showDock=automatic;
         for (bool expanded:{false,true}) {
             CheckScreen(m.Rail(expanded,second,800).bounds==Box{});
             CheckScreen(m.Rail(expanded,second,800,0,apps[0].handle).bounds==Box{});
@@ -298,7 +336,7 @@ void TestScreenLayout() {
     }
 
     m.displays={first,second,third};
-    m.stageMode=false;
+    m.stageMode=true;
     apps.clear();
     for (UINT_PTR i=0;i<39;++i) apps.push_back(Window(100+i,i<32?first:second));
     m.SetWindows(apps);

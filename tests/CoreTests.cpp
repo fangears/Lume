@@ -40,7 +40,7 @@ void TestZoneSnap();
 
 void Layouts() {
     Model m;
-    m.autoZones=true;
+    m.stageMode=m.autoZones=true;
     m.desktopReady=true;
     for (int w:{400,480,600,768,940,950,1024,1280,1920,2560}) {
         for (int h:{400,600,720,1032,1440}) {
@@ -117,7 +117,7 @@ void Layouts() {
     first.isActive=true;
     m.SetWindows({first,Window(4)});
     first.isActive=false;
-    first.isMinimized=true;
+    first.stageParked=first.isMinimized=true;
     m.SetWindows({Window(4),first});
     auto mru=m.Rail(true,nullptr,m.height);
     CHECK(mru.buttons.front().index==1 && mru.buttons.front().action==Action::Switch);

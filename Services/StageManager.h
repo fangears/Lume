@@ -52,6 +52,8 @@ public:
     void Separate(const WindowItem& item, const GUID& desktop);
     bool Together(const WindowItem& a, const WindowItem& b, const GUID& desktop) const;
     bool CancelPendingMinimize(const WindowItem& item,const GUID& desktop);
+    void MarkParked(std::span<WindowItem> items,const GUID& desktop);
+    void Select(const WindowItem& target,std::span<const WindowItem> items,const GUID& desktop,bool single);
     bool JustParked(const WindowItem& item, const GUID& desktop) const;
 
 private:

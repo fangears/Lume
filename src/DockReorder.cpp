@@ -9,6 +9,8 @@ bool DockReorder::Begin(Model& model,const Layout& showing,int slot,Time now) {
     moving_=false;
     drop_={};
     auto base=model.Dock();
+    // 最小化窗口与常驻、运行应用共用翻页，不能把还原项当作排序落点。
+    base.count=model.DockCount();
     if (slot<0 || slot>=base.count || base.buttons.size()!=showing.buttons.size()) return false;
     first_=last_=gap_=-1;
     for (int i=0;i<static_cast<int>(base.buttons.size());++i) {

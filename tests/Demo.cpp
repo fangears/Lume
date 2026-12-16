@@ -200,7 +200,7 @@ class Example {
         auto list=model.windows;
         for (int i=0;i<3;++i) {
             list[i].isActive=i==next;
-            list[i].isMinimized=i!=next;
+            list[i].stageParked=list[i].isMinimized=i!=next;
         }
         model.SetWindows(std::move(list));
         bar=model.MenuBar();

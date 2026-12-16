@@ -337,7 +337,7 @@ void App::Menu(POINT at,Surface* source,int index) {
     const auto& b=query.button;
     const auto& apps=model_.windows;
     const int zone=query.zone;
-    const bool task=b.action==Action::Switch || b.action==Action::Windows;
+    const bool task=b.action==Action::Switch || b.action==Action::RestoreWindow || b.action==Action::Windows;
     if (source && source->view==View::Rail && task && stage_.Enabled() &&
         b.index>=0 && size_t(b.index)<apps.size() && space_.id!=GUID{}) {
         const auto& candidate=apps[b.index];
@@ -560,9 +560,9 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
     // 连点时，系统的前台事件可能仍在队列里。最近一次明确点击优先于过期的快照。
     if (transitioning) item.isActive=item.handle==intended;
     bool minimize=!exact && item.isActive && (GetKeyState(VK_MENU)&0x8000);
-    if (!exact && !minimize && item.isActive) {
+    if (!exact && !minimize && item.isActive && s.view!=View::Rail) {
         auto next=std::find_if(apps.begin(),apps.end(),[&](auto& a){
-            return a.handle!=item.handle && SameApp(a,item) &&
+            return a.handle!=item.handle && !a.isMinimized && SameApp(a,item) &&
                 (a.monitor==item.monitor || (s.view==View::Dock && model_.dockScreens));
         });
         if (next!=apps.end()) {
@@ -595,6 +595,14 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
                 from=CardFor(*leaving,item.handle);
             }
             if (minimized || leaving || transitioning) TransitionTo(leaving,from,&item,to);
+        }
+    }
+    if (s.view==View::Rail && !join && !minimize && stage_.Enabled() && !switchingSpace_) {
+        stage_.Select(item,apps,space_.id,exact || s.stack);
+        if (s.stack) {
+            s.stack=nullptr;
+            s.strip.offset=0;
+            previewsDirty_=true;
         }
     }
     if (minimize) windows_.Minimize(item.handle);
@@ -735,6 +743,7 @@ void App::Fire(Surface& s,Button button) {
         if (active_) Board(false);
         folder(board_.hwnd,FOLDERID_Downloads);
         break;
+    case Action::RestoreWindow: SwitchTo(s,i,button.box,false,true);break;
     case Action::Switch: SwitchTo(s,i,button.box,!!(GetKeyState(VK_SHIFT)&0x8000));break;
     case Action::Next: Scroll(s,1);break;
     case Action::Previous: Scroll(s,-1);break;

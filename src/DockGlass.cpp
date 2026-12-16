@@ -256,7 +256,11 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         previous=hit.right;
         g.action=b.action;
         g.down=i==state.pressed;
-        if (g.action==Action::Switch) {
+        if (g.action==Action::RestoreWindow) {
+            const auto* item=m.DockItem(b.index);
+            if (!item) return false;
+            g.image=item->icon;
+        } else if (g.action==Action::Switch) {
             const auto* item=m.DockItem(b.index);
             if (!item) return false;
             g.active=item->isActive;
@@ -266,7 +270,7 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
             g.action=Action::Switch;
             g.image=m.DockIcon(b.index);
         }
-        g.mark=b.action==Action::Switch;
+        g.mark=b.action==Action::Switch && !m.DockItem(b.index)->stageParked;
         auto glyph=b.icon;
         if (glyph.w<=0) {
             int size=i==state.hot?17:14;
@@ -366,6 +370,11 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         const auto& icon=g.icon;
         if (icon.x>=(right_+margin)*64 || icon.x+icon.side<=(left_-margin)*64) continue;
         Stamp(palette.art.Get(g.action,g.image,dpi),icon,g.down);
+        if (g.action==Action::RestoreWindow) {
+            const int badge=icon.side*6/11;
+            Stamp(palette.art.Get(Action::Switch,g.image,dpi),
+                  {icon.x+icon.side-badge,icon.y+icon.side-badge,badge},g.down);
+        }
         if (g.mark) indicator((icon.x+icon.side/2+32)/64,g.active);
     }
     return true;

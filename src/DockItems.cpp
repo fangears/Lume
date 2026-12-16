@@ -99,6 +99,7 @@ void Model::UpdatePrimaryDock() {
     dockScreensApplied_=dockScreens;
     dockDesktopsApplied_=dockDesktops;
     dockApps.clear();
+    minimized.clear();
     explorer=-1;
     for (auto& pin:pins) pin.window=-1;
 
@@ -128,7 +129,12 @@ void Model::UpdatePrimaryDock() {
         if (found==indices.end()) continue;
         const int i=found->second;
         const auto& w=*DockItem(i);
+        const bool local=size_t(i)<windows.size();
+        const bool parked=local && stageMode && w.stageParked;
+        const bool small=local && MinimizedInDock(w);
+        if (small) minimized.push_back(i);
         if (explorerPath(w.exePath)) {
+            if (small || parked) continue;
             if (prefer(i,explorer)) explorer=i;
             continue;
         }
@@ -137,6 +143,7 @@ void Model::UpdatePrimaryDock() {
             if (prefer(i,pinned->window)) pinned->window=i;
             continue;
         }
+        if (small || parked) continue;
         auto app=std::ranges::find_if(dockApps,[&](int other){return SameApp(w,*DockItem(other));});
         if (app==dockApps.end()) dockApps.push_back(i);
         else if (prefer(i,*app)) *app=i;
@@ -218,11 +225,13 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
 
 Layout Model::Dock(double magnify,double peak) {
     Layout out;
+    if (!showDock) return out;
     if (primaryDock_!=(displays.empty()?nullptr:displays.front()) ||
         dockScreensApplied_!=dockScreens || dockDesktopsApplied_!=dockDesktops) UpdatePrimaryDock();
-    const int count=DockCount();
+    const int regular=DockCount();
+    const int count=regular+static_cast<int>(minimized.size());
     const bool large=width>=460;
-    const auto [size,show]=fit(width,count,large?4:3);
+    const auto [size,show]=fit(width-(minimized.empty()?0:dockDivider),count,large?4:3);
     const bool arrows=count>show;
     out.count=count;
     out.maxOffset=count-show;
@@ -239,6 +248,13 @@ Layout Model::Dock(double magnify,double peak) {
     add(Action::Start,L"开始菜单");
     if (arrows) add(Action::Previous,L"上一项",0,24);
     for (int slot=firstDock;slot<firstDock+show;++slot) {
+        if (slot>=regular) {
+            if (slot==std::max(firstDock,regular)) x+=dockDivider;
+            const int index=minimized[slot-regular];
+            const auto& item=windows[index];
+            add(Action::RestoreWindow,L"还原 · "+(item.title.empty()?item.appName:item.title),index);
+            continue;
+        }
         if (slot==std::max(firstDock,PinnedCount())) x+=dockDivider;
         const int index=DockWindow(slot);
         if (index>=0) add(Action::Switch,AppTip(index),index);

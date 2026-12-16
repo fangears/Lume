@@ -134,6 +134,9 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
     } else if (s.view==View::MenuBar && action==Action::None) {
         add(Settings,L"设置…");
         if (m.stageMode) reserve();
+    } else if (s.view==View::Dock && action==Action::RestoreWindow) {
+        const auto* item=m.DockItem(index);
+        if (item) add(Window,L"还原 · "+(item->title.empty()?item->appName:item->title),index);
     } else if (action==Action::Switch || action==Action::Windows) {
         const bool dock=s.view==View::Dock;
         const auto* selected=m.DockItem(index);

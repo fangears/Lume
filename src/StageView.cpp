@@ -88,6 +88,14 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
         c.wasIconic=item.isMinimized;
         c.frame=PreviewArea(b.box,right_).pixels(dpi);
         c.badge=BadgeArea(b.box,right_).pixels(dpi);
+        c.members=b.stackSize;
+        if (c.members>1 && b.box.h>=48) {
+            c.stack=c.frame;
+            const int step=MulDiv(10,dpi_,96);
+            c.frame.top+=step;
+            if (right_) c.frame.left+=step;
+            else c.frame.right-=step;
+        }
         if (!host) continue;
         const auto slot=b.box.pixels(dpi);
         c.top=slot.top-MulDiv(3,dpi,96);
@@ -218,6 +226,23 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
             const auto& c=cards_[i];
             const bool hot=pointer.hot==i;
             const auto r=c.frame;
+            if (!IsRectEmpty(&c.stack)) {
+                // 叠放时只注册最前一张实时缩略图，另外两层由原有的透明画布绘制。
+                for (int n=0;n<2;++n) {
+                    auto back=c.stack;
+                    const int inset=MulDiv(10-n*5,dpi_,96);
+                    if (right_) back.right-=inset;
+                    else back.left+=inset;
+                    back.top+=MulDiv(n*5,dpi_,96);
+                    back.bottom-=inset;
+                    GraphicsPath outline;
+                    roundRect(outline,back,.6f*s,8*s);
+                    SolidBrush layer(Color(n?0xde7489a9:0xb2cbd8eb));
+                    Pen rim(Color(172,246,250,255),s);
+                    g.FillPath(&layer,&outline);
+                    g.DrawPath(&rim,&outline);
+                }
+            }
             // 阴影只分布在预览外缘，不覆盖内容。
             for (int n=1;n<=5;++n) {
                 auto shadow=r;
@@ -236,6 +261,22 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
             }
             Pen stroke(Color(hot?230:c.active?158:95,245,251,255),s*(hot?1.7f:1.05f));
             g.DrawPath(&stroke,&edge);
+            if (!IsRectEmpty(&c.stack)) {
+                const auto count=std::to_wstring(c.members);
+                const int width=MulDiv(14+7*static_cast<int>(count.size()),dpi_,96);
+                const int x=right_?c.stack.left:c.stack.right-width;
+                RECT chip{x,c.stack.top,x+width,c.stack.top+MulDiv(20,dpi_,96)};
+                GraphicsPath pill;
+                roundRect(pill,chip,0,9*s);
+                SolidBrush bg(Color(243,31,46,71)),fg(Color(255,252,254,255));
+                g.FillPath(&bg,&pill);
+                Font font(L"Segoe UI",12*s,FontStyleBold,UnitPixel);
+                StringFormat format;
+                format.SetAlignment(StringAlignmentCenter);
+                format.SetLineAlignment(StringAlignmentCenter);
+                g.DrawString(count.c_str(),-1,&font,RectF(REAL(x),REAL(chip.top),REAL(width),
+                             REAL(chip.bottom-chip.top)),&format,&fg);
+            }
         }
     }
     for (int i=0;i<static_cast<int>(cards_.size());++i) {
@@ -267,7 +308,7 @@ void StageView::Sync(HWND hwnd,const Layout& l,const Model& m,int dpi,PointerSta
         w_==pixels.right-pixels.left && h_==pixels.bottom-pixels.top && position_.y==destination.y &&
         cards_.size()==l.buttons.size() && std::equal(cards_.begin(),cards_.end(),l.buttons.begin(),[&](const auto& c,const auto& b) {
             const auto& a=m.windows[b.index];
-            return a.handle==c.source && a.processId==c.pid && a.icon==c.icon && c.thumb &&
+            return a.handle==c.source && a.processId==c.pid && a.icon==c.icon && c.thumb && c.members==b.stackSize &&
                    a.isActive==c.active && (b.index==m.explorer)==c.explorer && (Moving() || (c.wasIconic && a.isMinimized));
         })) {
         Repaint(state,palette);
@@ -371,7 +412,7 @@ int StageView::Hit(POINT client) const {
     for (int i=static_cast<int>(cards_.size())-1;i>=0;--i) {
         const auto& c=cards_[i];
         const POINT p{client.x,client.y-c.shift};
-        if (Opacity(c)>36 && (PtInRect(&c.frame,p) || PtInRect(&c.badge,p))) return i;
+        if (Opacity(c)>36 && (PtInRect(&c.frame,p) || PtInRect(&c.badge,p) || PtInRect(&c.stack,p))) return i;
     }
     return -1;
 }
@@ -407,7 +448,7 @@ void StageView::Mask(HWND host,int skip) {
         auto all=CreateRectRgn(right_?w_-edge:0,0,right_?w_:edge,h_);
         for (const auto& c:cards_) {
             if (!Opacity(c)) continue;
-            auto frame=c.frame,badge=c.badge;
+            auto frame=IsRectEmpty(&c.stack)?c.frame:c.stack,badge=c.badge;
             OffsetRect(&frame,0,c.shift);
             OffsetRect(&badge,0,c.shift);
             include(all,frame,MulDiv(18,dpi_,96));

@@ -242,7 +242,7 @@ void App::CheckStartup() {
             if (!settled || missingTop) model_.showMenuBar=false;
             if (!settled || missingBottom) model_.showDock=false;
             if (!settled) model_.stageMode=false;
-            bars_.Restore();
+            if (!settled) bars_.Restore();
             shell_.Apply(model_.HideNativeTaskbar(),false);
             model_.systemHidden=shell_.TaskbarHidden();
             WorkArea();
@@ -632,6 +632,7 @@ void App::RefreshWindows(bool force) {
     ++snapshots_;
     std::vector<WindowItem> others;
     auto next=windows_.Snapshot(model_.showDock && model_.dockDesktops && space_.count!=1?&others:nullptr);
+    stage_.MarkParked(next,space_.id);
     // 自己的日历等临时面板获得焦点时，保留其下方的应用身份和侧栏筛选。
     if (fg && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd || fg==trayPanel_.hwnd) && !active_) {
         for (const auto& old:model_.windows) if (old.isActive && !old.isMinimized) {
@@ -735,7 +736,7 @@ void App::SetHot(Surface& s,int index) {
     KillTimer(board_.hwnd,TipDelay);
     const int previous=s.pointer.hot;
     s.pointer.hot=index;
-    if (index>=0 && s.view!=View::Rail && s.view!=View::Calendar && s.view!=View::Control) SetTimer(board_.hwnd,TipDelay,s.view==View::Zone?630:320,nullptr);
+    if (index>=0 && (s.view!=View::Rail || s.stack) && s.view!=View::Calendar && s.view!=View::Control) SetTimer(board_.hwnd,TipDelay,s.view==View::Zone?630:320,nullptr);
     if (s.view==View::Dock) {
         auto arrow=[&](int i){return i>=0 && size_t(i)<s.layout.buttons.size() && s.layout.buttons[i].icon.w==0;};
         if (!arrow(index) && !arrow(previous)) return;
@@ -994,6 +995,7 @@ void App::Timer(UINT_PTR timer) {
             SendMessageW(tip_,TTM_TRACKACTIVATE,TRUE,reinterpret_cast<LPARAM>(&t));
             return true;
         };
+        for (auto& [screen,rail]:sideRails_) if (show(*rail)) return;
         if (!show(dock_) && !show(rail_) && !show(bar_) && !show(trayPanel_) && !show(board_)) {
             for (auto& [id,s]:zones_) if (show(*s)) return;
         }
@@ -1264,6 +1266,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             }
             if (action==Action::TrayMore) {Fire(s,s.layout.buttons[index]);return 0;}
         }
+        if (ToggleStack(s,index)) return 0;
         if (ClientToScreen(s.hwnd,&p)) Menu(p,&s,index);
         return 0;
     }

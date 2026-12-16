@@ -44,7 +44,8 @@ private:
         HWND source{};
         DWORD pid{};
         HTHUMBNAIL thumb{};
-        RECT frame{},badge{};
+        RECT frame{},badge{},stack{};
+        int members{1};
         HICON icon{};
         bool explorer{},active{},wasIconic{};
         int top{},bottom{},firstShift{},shift{};

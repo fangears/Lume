@@ -250,7 +250,7 @@ int rapid(Sample& s,int dpi) {
     auto layout=[&](int active) {
         for (int i=0;i<3;++i) {
             s.m.windows[i].isActive=active==i;
-            s.m.windows[i].isMinimized=active!=i;
+            s.m.windows[i].stageParked=s.m.windows[i].isMinimized=active!=i;
         }
         return s.m.Rail(true,screen,logicalHeight);
     };

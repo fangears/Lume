@@ -173,7 +173,8 @@ struct StageManager::State {
     Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
     std::vector<Group> groups;
     std::unordered_map<HWND, Parked> parked;
-    HWND last{};
+    HWND last{},single{};
+    DWORD singlePid{};
     Scope scope{};
 
     State() {
@@ -284,6 +285,46 @@ bool StageManager::Prepare(std::span<const WindowItem> items,const GUID& desktop
 }
 
 bool StageManager::Enabled() const { return state_ != nullptr; }
+
+void StageManager::MarkParked(std::span<WindowItem> items,const GUID& desktop) {
+    if (!state_) return;
+    state_->Prune();
+    for (auto& item:items) {
+        const auto held=state_->parked.find(item.handle);
+        item.stageParked=held!=state_->parked.end() && held->second.pid==item.processId &&
+            held->second.scope==Scope{item.monitor,desktop} && held->second.phase!=Parked::Restoring;
+    }
+}
+
+void StageManager::Select(const WindowItem& target,std::span<const WindowItem> items,
+                          const GUID& desktop,bool single) {
+    if (!state_ || !target.monitor || !ThreadOf(target.handle,target.processId)) return;
+    auto& state=*state_;
+    const Scope scope{target.monitor,desktop};
+    if (!state.InScope(target.handle,scope,true)) return;
+    state.single=single?target.handle:nullptr;
+    state.singlePid=single?target.processId:0;
+    state.last=nullptr;
+    if (single) return;
+    // 后排窗口先还原，主窗口由调用方最后激活。用户单独最小化的窗口不跟随。
+    for (const auto& item:items) {
+        if (item.handle==target.handle || item.monitor!=target.monitor || !SameApp(target,item) ||
+            !ThreadOf(item.handle,item.processId)) continue;
+        const auto held=state.parked.find(item.handle);
+        if (held!=state.parked.end() && held->second.pid==item.processId && held->second.scope==scope) {
+            auto& record=held->second;
+            if (record.phase!=Parked::Restoring && state.CanRestore(item.handle,record,true) &&
+                State::Restore(item.handle,record)) {
+                record.phase=Parked::Restoring;
+                record.sent=GetTickCount64();
+            }
+        } else if (!item.isMinimized && !IsIconic(item.handle) && Ordinary(item.handle) &&
+                   state.InScope(item.handle,scope,true)) {
+            SetWindowPos(item.handle,HWND_TOP,0,0,0,0,SWP_NOACTIVATE|SWP_NOOWNERZORDER|
+                         SWP_NOMOVE|SWP_NOSIZE|SWP_ASYNCWINDOWPOS);
+        }
+    }
+}
 
 bool StageManager::JustParked(const WindowItem& item,const GUID& desktop) const {
     if (!state_) return false;
@@ -407,11 +448,14 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
 
     // 非前台的新窗口、标题更新和缩放通知不构成切换，不能因此收起用户的新窗口。
     if (!switched) return;
+    const bool single=state.single==target && state.singlePid==lead->processId;
+    state.single=nullptr;
     for (const auto& item : current) {
         if (item.monitor != scope.monitor) continue;
         HWND window = item.handle;
         if (foreground() != target) break;
         if (Together(*lead, item, desktop)) {
+            if (single && window!=target && SameApp(*lead,item)) continue;
             const auto held = state.parked.find(window);
             const bool ours = held != state.parked.end() && held->second.scope == scope &&
                               held->second.pid==item.processId;

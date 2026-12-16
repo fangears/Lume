@@ -73,6 +73,7 @@ void App::ClearPreviews() {
         KillTimer(s.hwnd,RailLeave);
         s.pointer={};
         s.tracking=s.edgeLatched=false;
+        s.stack=nullptr;
         s.strip.Clear();
         s.strip.slide.duration=0;
         s.strip.offset=0;
@@ -85,7 +86,14 @@ void App::ClearPreviews() {
 void App::RenderRail(Surface& s,bool force) {
     if (!stage_.Enabled()) return;
     auto& strip=s.strip;
-    auto layout=model_.Rail(strip.open || strip.slide.duration,s.band.screen,bandHeight(s),strip.offset);
+    if (s.stack && std::ranges::none_of(model_.windows,[&](auto& w) {
+        return w.handle==s.stack && w.processId==s.stackPid;
+    })) s.stack=nullptr;
+    auto layout=model_.Rail(strip.open || strip.slide.duration,s.band.screen,bandHeight(s),strip.offset,nullptr,s.stack);
+    if (s.stack && (!layout.membersOnly || layout.count<2)) {
+        s.stack=nullptr;
+        layout=model_.Rail(strip.open || strip.slide.duration,s.band.screen,bandHeight(s),0);
+    }
     if (!layout.count) {
         if (IsWindowVisible(s.hwnd)) ShowWindow(s.hwnd,SW_HIDE);
         if (s.layout.count || strip.Overlay()) strip.Clear();
@@ -154,6 +162,7 @@ void App::ArmRail(Surface& s,bool show,bool hover) {
         auto now=Clock::now();
         const auto start=strip.slide.duration?strip.slide.Value(now):strip.open?1.:0.;
         strip.open=show;
+        if (!show) s.stack=nullptr;
         if (show) strip.offset=0;
         const int duration=animations_ && model_.stageAnimations && (show || s.layout.count)?
             static_cast<int>((show?218:171)*std::sqrt(std::abs(start-(show?1.:0.)))):0;
@@ -180,6 +189,23 @@ void App::Rail(bool show,bool hover) {
     if (rearrange && stage_.Enabled()) UpdateStageSpace();
     else Render(false);
 }
+bool App::ToggleStack(Surface& s,int index) {
+    if (!stage_.Enabled() || s.view!=View::Rail || drag_.source) return false;
+    if (s.stack) s.stack=nullptr;
+    else {
+        if (index<0 || size_t(index)>=s.layout.buttons.size()) return false;
+        const auto& card=s.layout.buttons[index];
+        if (card.stackSize<2 || card.index<0 || size_t(card.index)>=model_.windows.size()) return false;
+        const auto& item=model_.windows[card.index];
+        s.stack=item.handle;
+        s.stackPid=item.processId;
+    }
+    s.strip.offset=0;
+    KillTimer(s.hwnd,RailLeave);
+    RenderRail(s,true);
+    return true;
+}
+
 void App::ToggleRail(Surface& s) {
     if (!stage_.Enabled()) return;
     const bool show=!s.strip.open;

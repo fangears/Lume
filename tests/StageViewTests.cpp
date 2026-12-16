@@ -46,6 +46,7 @@ void Exercise(int dpi,bool right) {
     DockPalette palette;
     StageView stage;
     Model model;
+    model.stageMode=true;
     const auto screen=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
     model.displays={screen};
     model.stageDisplays={{screen,37,L"测试屏幕"}};

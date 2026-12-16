@@ -101,14 +101,24 @@ const WindowItem* Model::FrontOn(HMONITOR screen) const {
     return visible;
 }
 
-std::vector<int> Model::Applications(HMONITOR screen) const {
+bool Model::MinimizedInDock(const WindowItem& item) const {
+    return item.isMinimized && !item.stageParked && showDock && (dockScreens || OnScreen(item,nullptr));
+}
+
+std::vector<int> Model::Applications(HMONITOR screen,HWND stack) const {
+    const auto selected=stack?std::ranges::find(windows,stack,&WindowItem::handle):windows.end();
     std::vector<int> apps;
     apps.reserve(windows.size());
     auto add=[&](int index) {
         const auto& item=windows[index];
-        if (!OnScreen(item,screen)) return;
-        if (std::ranges::none_of(apps,[&](int i){return SameApp(item,windows[i]);}))
-            apps.push_back(index);
+        if (!OnScreen(item,screen) || MinimizedInDock(item)) return;
+        if (selected!=windows.end()) {
+            if (SameApp(item,*selected) && std::ranges::find(apps,index)==apps.end()) apps.push_back(index);
+            return;
+        }
+        const auto previous=std::ranges::find_if(apps,[&](int i){return SameApp(item,windows[i]);});
+        if (previous==apps.end()) apps.push_back(index);
+        else if (item.stageParked && !windows[*previous].stageParked) *previous=index;
     };
     // 先按最近激活记录选择同屏代表，再补上本次启动后尚未激活的应用。
     for (auto handle:recent) {
@@ -313,14 +323,18 @@ Box BadgeArea(Box card,bool right) {
     return {right?card.right()-inset-size:card.x+inset,card.bottom()-size-std::min(1,card.h-size),size,size};
 }
 
-Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,HWND foregroundOverride) const {
+Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,HWND foregroundOverride,HWND stack) const {
     Layout out;
     out.collapsed=!expanded;
-    if (availableHeight<=0) return out;
+    if (!stageMode || availableHeight<=0) return out;
     const auto display=screen?std::ranges::find(stageDisplays,screen,&StageDisplay::screen):stageDisplays.begin();
     const auto index=static_cast<size_t>(display-stageDisplays.begin());
     out.rightRail=StageOnRight(index);
-    auto apps=Applications(screen);
+    if (stack && std::ranges::none_of(windows,[&](const auto& w) {
+        return w.handle==stack && OnScreen(w,screen) && !MinimizedInDock(w);
+    })) stack=nullptr;
+    auto apps=Applications(screen,stack);
+    out.membersOnly=stack!=nullptr;
     // 切换目标即便已最小化，也按即将恢复处理。目标已消失时沿用真实前台。
     auto foreground=foregroundOverride
         ?std::ranges::find(windows,foregroundOverride,&WindowItem::handle):windows.end();
@@ -334,13 +348,16 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
             return item.isActive && !item.isMinimized && OnScreen(item,screen);
         });
     }
-    // 自动收窗仅决定窗口状态。预览始终只显示本屏的后台应用。
+    // 单独挑选后仍被收起的兄弟窗口要继续有入口。预测整体切换时整组退出侧栏。
+    auto covered=[&](int i,const WindowItem& front) {
+        return SameApp(windows[i],front) && (foregroundOverride || !windows[i].stageParked);
+    };
     if (foreground!=windows.end() && OnScreen(*foreground,screen))
-        std::erase_if(apps,[&](int i){return SameApp(windows[i],*foreground);});
+        std::erase_if(apps,[&](int i){return covered(i,*foreground);});
     if (!foregroundOverride) {
         for (const auto& front:windows)
             if (front.stillOnStage && !front.isMinimized && OnScreen(front,screen))
-                std::erase_if(apps,[&](int i){return SameApp(windows[i],front);});
+                std::erase_if(apps,[&](int i){return covered(i,front);});
     }
     out.count=static_cast<int>(apps.size());
     if (!out.count) return out;
@@ -364,7 +381,16 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
     out.buttons.reserve(show);
     for (int row=0;row<show;++row) {
         const Box card{out.viewport.x,row*(cardHeight+gap),cardWidth,cardHeight};
-        out.buttons.push_back({card,Action::Switch,apps[out.offset+row],{}});
+        const auto app=apps[out.offset+row];
+        const auto& item=windows[app];
+        out.buttons.push_back({card,Action::Switch,app,stack?item.title:std::wstring{}});
+        if (!stack) {
+            const int members=static_cast<int>(std::ranges::count_if(windows,[&](const auto& w) {
+                return OnScreen(w,screen) && SameApp(w,item) && !MinimizedInDock(w) &&
+                       !((w.isActive || w.stillOnStage) && !w.isMinimized && !foregroundOverride);
+            }));
+            out.buttons.back().stackSize=std::max(1,members);
+        }
     }
     return out;
 }

@@ -38,6 +38,8 @@ struct Surface {
     PointerState pointer;
     bool tracking{},neighborEdge{};
     bool edgeLatched{};
+    HWND stack{};
+    DWORD stackPid{};
     POINT edgeAt{};
     int wheel{};
     ShellVisibility::DisplayBand band{};
@@ -215,6 +217,7 @@ private:
     void Board(bool show,int frontZone=0);
     void Rail(bool show,bool hover=false);
     void ToggleRail(Surface&);
+    bool ToggleStack(Surface&,int index);
     bool AnyRail() const;
     void ArmRail(Surface&,bool show,bool hover=false);
     void AutoRails();

@@ -83,6 +83,13 @@ struct Art {
             }
             break;
         }
+        case Action::RestoreWindow:
+            panel(1,12,94,72,10,0xfff8fbff,0xffb4cce9,0xfffbfdff);
+            panel(6,29,84,49,5,0xff93b9ee,0xff486ab3);
+            for (int i=0;i<3;++i) dot(12.f+i*9.f,21,2.8f,0xff6884a6);
+            lines({{15,41},{55,41}},4,0xc8ffffff);
+            lines({{15,51},{39,51}},4,0x96ffffff);
+            break;
         case Action::Trash: {
             GraphicsPath path;
             path.AddLine(14,20,22,87);

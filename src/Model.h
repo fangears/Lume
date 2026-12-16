@@ -23,7 +23,7 @@ inline constexpr int batteryFullWidth=76;
 
 enum class View { Board, Zone, Dock, Rail, MenuBar, Control, Calendar, Downloads, TrayPanel };
 constexpr bool TraySurface(View view) {return view==View::MenuBar || view==View::TrayPanel;}
-enum class Action { None, File, Directory, Downloads, Rail, Close, Switch, LaunchPin, DockGap,
+enum class Action { None, File, Directory, Downloads, Rail, Close, Switch, LaunchPin, DockGap, RestoreWindow,
                     Previous, Next, Menu, NewZone, Arrange, Fold, Move, Resize,
                     Start, Clock, Desktop, Trash, Windows, Control, Settings, Stage, StageDisplays, SystemBar, ZoneVisibility,
                     Overview, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today, Tray, TrayMore, Battery };
@@ -51,6 +51,7 @@ struct Button {
         bool operator==(const Residual&) const=default;
     } fine;
     int dockSlot{-1}; // 只对可排序的应用有效，左侧常驻项目排在临时应用之前。
+    int stackSize{1};
     bool operator==(const Button&) const = default;
 };
 
@@ -62,7 +63,7 @@ struct Layout {
     Box viewport;
     std::vector<Button> buttons;
     int offset{}, maxOffset{}, columns{}, zone{}, count{};
-    bool collapsed{},rightRail{};
+    bool collapsed{},rightRail{},membersOnly{};
     int Hit(int x, int y) const;
     POINT RailPosition(RECT band,int dpi,double shown=1.) const;
     bool operator==(const Layout&) const = default;
@@ -150,7 +151,7 @@ struct Model {
     std::vector<WindowItem> windows,otherWindows;
     std::vector<HWND> order,recent;
     std::vector<DockPin> pins;
-    std::vector<int> dockApps;
+    std::vector<int> dockApps,minimized;
     int explorer{-1};
     std::map<int,Zone> zones;
     std::map<std::wstring,int> assigned;
@@ -163,7 +164,7 @@ struct Model {
     bool ApplicationsChanged(const std::vector<WindowItem>& next) const;
     Layout Board() const;
     // 切换前传入预计获得前台的窗口，只预测布局，不改变最近使用顺序。
-    Layout Rail(bool expanded,HMONITOR screen,int availableHeight,int offset=0,HWND foregroundOverride=nullptr) const;
+    Layout Rail(bool expanded,HMONITOR screen,int availableHeight,int offset=0,HWND foregroundOverride=nullptr,HWND stack=nullptr) const;
     Layout Dock(double magnify=0,double peak=-1);
     int PinnedCount() const { return static_cast<int>(pins.size()); }
     int DockCount() const { return PinnedCount()+static_cast<int>(dockApps.size()); }
@@ -206,7 +207,8 @@ private:
     void UpdatePrimaryDock();
     bool dockScreensApplied_{true},dockDesktopsApplied_{true};
     bool DockIncludes(int index) const;
-    std::vector<int> Applications(HMONITOR screen) const;
+    bool MinimizedInDock(const WindowItem& item) const;
+    std::vector<int> Applications(HMONITOR screen,HWND stack) const;
     std::wstring AppTip(int index) const;
 };
 

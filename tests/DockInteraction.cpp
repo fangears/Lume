@@ -117,6 +117,7 @@ void enumerate(Model& m) {
 // 监视器、焦点和最小化状态均来自系统。单屏设备仍会运行常规的多屏模型测试。
 void checkMonitorFocus() {
     Model m;
+    m.stageMode=true;
     enumerate(m);
     if (m.displays.size()<2) {std::puts("physical dual-monitor check unavailable");return;}
     std::vector<WindowItem> items(2);
@@ -151,7 +152,7 @@ void checkMonitorFocus() {
         for (int i=0;i<2;++i) {
             const auto screen=m.displays[i];
             const auto rail=m.Rail(true,screen,640);
-            if (IsIconic(items[i].handle)) verify(!m.FrontOn(screen) && rail.count==1 && rail.buttons[0].index==i);
+            if (IsIconic(items[i].handle)) verify(!m.FrontOn(screen) && !rail.count && m.minimized.size()==1);
             else verify(m.FrontOn(screen)==&m.windows[i] && !rail.count);
         }
     };
@@ -531,7 +532,32 @@ struct PanelTest {
                 std::printf("monitor=%zu dpi=%d %s edge=%ld width=%ld\n",i,s.band.dpi,right?"right":"left",p.x,edge.right-edge.left);
             }
         }
+        // 保持一个实时预览，右键后才展开另一个同应用窗口，并暂时收起其他组。
+        auto& rail=app.rail_;
+        auto sibling=items.front(),other=sibling;
+        sibling.handle=host;
+        other.handle=app.board_.hwnd;
+        other.exePath=L"other.exe";
+        app.animations_=false;
+        rail.strip.open=true;
+        m.SetWindows({items.front(),sibling,other});
+        app.RenderRail(rail,true);
+        verify(rail.layout.count==2 && rail.layout.buttons[0].stackSize==2);
+        auto rightClick=[&] {
+            const auto rect=rail.strip.Origin(items.front().handle);
+            POINT cursor{(rect.left+rect.right)/2,(rect.top+rect.bottom)/2};
+            verify(!IsRectEmpty(&rect) && ScreenToClient(rail.hwnd,&cursor));
+            app.Dispatch(rail,WM_RBUTTONUP,0,MAKELPARAM(cursor.x,cursor.y));
+        };
+        rightClick();
+        verify(rail.layout.membersOnly && rail.layout.count==2 && rail.layout.buttons[1].index==1);
+        rightClick();
+        verify(!rail.layout.membersOnly && rail.layout.buttons[1].index==2);
+        rightClick();
         DestroyWindow(host);
+        m.SetWindows({items.front(),other});
+        app.RenderRail(rail,true);
+        verify(!rail.stack && !rail.layout.membersOnly && rail.layout.count==2);
         m.SetWindows({});
         app.EachRail([&](Surface& s) {
             app.RenderRail(s,true);

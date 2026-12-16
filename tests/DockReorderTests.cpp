@@ -121,6 +121,7 @@ void allDesktops() {
     const auto primary=reinterpret_cast<HMONITOR>(UINT_PTR{1});
     const auto side=reinterpret_cast<HMONITOR>(UINT_PTR{2});
     m.displays={primary,side};
+    m.stageMode=true;
     m.desktopIndex=1;
     m.desktopCount=2;
     auto a=window(1,L"甲"),b=window(2,L"乙"),c=window(3,L"丙"),a2=window(4,L"甲"),d=window(5,L"丁");
