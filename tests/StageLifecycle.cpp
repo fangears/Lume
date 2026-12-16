@@ -60,7 +60,7 @@ void pump() {
 }
 struct Windows {
     std::vector<WindowItem> items;
-    ~Windows() {for (const auto& w:items) DestroyWindow(w.handle);}
+    ~Windows() {for (const auto& w:items) if (w.processId==GetCurrentProcessId()) DestroyWindow(w.handle);}
     HWND add(const wchar_t* app,int x,int y,bool settings=false) {
         auto h=CreateWindowExW(settings?WS_EX_APPWINDOW:0,settings?settingsClass:L"STATIC",app,
                                WS_OVERLAPPEDWINDOW,x,y,316,224,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -201,7 +201,64 @@ void run() {
     windows.check(0b10000);
 }
 
-void settingsLifecycle() {
+// 用另一个进程的真实窗口来回切换，验证同进程白名单不会影响普通应用的收起与归还。
+int peerWindow() {
+    wchar_t name[96]{};
+    DWORD length{};
+    if (!GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()),UOI_NAME,name,sizeof(name),&length) ||
+        !std::wstring_view(name).starts_with(L"Lume.Test.Stage.")) return 2;
+    const auto title=L"Lume.Peer."+std::to_wstring(GetCurrentProcessId());
+    auto h=CreateWindowExW(WS_EX_APPWINDOW,L"STATIC",title.c_str(),WS_OVERLAPPEDWINDOW,
+                           72,90,380,252,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    if (!h) return 3;
+    ShowWindow(h,SW_SHOWNOACTIVATE);
+    const auto end=GetTickCount64()+7000;
+    while (IsWindow(h) && GetTickCount64()<end) {
+        MsgWaitForMultipleObjects(0,nullptr,FALSE,25,QS_ALLINPUT);
+        pump();
+    }
+    return IsWindow(h)?4:0;
+}
+
+struct Peer {
+    PROCESS_INFORMATION process{};
+    HWND window{};
+    void start(std::wstring& name,Windows& windows) {
+        wchar_t file[32768]{};
+        require(GetModuleFileNameW(nullptr,file,32768)!=0);
+        std::wstring cmd=L"\""+std::wstring(file)+L"\" --peer";
+        STARTUPINFOW startup{sizeof(startup)};
+        startup.lpDesktop=name.data();
+        require(CreateProcessW(file,cmd.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,
+                               &startup,&process)!=FALSE);
+        CloseHandle(process.hThread);
+        const auto title=L"Lume.Peer."+std::to_wstring(process.dwProcessId);
+        const auto end=GetTickCount64()+2500;
+        do {
+            window=FindWindowW(L"STATIC",title.c_str());
+            DWORD pid{};
+            if (window && IsWindowVisible(window) && GetWindowThreadProcessId(window,&pid) && pid==process.dwProcessId) {
+                auto& item=windows.items.emplace_back();
+                item.handle=window;
+                item.processId=pid;
+                item.monitor=MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST);
+                require(item.monitor==windows.items.front().monitor);
+                return;
+            }
+        } while (GetTickCount64()<end && WaitForSingleObject(process.hProcess,10)==WAIT_TIMEOUT);
+        require(false);
+    }
+    ~Peer() {
+        if (!process.hProcess) return;
+        DWORD pid{};
+        if (window && GetWindowThreadProcessId(window,&pid) && pid==process.dwProcessId)
+            PostMessageW(window,WM_CLOSE,0,0);
+        WaitForSingleObject(process.hProcess,1000);
+        CloseHandle(process.hProcess);
+    }
+};
+
+void settingsLifecycle(std::wstring& name) {
     sameProcess=true;
     remote=nullptr;
     WNDCLASSW wc{};
@@ -232,18 +289,49 @@ void settingsLifecycle() {
     windows.check(0b10);
     reveal.Restore();
     windows.check(0b11);
+
+    Peer peer;
+    peer.start(name,windows);
+    const auto settings=windows.items.front().handle;
+    stage.SetEnabled(true);
+    focus=settings;
+    windows.refresh(stage);
+    stage.Focus(windows.items,focus,desktop,foreground);
+    windows.check(0b011);
+    windows.refresh(stage);
+    require(windows.items[2].stageParked && !windows.items[0].stageParked);
+    stage.Select(windows.items[2],windows.items,desktop,false);
+    require(ShowWindowAsync(peer.window,SW_SHOWNOACTIVATE)!=FALSE);
+    windows.check(0b111);
+    focus=peer.window;
+    windows.refresh(stage);
+    stage.Focus(windows.items,focus,desktop,foreground);
+    windows.check(0b110);
+    windows.refresh(stage);
+    require(windows.items[0].stageParked && !windows.items[1].stageParked);
+    stage.Select(windows.items[0],windows.items,desktop,false);
+    ShowWindow(settings,SW_RESTORE);
+    focus=settings;
+    windows.refresh(stage);
+    stage.Focus(windows.items,focus,desktop,foreground);
+    windows.check(0b011);
+    windows.refresh(stage);
+    require(!windows.items[0].stageParked && windows.items[2].stageParked);
+    stage.SetEnabled(false);
+    windows.check(0b111);
 }
 }
-int main() {
+int main(int argc,char** argv) {
+    if (argc==2 && std::string_view(argv[1])=="--peer") return fixture::peerWindow();
     auto name=L"Lume.Test.Stage."+std::to_wstring(GetCurrentProcessId());
     const auto previous=GetThreadDesktop(GetCurrentThreadId());
     const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
-    try {fixture::run();fixture::settingsLifecycle();}
+    try {fixture::run();fixture::settingsLifecycle(name);}
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetThreadDesktop(previous);
     CloseDesktop(desktop);
-    if (!code) std::puts("已验证同应用整组还原、单选、手动最小化、虚拟桌面隔离及退出撤销。");
+    if (!code) std::puts("已验证同应用整组还原、单选、手动最小化、虚拟桌面隔离、设置跨进程切换及退出撤销。");
     return code;
 }
