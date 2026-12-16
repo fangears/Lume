@@ -229,7 +229,7 @@ void App::NotifyProblem(const wchar_t* message) {
     data.uID=1;
     data.uFlags=NIF_INFO;
     data.dwInfoFlags=NIIF_WARNING;
-    wcscpy_s(data.szInfoTitle,L"微光 · 部分功能未启用");
+    wcscpy_s(data.szInfoTitle,preparing_==Preparing::Ready?L"微光桌面":L"微光 · 部分功能未启用");
     wcsncpy_s(data.szInfo,message,_TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY,&data);
     if (preparing_!=Preparing::Ready && launch_==Startup::Normal) launch_=Startup::Settings;
@@ -464,6 +464,7 @@ void App::SetBarRunning(bool dock,bool enabled) {
         model_.trayItems.clear();
         trayRead_=0;
     }
+    if (!dock) ClockTick();
 }
 
 void App::UpdateStageSpace() {
@@ -503,7 +504,9 @@ void App::SetStageSide(size_t index,StageSide side) {
 
 // 系统回调在注册线程上执行，聚合同一操作引发的一组变化，不轮询。
 void CALLBACK App::OnEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG object,LONG child,DWORD,DWORD time) {
-    if (!owner || !hwnd) return;
+    if (!owner || !hwnd || owner->closing_) return;
+    const auto& model=owner->model_;
+    if (!model.showDock && !model.showMenuBar && !model.stageMode && !model.showZones && !owner->active_) return;
     if (event==EVENT_SYSTEM_CAPTURESTART) {
         // 桌面已在前台时，另一个屏幕的桌面列表可能只发送子控件的捕获消息。
         if (owner->desktopFront_ && owner->stage_.Enabled() &&
@@ -980,12 +983,14 @@ void App::ClockTick() {
     GetLocalTime(&time);
     const auto& buttons=bar_.layout.buttons;
     const auto clock=std::ranges::find(buttons,Action::Clock,&Button::action);
-    if (clock!=buttons.end()) {
+    if (model_.showMenuBar && clock!=buttons.end()) {
         const auto r=clock->box.pixels(dpi_);
         InvalidateRect(bar_.hwnd,&r,FALSE);
     }
     if (calendar_.hwnd && IsWindowVisible(calendar_.hwnd)) InvalidateRect(calendar_.hwnd,nullptr,FALSE);
-    SetTimer(board_.hwnd,TimeChanged,(60-time.wSecond)*1000-time.wMilliseconds+40,nullptr);
+    if (model_.showMenuBar || model_.autoUpdate)
+        SetTimer(board_.hwnd,TimeChanged,(60-time.wSecond)*1000-time.wMilliseconds+40,nullptr);
+    else KillTimer(board_.hwnd,TimeChanged);
 }
 
 bool App::RequestTaskMenu(POINT at,int index) {

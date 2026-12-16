@@ -218,6 +218,7 @@ void App::ApplySetting(SettingsView::Row row) {
     case Opt::AutoUpdate:
         m.autoUpdate=!m.autoUpdate;
         updates_.Automatic(m.autoUpdate);
+        ClockTick();
         if (!m.autoUpdate) KillTimer(board_.hwnd,FirstUpdate);
         else if (!updatePrompt_) updates_.Check(true);
         Changed(false);
