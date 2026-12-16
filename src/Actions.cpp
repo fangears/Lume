@@ -323,7 +323,7 @@ void App::UseTray(int index,TrayGesture gesture,const Surface* source) {
     ScheduleTray();
 }
 
-void App::Menu(POINT at,Surface* source,int index) {
+void App::Menu(POINT at,Surface* source,int index,bool taskMenu) {
     if (menuOpen_ || drag_.source) return;
     using C=menu::Command;
     menu::Selection query{};
@@ -355,7 +355,8 @@ void App::Menu(POINT at,Surface* source,int index) {
         if (screen!=model_.displays.end()) query.screen=static_cast<int>(screen-model_.displays.begin());
     }
     query.canExpand=trayService_.CanExpand();
-    auto entries=menu::Build(model_,query);
+    const auto app=taskMenu?menu::TaskItem(model_,b):WindowItem{};
+    auto entries=taskMenu?menu::TaskRows(model_,b,app):menu::Build(model_,query);
     if (entries.empty()) return;
     HMENU root=CreatePopupMenu();
     if (!root) return;
@@ -389,7 +390,35 @@ void App::Menu(POINT at,Surface* source,int index) {
             commands.push_back(&e);
         }
     };
-    populate(populate,root,entries);
+    menu::TaskStyle style{dpi_,palette_.dark,app.icon,fonts_,commands};
+    HBRUSH background{};
+    if (taskMenu) {
+        MENUINFO info{sizeof(info)};
+        info.fMask=MIM_STYLE|MIM_BACKGROUND;
+        info.dwStyle=MNS_NOCHECK;
+        info.hbrBack=background=CreateSolidBrush(style.Background());
+        SetMenuInfo(root,&info);
+        for (auto& e:entries) {
+            if (e.command==C::Window) {
+                const auto* w=model_.DockItem(e.index);
+                wchar_t title[1024]{};
+                if (w && GetWindowTextW(w->handle,title,1024)) {
+                    const auto where=model_.DockLocation(e.index);
+                    e.label=(where.empty()?L"":where+L"  ·  ")+title;
+                }
+            }
+            // 保留菜单项文字供系统辅助功能和键盘导航读取。
+            MENUITEMINFOW item{sizeof(item)};
+            item.fMask=MIIM_FTYPE|MIIM_ID|MIIM_STATE|MIIM_STRING;
+            item.fType=MFT_OWNERDRAW;
+            item.wID=static_cast<UINT>(commands.size());
+            item.fState=e.enabled?MFS_ENABLED:MFS_DISABLED;
+            item.dwTypeData=e.label.data();
+            if (InsertMenuItemW(root,UINT(-1),TRUE,&item)) commands.push_back(&e);
+        }
+        taskStyle_=&style;
+        at.y=std::min<LONG>(at.y,dockBounds_.top-MulDiv(5,dpi_,96));
+    } else populate(populate,root,entries);
     menuOpen_=true;
     if (source) SetHot(*source,-1);
     HWND host=active_?board_.hwnd:source?source->hwnd:dock_.hwnd;
@@ -399,8 +428,11 @@ void App::Menu(POINT at,Surface* source,int index) {
     if (barSettings && before && (before==control_.hwnd || before==calendar_.hwnd ||
         before==trayPanel_.hwnd || before==downloads_.hwnd)) host=before;
     SetForegroundWindow(host);
-    const UINT choice=TrackPopupMenu(root,TPM_RETURNCMD|TPM_RIGHTBUTTON|TPM_LEFTALIGN,at.x,at.y,0,host,nullptr);
+    const UINT alignment=taskMenu?TPM_CENTERALIGN|TPM_BOTTOMALIGN:TPM_LEFTALIGN;
+    const UINT choice=TrackPopupMenu(root,TPM_RETURNCMD|TPM_RIGHTBUTTON|alignment,at.x,at.y,0,host,nullptr);
+    taskStyle_=nullptr;
     DestroyMenu(root);
+    if (background) DeleteObject(background);
     PostMessageW(host,WM_NULL,0,0);
     menuOpen_=false;
     if (filesWaiting_) {filesWaiting_=false;PostMessageW(board_.hwnd,filesReady,0,0);}
@@ -423,6 +455,21 @@ void App::Menu(POINT at,Surface* source,int index) {
     const auto& entry=*commands[choice];
     const int arg=entry.index;
     switch (entry.command) {
+    case C::Launch: case C::NewWindow: case C::PrivateWindow: {
+        const auto mode=command==C::NewWindow?DockTask::NewWindow:
+                       command==C::PrivateWindow?DockTask::PrivateWindow:DockTask::Open;
+        if (!DockTarget::From(app).Launch(host,mode)) NotifyProblem(L"应用未接受本次启动请求。");
+        break;
+    }
+    case C::EndTask:
+        if (!menu::EndTask(host,app)) NotifyProblem(L"无法安全结束此任务。请通过系统任务管理器检查。");
+        break;
+    case C::CloseAll:
+        for (const auto member:model_.DockMembers(b.index)) menu::CloseTask(*model_.DockItem(member));
+        break;
+    case C::CloseWindow:
+        if (!menu::CloseTask(app)) NotifyProblem(L"窗口已关闭或无法响应关闭请求。");
+        break;
     case C::Window:
         if (source && model_.DockItem(arg)) SwitchTo(*source,arg,b.box,false,true);
         break;
@@ -488,6 +535,10 @@ void App::Menu(POINT at,Surface* source,int index) {
         Changed();break;
     case C::Arrange: model_.Arrange();Changed();break;
     case C::Reveal: {
+        if (taskMenu) {
+            if (!app.exePath.empty()) reveal(app.exePath);
+            break;
+        }
         if (task && !model_.DockItem(b.index)) break;
         const auto selected=task?model_.DockItem(b.index)->exePath:
             b.action==Action::RecentFile?model_.downloads[b.index].path:model_.files[b.index].path;

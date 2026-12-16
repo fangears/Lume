@@ -1,4 +1,5 @@
 #include "TrayService.h"
+#include "Services/Dpi.h"
 #include "SettingsWatch.h"
 #include <ole2.h>
 #include <oleacc.h>
@@ -699,7 +700,7 @@ struct TrayService::Worker {
             if (!worker.target) return;
         }
         const HRESULT init=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-        const auto dpi=SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        const auto dpi=lume::dpi::Thread(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         try {
             worker.Run(SUCCEEDED(init));
         } catch (...) {
@@ -709,7 +710,7 @@ struct TrayService::Worker {
             worker.commands.clear();
             worker.acting=0;
         }
-        if (dpi) SetThreadDpiAwarenessContext(dpi);
+        if (dpi) lume::dpi::Thread(dpi);
         if (SUCCEEDED(init)) CoUninitialize();
     }
 

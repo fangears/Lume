@@ -168,8 +168,26 @@ HICON DockTarget::LoadIcon() const {
     return PrivateExtractIconsW(path.c_str(), 0, iconSize, iconSize, &icon, nullptr, 1, 0) == 1 ? icon : nullptr;
 }
 
-bool DockTarget::Launch(HWND owner) const {
-    if (!Valid()) return false;
+const wchar_t* DockTarget::Argument(DockTask task) const {
+    if (task==DockTask::Open) return L"";
+    if (path.empty() || !appId.empty()) return nullptr;
+    const auto exe=View(path).substr(path.rfind(L'\\')+1);
+    const bool edge=Equal(exe,L"msedge.exe");
+    if (task==DockTask::PrivateWindow) {
+        if (edge) return L"-inprivate";
+        if (Equal(exe,L"firefox.exe")) return L"-private-window";
+        if (Equal(exe,L"chrome.exe") || Equal(exe,L"brave.exe") || Equal(exe,L"vivaldi.exe"))
+            return L"--incognito";
+    }
+    if (task==DockTask::NewWindow && (edge || Equal(exe,L"chrome.exe") || Equal(exe,L"brave.exe") ||
+        Equal(exe,L"vivaldi.exe") || Equal(exe,L"Code.exe") || Equal(exe,L"Cursor.exe")))
+        return L"--new-window";
+    return nullptr;
+}
+
+bool DockTarget::Launch(HWND owner,DockTask task) const {
+    const auto argument=Argument(task);
+    if (!argument || !Valid()) return false;
     if (!appId.empty()) {
         Apartment apartment;
         ComPtr<IApplicationActivationManager> manager;
@@ -181,8 +199,9 @@ bool DockTarget::Launch(HWND owner) const {
         return manager->ActivateApplication(appId.c_str(), nullptr, AO_NOERRORUI, &pid) == S_OK;
     }
     if (!LocalFile(path)) return false;
-    // 可执行文件名单独传递，唯一的命令行字段为带引号的程序名，不经过命令解释器。
+    // 只附加由程序内置的任务参数，绝不从窗口标题或布局文件拼接命令。
     auto command = L"\"" + path + L"\"";
+    if (*argument) {command+=L" ";command+=argument;}
     const auto directory = path.substr(0,path.rfind(L'\\')+1);
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};

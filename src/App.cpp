@@ -1,5 +1,7 @@
 #include "App.h"
+#include "Services/Dpi.h"
 #include "Services/DesktopPlan.h"
+#include "Services/TaskbarMenu.h"
 #include "TopPanels.h"
 #include "ZoneMaterial.h"
 #include <windowsx.h>
@@ -149,7 +151,9 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
 App::~App() {
     closing_=true;
     owner=nullptr;
+    taskMenu_.canceled=true;
     ReleaseShell();
+    if (taskMenu_.worker.joinable()) taskMenu_.worker.join();
     if (settingsWindow_) DestroyWindow(settingsWindow_);
     trayService_.Stop();
     if (drag_.source) EndDrag(true);
@@ -302,7 +306,7 @@ void App::ApplyShell() {
 
 void App::WorkArea() {
     ++areas_;
-    dpi_=static_cast<int>(GetDpiForWindow(board_.hwnd));
+    dpi_=static_cast<int>(lume::dpi::Window(board_.hwnd));
     if (!dpi_) dpi_=96;
     BOOL animate=TRUE;
     SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animate,0);
@@ -905,6 +909,52 @@ void App::ClockTick() {
     SetTimer(board_.hwnd,TimeChanged,(60-time.wSecond)*1000-time.wMilliseconds+40,nullptr);
 }
 
+bool App::RequestTaskMenu(POINT at,int index) {
+    if (index<0 || size_t(index)>=dock_.layout.buttons.size() || drag_.source || menuOpen_) return false;
+    const auto& b=dock_.layout.buttons[index];
+    if (b.action!=Action::Switch && b.action!=Action::RestoreWindow && b.action!=Action::LaunchPin) return false;
+    auto item=menu::TaskItem(model_,b);
+    if ((!item.handle && item.appName.empty()) || item.processId==GetCurrentProcessId()) return false;
+    if (taskMenu_.worker.joinable() || (GetKeyState(VK_SHIFT)&0x8000)) {
+        Menu(at,&dock_,index,true);
+        return true;
+    }
+    // 不在界面线程遍历系统任务栏。仅本次点击可以收到结果，输入变更时作废。
+    auto& pending=taskMenu_;
+    pending.item=std::move(item);
+    pending.at=at;
+    pending.index=index;
+    pending.foreground=GetForegroundWindow();
+    pending.canceled=false;
+    try {
+        pending.worker=std::thread([this,host=board_.hwnd] {
+            const bool shown=ShowTaskbarMenu(taskMenu_.item,&taskMenu_.canceled);
+            PostMessageW(host,taskMenuReady,shown,0);
+        });
+        SetTimer(board_.hwnd,TaskMenuTimeout,850,nullptr);
+    } catch (const std::system_error&) {
+        Menu(at,&dock_,index,true);
+    }
+    return true;
+}
+
+void App::CompleteTaskMenu(bool shown,bool timeout) {
+    auto& pending=taskMenu_;
+    if (!pending.worker.joinable()) return;
+    KillTimer(board_.hwnd,TaskMenuTimeout);
+    if (!timeout) pending.worker.join();
+    if (pending.canceled.exchange(true) || shown || closing_ || drag_.source || menuOpen_ ||
+        !IsWindowVisible(dock_.hwnd) || pending.foreground!=GetForegroundWindow()) return;
+    // 调用期间窗口可能退出、换桌面或重新排序。不可将菜单交给同一位置上的新应用。
+    const auto& old=pending.item;
+    const int i=pending.index;
+    if (i<0 || size_t(i)>=dock_.layout.buttons.size()) return;
+    const auto item=menu::TaskItem(model_,dock_.layout.buttons[i]);
+    if (old.handle==item.handle && old.processId==item.processId && old.exePath==item.exePath &&
+        old.appId==item.appId && old.appName==item.appName)
+        Menu(pending.at,&dock_,i,true);
+}
+
 void App::Timer(UINT_PTR timer) {
     KillTimer(board_.hwnd,timer);
     switch (timer) {
@@ -937,7 +987,7 @@ void App::Timer(UINT_PTR timer) {
         RECT rect{};
         auto bar=FindWindowW(L"Shell_TrayWnd",nullptr);
         auto flyout=FindWindowW(L"TopLevelWindowForOverflowXamlIsland",nullptr);
-        if (shell_.Peeking() && (IsWindowVisible(flyout) ||
+        if (shell_.Peeking() && (IsWindowVisible(flyout) || IsWindowVisible(FindWindowW(L"NotifyIconOverflowWindow",nullptr)) ||
             (GetCursorPos(&pt) && GetWindowRect(bar,&rect) && PtInRect(&rect,pt)))) {
             SetTimer(board_.hwnd,TrayHide,1200,nullptr);
         } else {
@@ -971,6 +1021,7 @@ void App::Timer(UINT_PTR timer) {
         restoring_=nullptr;
         break;
     }
+    case TaskMenuTimeout: CompleteTaskMenu(false,true);break;
     case StartupCheck: CheckStartup();break;
     case ShellRefresh:
     case DisplayRefresh:
@@ -1157,6 +1208,25 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         return 0;
     }
     switch (message) {
+    case WM_MEASUREITEM:
+        if (taskStyle_ && !w && l && taskStyle_->Measure(*reinterpret_cast<MEASUREITEMSTRUCT*>(l))) return TRUE;
+        break;
+    case WM_DRAWITEM:
+        if (taskStyle_ && !w && l && taskStyle_->Draw(*reinterpret_cast<DRAWITEMSTRUCT*>(l))) return TRUE;
+        break;
+    case WM_MENUCHAR:
+        if (taskStyle_) {
+            const auto key=towupper(static_cast<wchar_t>(LOWORD(w)));
+            for (size_t i=1;i<taskStyle_->commands.size();++i) {
+                const auto command=taskStyle_->commands[i]->command;
+                if ((key==L'N' && command==menu::Command::NewWindow) ||
+                    (key==L'I' && command==menu::Command::PrivateWindow)) return MAKELRESULT(i-1,MNC_EXECUTE);
+            }
+        }
+        break;
+    case taskMenuReady:
+        if (&s==&board_ && taskMenu_.worker.joinable()) CompleteTaskMenu(w!=0);
+        return 0;
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:
         ++paints_;
@@ -1207,6 +1277,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (s.pointer.hot>=0 || drag_.source==&s) return TRUE;
         break;
     case WM_LBUTTONDOWN:
+        taskMenu_.canceled=true;
         if (TraySurface(s.view)) {trayDouble_=false;lastTrayId_=0;}
         Press(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
         return 0;
@@ -1254,6 +1325,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         }
         break;
     case WM_RBUTTONDOWN:case WM_RBUTTONDBLCLK: {
+        taskMenu_.canceled=true;
         if (!TraySurface(s.view)) break;
         lastTrayId_=0;
         rightPress_={&s};
@@ -1292,7 +1364,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             return 0;
         }
         if (ToggleStack(s,index)) return 0;
-        if (ClientToScreen(s.hwnd,&p)) Menu(p,&s,index);
+        if (ClientToScreen(s.hwnd,&p) && (&s!=&dock_ || !RequestTaskMenu(p,index))) Menu(p,&s,index);
         return 0;
     }
     case WM_MOUSEWHEEL:

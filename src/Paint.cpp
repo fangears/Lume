@@ -45,7 +45,7 @@ HFONT FontCache::Get(int height, bool bold, bool symbol, bool digits) {
     auto& font=fonts[height*8+bold*4+symbol*2+digits];
     if (!font) font=CreateFontW(-height,0,0,0,bold?FW_SEMIBOLD:FW_NORMAL,FALSE,FALSE,FALSE,
         DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,
-        symbol?L"Segoe Fluent Icons":digits?L"Segoe UI":L"Microsoft YaHei UI");
+        symbol?L"Segoe MDL2 Assets":digits?L"Segoe UI":L"Microsoft YaHei UI");
     return font;
 }
 FontCache::~FontCache() {

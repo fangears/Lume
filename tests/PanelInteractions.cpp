@@ -455,8 +455,11 @@ struct PanelTest {
             auto r=it->box.pixels(dock.Scale(app.dpi_));
             const auto at=MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2);
             chooseFirst=name;
-            app.Dispatch(dock,WM_RBUTTONDOWN,MK_RBUTTON,at);
-            app.Dispatch(dock,WM_RBUTTONUP,0,at);
+            if (it->action==Action::LaunchPin) app.Menu({0,0},&dock,static_cast<int>(it-bs.begin()));
+            else {
+                app.Dispatch(dock,WM_RBUTTONDOWN,MK_RBUTTON,at);
+                app.Dispatch(dock,WM_RBUTTONUP,0,at);
+            }
             chooseFirst.clear();
             expect(settingsCommand && !popupLabels.empty() && popupLabels.front()==name);
         };
@@ -470,7 +473,26 @@ struct PanelTest {
         expect(m.PinnedCount()==0 && m.DockCount()==1);
         choose(L"常驻程序坞");
         m.SetWindows({});
-        choose(L"取消常驻");
+        auto taskMenu=[&](const wchar_t* command) {
+            app.PlaceDock(dock,m.Dock(),true);
+            const auto& list=dock.layout.buttons;
+            const auto it=std::ranges::find(list,0,&Button::dockSlot);
+            expect(it!=list.end());
+            choosePath={command};
+            app.Menu({0,0},&dock,static_cast<int>(it-list.begin()),true);
+            choosePath.clear();
+            expect(!app.taskStyle_ && settingsCommand && popupRows>1);
+        };
+        taskMenu(L"从程序坞取消固定");
+        expect(!m.PinnedCount() && !m.DockCount());
+        w.exePath=L"C:\\Demo\\chrome.exe";
+        m.SetWindows({w});
+        taskMenu(L"固定到程序坞");
+        expect(m.PinnedCount()==1 && popupLabels.front()==L"任务");
+        expect(std::ranges::find(popupLabels,L"打开新的无痕窗口(I)")!=popupLabels.end());
+        expect(std::ranges::find(popupLabels,L"关闭窗口")!=popupLabels.end());
+        taskMenu(L"从程序坞取消固定");
+        m.SetWindows({});
         expect(!m.PinnedCount() && !m.DockCount());
         KillTimer(app.board_.hwnd,App::SaveLayout);
         app.Save();

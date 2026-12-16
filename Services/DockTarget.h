@@ -4,6 +4,7 @@
 
 namespace lume {
 
+enum class DockTask { Open,NewWindow,PrivateWindow };
 struct DockTarget {
     std::wstring path, appId, name;
 
@@ -15,7 +16,8 @@ struct DockTarget {
 
     // 可在后台线程取图标。返回的独立句柄由调用方释放，找不到资源时返回空。
     HICON LoadIcon() const;
-    bool Launch(HWND owner) const;
+    const wchar_t* Argument(DockTask task) const;
+    bool Launch(HWND owner,DockTask task=DockTask::Open) const;
 };
 
 } // namespace lume

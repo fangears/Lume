@@ -5,6 +5,7 @@ namespace lume::menu {
 // 命令与参数分离，长窗口列表或分区编号不会与另一组命令重叠。
 enum class Command {
     Separator, Window, Minimize, Group, Separate, Reveal, Open,
+    Heading, Launch, NewWindow, PrivateWindow, EndTask, CloseWindow, CloseAll,
     Add, Arrange, FoldAll, UnfoldAll, Locate, Rename, Remove, Fold, ZoneTo, Automatic, Stacks, ZoneAppearance,
     ZoneActions, ZoneSettings, RestoreCategory, SortBy, SortDirection,
     Personal, Downloads, Pictures, Documents, OpenDesktop, Trash, Recent, Start,

@@ -1,5 +1,6 @@
 #pragma once
 #include "Paint.h"
+#include "TaskMenu.h"
 #include "Motion.h"
 #include "DockMotion.h"
 #include "DockReorder.h"
@@ -22,7 +23,7 @@ inline constexpr wchar_t mainClass[]=L"Lume.Desktop.Board.1";
 inline constexpr UINT openBoard=WM_APP+1,quit=WM_APP+2,openRail=WM_APP+3,diagnose=WM_APP+10,trayChanged=WM_APP+15;
 inline constexpr UINT setReserve=WM_APP+17;
 inline constexpr UINT pinIconsReady=WM_APP+19;
-inline constexpr UINT openSettings=WM_APP+20;
+inline constexpr UINT openSettings=WM_APP+20,taskMenuReady=WM_APP+23;
 
 class App;
 struct Surface {
@@ -65,7 +66,7 @@ private:
     enum TimerId: UINT_PTR {
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
-        TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck
+        TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -188,7 +189,18 @@ private:
     void UseTray(int index,TrayGesture gesture=TrayGesture::Click,const Surface* source=nullptr);
     void TrayPanel(bool show,int offset=0);
     void ShowNativeTray();
-    void Menu(POINT at,Surface* source=nullptr,int index=-1);
+    void Menu(POINT at,Surface* source=nullptr,int index=-1,bool taskMenu=false);
+    menu::TaskStyle* taskStyle_{};
+    struct PendingMenu {
+        std::atomic_bool canceled{};
+        std::thread worker;
+        WindowItem item;
+        HWND foreground{};
+        POINT at{};
+        int index{};
+    } taskMenu_;
+    bool RequestTaskMenu(POINT at,int index);
+    void CompleteTaskMenu(bool shown,bool timeout=false);
     enum class Preparing { Ready,Area,Windows };
     Preparing preparing_{Preparing::Ready};
     Startup launch_{Startup::Normal};

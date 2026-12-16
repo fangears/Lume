@@ -8,10 +8,10 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc
 
 add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/DesktopService.cpp Services/WindowService.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
-  Services/TrayService.cpp Services/TrayRegistration.cpp
+  Services/TrayService.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp
   Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   src/Model.cpp src/Zones.cpp src/Motion.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
-  src/Paint.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/ContextMenu.cpp src/SettingsView.cpp)
+  src/Paint.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/TaskMenu.cpp src/ContextMenu.cpp src/SettingsView.cpp)
 set_source_files_properties(src/SettingsView.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
 set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION=\"${PROJECT_VERSION}\"")
@@ -33,6 +33,9 @@ if(BUILD_TESTING)
   set_property(TARGET LumeTests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   target_link_libraries(LumeTests PRIVATE core)
   add_test(NAME core COMMAND LumeTests)
+  add_executable(LumeTaskbarMenuTests tests/TaskbarMenuTests.cpp)
+  target_link_libraries(LumeTaskbarMenuTests PRIVATE core)
+  add_test(NAME taskbar-menu COMMAND LumeTaskbarMenuTests)
   add_executable(LumeUpdateTests tests/UpdateTests.cpp src/Lume.rc)
   target_link_options(LumeUpdateTests PRIVATE /MANIFEST:NO)
   target_compile_definitions(LumeUpdateTests PRIVATE "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")

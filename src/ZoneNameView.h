@@ -1,5 +1,6 @@
 #pragma once
 #include "DockGlass.h"
+#include "Services/Dpi.h"
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <objidl.h>
@@ -98,11 +99,11 @@ struct ZoneNameView final:private PixelSurface {
         }
         for (int id:{IDOK,IDCANCEL,close})
             SetWindowSubclass(GetDlgItem(dialog,id),buttonProc,0,reinterpret_cast<DWORD_PTR>(this));
-        SetDialogDpiChangeBehavior(window,DDC_DISABLE_ALL,DDC_DISABLE_ALL);
+        lume::dpi::Dialog(window,DDC_DISABLE_ALL,DDC_DISABLE_ALL);
         const DWM_WINDOW_CORNER_PREFERENCE round=DWMWCP_ROUND;
         customCorners=FAILED(DwmSetWindowAttribute(window,DWMWA_WINDOW_CORNER_PREFERENCE,&round,sizeof(round)));
         theme();
-        UINT x=GetDpiForWindow(window),y=x;
+        UINT x=lume::dpi::Window(window),y=x;
         GetDpiForMonitor(monitor,MDT_EFFECTIVE_DPI,&x,&y);
         arrange(x);
     }

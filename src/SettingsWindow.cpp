@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Services/Dpi.h"
 #include <algorithm>
 #include <dwmapi.h>
 #include <shellapi.h>
@@ -11,11 +12,11 @@ constexpr DWORD style=WS_OVERLAPPEDWINDOW,exStyle=WS_EX_APPWINDOW;
 
 SIZE outerSize(int w,int h,UINT dpi) {
     RECT r{0,0,MulDiv(w,dpi,96),MulDiv(h,dpi,96)};
-    AdjustWindowRectExForDpi(&r,style,FALSE,exStyle,dpi);
+    lume::dpi::Adjust(&r,style,FALSE,exStyle,dpi);
     return {r.right-r.left,r.bottom-r.top};
 }
 int scaleOf(HWND window) {
-    const auto scale=GetDpiForWindow(window);
+    const auto scale=lume::dpi::Window(window);
     return scale?static_cast<int>(scale):96;
 }
 void titleTheme(HWND window,bool dark) {

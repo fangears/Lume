@@ -1,4 +1,5 @@
 #include "src/ContextMenu.h"
+#include "src/TaskMenu.h"
 #include <algorithm>
 #include <set>
 #include <stdexcept>
@@ -22,7 +23,74 @@ void valid(const std::vector<menu::Entry>& popup) {
     expectMenu(!gap || popup.empty());
 }
 }
+void testTaskMenus() {
+    Model m;
+    WindowItem a,b;
+    a.appName=L"Chrome";
+    a.exePath=L"C:\\Apps\\chrome.exe";
+    a.handle=reinterpret_cast<HWND>(UINT_PTR{1});
+    a.processId=101;
+    a.title=L"文档 & 资料";
+    b=a;
+    b.handle=reinterpret_cast<HWND>(UINT_PTR{2});
+    b.processId=102;
+    m.SetWindows({a,b});
+    const auto dock=m.Dock();
+    const auto button=std::ranges::find(dock.buttons,0,&Button::dockSlot);
+    expectMenu(button!=dock.buttons.end());
+    auto item=menu::TaskItem(m,*button);
+    auto rows=menu::TaskRows(m,*button,item);
+    auto has=[&](C command){return std::ranges::count(rows,command,&menu::Entry::command);};
+    expectMenu(has(C::NewWindow) && has(C::PrivateWindow) && has(C::Pin) && has(C::Launch));
+    expectMenu(has(C::Window)==2 && has(C::CloseWindow) && has(C::CloseAll) && has(C::EndTask));
+    expectMenu(has(C::Minimize) && has(C::Reveal));
+    auto target=DockTarget::From(a);
+    expectMenu(!wcscmp(target.Argument(DockTask::PrivateWindow),L"--incognito"));
+    target.path=L"C:\\Apps\\msedge.exe";
+    expectMenu(!wcscmp(target.Argument(DockTask::PrivateWindow),L"-inprivate"));
+    target.path=L"C:\\Apps\\firefox.exe";
+    expectMenu(!wcscmp(target.Argument(DockTask::PrivateWindow),L"-private-window"));
+    target.path=L"C:\\Apps\\Other.exe";
+    expectMenu(!target.Argument(DockTask::PrivateWindow) && !target.Argument(DockTask::NewWindow));
+    FontCache fonts;
+    std::vector<const menu::Entry*> commands{nullptr};
+    for (const auto& row:rows) {
+        expectMenu(row.enabled==(row.command!=C::Separator && row.command!=C::Heading));
+        commands.push_back(&row);
+    }
+    for (int dpi:{96,120,144,192}) for (bool dark:{false,true}) {
+        menu::TaskStyle style{dpi,dark,LoadIconW(nullptr,IDI_INFORMATION),fonts,commands};
+        for (UINT i=1;i<commands.size();++i) {
+            MEASUREITEMSTRUCT measure{ODT_MENU,0,i};
+            expectMenu(style.Measure(measure) && measure.itemWidth==unsigned(MulDiv(278,dpi,96)));
+            HDC screen=GetDC(nullptr);
+            HDC dc=CreateCompatibleDC(screen);
+            HBITMAP image=CreateCompatibleBitmap(screen,measure.itemWidth,measure.itemHeight);
+            ReleaseDC(nullptr,screen);
+            const auto old=SelectObject(dc,image);
+            DRAWITEMSTRUCT draw{ODT_MENU,0,i,ODA_DRAWENTIRE,ODS_SELECTED,nullptr,dc,
+                                {0,0,LONG(measure.itemWidth),LONG(measure.itemHeight)}};
+            expectMenu(style.Draw(draw));
+            expectMenu(GetPixel(dc,0,0)==style.Background());
+            if (commands[i]->enabled) expectMenu(GetPixel(dc,measure.itemWidth-20,measure.itemHeight/2)!=style.Background());
+            SelectObject(dc,old);
+            DeleteObject(image);
+            DeleteDC(dc);
+        }
+    }
+    expectMenu(m.MoveDockItem(0,{0,true}));
+    m.SetWindows({});
+    const auto inactive=m.Dock();
+    const auto pin=std::ranges::find(inactive.buttons,Action::LaunchPin,&Button::action);
+    expectMenu(pin!=inactive.buttons.end());
+    rows=menu::TaskRows(m,*pin,menu::TaskItem(m,*pin));
+    expectMenu(has(C::Unpin) && has(C::PrivateWindow) && !has(C::EndTask) && !has(C::CloseWindow));
+    item.exePath=L"C:\\Windows\\explorer.exe";
+    rows=menu::TaskRows(m,*button,item);
+    expectMenu(!has(C::EndTask) && !has(C::PrivateWindow));
+}
 void TestContextMenus() {
+    testTaskMenus();
     Model model;
     model.autoZones=true;
     const auto primary=reinterpret_cast<HMONITOR>(UINT_PTR{1}),side=reinterpret_cast<HMONITOR>(UINT_PTR{2});
