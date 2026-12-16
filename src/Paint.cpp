@@ -486,7 +486,7 @@ void PaintContent(HDC dc,int dpi,View view,const Model& model,const Layout& layo
     case View::Downloads: drawDownloads(c,model,layout,pointer); break;
     case View::TrayPanel: case View::MenuBar: drawMenuBar(c,model,layout,pointer,logo); break;
     case View::Board: case View::Zone: break;
-    case View::Dock: break;
+    case View::Dock: case View::DockEdge: break;
     case View::Rail: break;
     }
 }

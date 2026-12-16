@@ -590,6 +590,7 @@ struct PanelTest {
         app.dpi_=dpi;
         app.work_={0,0,MulDiv(960,dpi,96),MulDiv(480,dpi,96)};
         app.dockBounds_=app.work_;
+        app.dockBounds_.top=app.dockBounds_.bottom-MulDiv(68,dpi,96);
         m.width=960;
         m.height=480;
         app.animations_=true;
@@ -608,6 +609,27 @@ struct PanelTest {
         m.SetWindows(windows);
         app.PlaceDock(dock,m.Dock(),true);
         verify(IsWindowVisible(dock.hwnd) && !app.presentFailures_ && m.DockCount()==4);
+        RECT previous{};
+        for (auto* part:{&app.overviewEdge_,&app.leftEdge_,&dock,&app.rightEdge_}) {
+            RECT r{};
+            verify(IsWindowVisible(part->hwnd) && GetWindowRect(part->hwnd,&r));
+            verify(r.left==previous.right && r.right>r.left);
+            previous=r;
+            if (part==&dock) continue;
+            verify(r.top==app.dockBounds_.top && r.bottom==app.dockBounds_.bottom);
+            const bool overview=part==&app.overviewEdge_;
+            verify(part->layout.buttons[0].action==(overview?Action::Overview:Action::ShowDesktop));
+            BYTE alpha{};
+            app.SetHot(*part,0);
+            verify(GetLayeredWindowAttributes(part->hwnd,nullptr,&alpha,nullptr) && (overview?alpha>1:alpha==1));
+            app.SetHot(*part,-1);
+            verify(GetLayeredWindowAttributes(part->hwnd,nullptr,&alpha,nullptr) && alpha==1);
+        }
+        verify(previous.right==app.dockBounds_.right);
+        app.HideDock(dock);
+        verify(!IsWindowVisible(app.leftEdge_.hwnd) && !IsWindowVisible(app.rightEdge_.hwnd) &&
+               !IsWindowVisible(app.overviewEdge_.hwnd));
+        app.PlaceDock(dock,m.Dock(),true);
     }
     void press(int slot) {
         const auto p=at(item(dock.layout,slot).box,app.dpi_);

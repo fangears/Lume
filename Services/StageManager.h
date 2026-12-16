@@ -48,6 +48,7 @@ public:
     // 仅由已经确认的桌面空白点击触发。前台改变后立即停止，返回是否提交了收起请求。
     bool ParkDesktop(std::span<const WindowItem> current, HMONITOR monitor, const GUID& desktop,
                      HWND desktopWindow, ReadFocus foreground=GetForegroundWindow,DesktopResults* results=nullptr);
+    bool ShowDesktop(std::span<const WindowItem> items,const GUID& desktop,DesktopResults& results);
     void Join(const WindowItem& lead, const WindowItem& other, const GUID& desktop);
     void Separate(const WindowItem& item, const GUID& desktop);
     bool Together(const WindowItem& a, const WindowItem& b, const GUID& desktop) const;

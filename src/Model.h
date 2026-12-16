@@ -21,12 +21,12 @@ inline constexpr int otherZone=firstCustom-1;
 inline constexpr int zoneGap=14;
 inline constexpr int batteryFullWidth=76;
 
-enum class View { Board, Zone, Dock, Rail, MenuBar, Control, Calendar, Downloads, TrayPanel };
+enum class View { Board, Zone, Dock, Rail, MenuBar, Control, Calendar, Downloads, TrayPanel, DockEdge };
 constexpr bool TraySurface(View view) {return view==View::MenuBar || view==View::TrayPanel;}
 enum class Action { None, File, Directory, Downloads, Rail, Close, Switch, LaunchPin, DockGap, RestoreWindow,
                     Previous, Next, Menu, NewZone, Arrange, Fold, Move, Resize,
                     Start, Clock, Desktop, Trash, Windows, Control, Settings, Stage, StageDisplays, SystemBar, ZoneVisibility,
-                    Overview, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today, Tray, TrayMore, Battery };
+                    Overview, ShowDesktop, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today, Tray, TrayMore, Battery };
 
 struct Box {
     int x{}, y{}, w{}, h{};

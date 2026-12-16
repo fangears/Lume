@@ -53,12 +53,13 @@ bool App::Create(Surface& s,LPCWSTR name,LPCWSTR title) {
     DWORD ex=s.view==View::Board?WS_EX_TOPMOST|WS_EX_APPWINDOW:WS_EX_TOOLWINDOW;
     if (s.view==View::Control || s.view==View::Calendar || s.view==View::Downloads || s.view==View::TrayPanel) ex|=WS_EX_TOPMOST;
     else if (s.view!=View::Board && s.view!=View::Zone) ex|=WS_EX_TOPMOST|WS_EX_NOACTIVATE;
-    const bool glass=s.view==View::Dock || TraySurface(s.view) || s.view==View::Zone ||
+    const bool glass=s.view==View::Dock || s.view==View::DockEdge || TraySurface(s.view) || s.view==View::Zone ||
                      s.view==View::Control || s.view==View::Calendar || s.view==View::Downloads;
     if (glass) ex|=WS_EX_LAYERED;
     if (s.view==View::Rail) ex|=WS_EX_NOREDIRECTIONBITMAP;
     s.hwnd=CreateWindowExW(ex,name,title,WS_POPUP,0,0,1,1,nullptr,nullptr,instance_,&s);
-    if (s.hwnd && glass && s.view!=View::Dock) SetLayeredWindowAttributes(s.hwnd,0,s.view==View::MenuBar?239:245,LWA_ALPHA);
+    if (s.hwnd && s.view==View::DockEdge) SetLayeredWindowAttributes(s.hwnd,0,1,LWA_ALPHA);
+    else if (s.hwnd && glass && s.view!=View::Dock) SetLayeredWindowAttributes(s.hwnd,0,s.view==View::MenuBar?239:245,LWA_ALPHA);
     return s.hwnd!=nullptr;
 }
 
@@ -177,7 +178,7 @@ App::~App() {
         data.uID=1;
         Shell_NotifyIconW(NIM_DELETE,&data);
     }
-    for (auto hwnd : {tip_,trayPanel_.hwnd,downloads_.hwnd,control_.hwnd,rail_.hwnd,bar_.hwnd,dock_.hwnd,board_.hwnd})
+    for (auto hwnd : {overviewEdge_.hwnd,leftEdge_.hwnd,rightEdge_.hwnd,tip_,trayPanel_.hwnd,downloads_.hwnd,control_.hwnd,rail_.hwnd,bar_.hwnd,dock_.hwnd,board_.hwnd})
         if (hwnd) DestroyWindow(hwnd);
 }
 
@@ -566,6 +567,8 @@ void App::ChangeSpace() {
         model_.recent.clear();
         model_.selectedFile.clear();
         for (auto s:{&board_,&rail_,&dock_,&bar_,&control_}) windows_.EnsureCurrentDesktop(s->hwnd,next);
+        for (auto* edge:{&overviewEdge_,&leftEdge_,&rightEdge_})
+            if (edge->hwnd) windows_.EnsureCurrentDesktop(edge->hwnd,next);
         for (auto& [id,s]:zones_) windows_.EnsureCurrentDesktop(s->hwnd,next);
         for (auto& [screen,s]:sideRails_) windows_.EnsureCurrentDesktop(s->hwnd,next);
         if (downloads_.hwnd) windows_.EnsureCurrentDesktop(downloads_.hwnd,next);
@@ -703,7 +706,7 @@ void App::RefreshWindows(bool force) {
                 SetTimer(board_.hwnd,StageLayout,240,nullptr);
             }
         }
-        if (stage_.Enabled() && !nowDesktop) stage_.Focus(model_.windows,GetForegroundWindow(),space_.id);
+        if (stage_.Enabled() && !nowDesktop && !parkResults_.Pending()) stage_.Focus(model_.windows,GetForegroundWindow(),space_.id);
         if (previous || wasMinimized) AnimateStageChange(previous,previousFrame,arrival,wasMinimized);
     }
     Render(force || surfaceChange);
@@ -724,6 +727,10 @@ void App::ScanFiles() {
 
 int App::IndexAt(const Surface& s,POINT p) const {
     if (s.view==View::Rail && !s.layout.collapsed) return s.strip.Hit(p);
+    if (s.view==View::DockEdge) {
+        RECT rect{};
+        return GetClientRect(s.hwnd,&rect) && PtInRect(&rect,p) && !s.layout.buttons.empty()?0:-1;
+    }
     int dpi=s.Scale(dpi_);
     int y=MulDiv(p.y,96,dpi);
     if (s.view==View::Dock) y=std::min(y,s.layout.viewport.bottom()-3);
@@ -736,6 +743,10 @@ void App::SetHot(Surface& s,int index) {
     KillTimer(board_.hwnd,TipDelay);
     const int previous=s.pointer.hot;
     s.pointer.hot=index;
+    if (s.view==View::DockEdge) {
+        if (&s==&overviewEdge_) SetLayeredWindowAttributes(s.hwnd,0,index>=0?66:1,LWA_ALPHA);
+        return;
+    }
     if (index>=0 && (s.view!=View::Rail || s.stack) && s.view!=View::Calendar && s.view!=View::Control) SetTimer(board_.hwnd,TipDelay,s.view==View::Zone?630:320,nullptr);
     if (s.view==View::Dock) {
         auto arrow=[&](int i){return i>=0 && size_t(i)<s.layout.buttons.size() && s.layout.buttons[i].icon.w==0;};
@@ -1146,6 +1157,13 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_ERASEBKGND:return 1;
     case WM_PAINT:
         ++paints_;
+        if (s.view==View::DockEdge) {
+            PAINTSTRUCT ps{};
+            auto dc=BeginPaint(s.hwnd,&ps);
+            FillRect(dc,&ps.rcPaint,static_cast<HBRUSH>(GetStockObject(palette_.dark?WHITE_BRUSH:BLACK_BRUSH)));
+            EndPaint(s.hwnd,&ps);
+            return 0;
+        }
         if (s.view==View::Dock || s.view==View::Rail) {
             PAINTSTRUCT ps{};
             BeginPaint(s.hwnd,&ps);
@@ -1265,6 +1283,10 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
                 return 0;
             }
             if (action==Action::TrayMore) {Fire(s,s.layout.buttons[index]);return 0;}
+        }
+        if (s.view==View::DockEdge) {
+            if (ClientToScreen(s.hwnd,&p)) Menu(p,&dock_,-1);
+            return 0;
         }
         if (ToggleStack(s,index)) return 0;
         if (ClientToScreen(s.hwnd,&p)) Menu(p,&s,index);

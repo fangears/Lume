@@ -72,6 +72,7 @@ private:
     Surface board_{this,View::Board},dock_{this,View::Dock},rail_{this,View::Rail},bar_{this,View::MenuBar};
     Surface control_{this,View::Control},calendar_{this,View::Calendar},downloads_{this,View::Downloads};
     Surface trayPanel_{this,View::TrayPanel};
+    Surface overviewEdge_{this,View::DockEdge},leftEdge_{this,View::DockEdge},rightEdge_{this,View::DockEdge};
     std::map<int,std::unique_ptr<Surface>> zones_;
     std::map<HMONITOR,std::unique_ptr<Surface>> sideRails_;
     HMONITOR fullScreenMonitor_{};
@@ -259,6 +260,8 @@ private:
     void LoadPinIcons();
     void PinIconsReady();
     void HideDock(Surface&);
+    void DockEdges(bool show);
+    void ShowDesktop();
     void AimDock(Surface&,const POINT* client=nullptr);
     void AdvanceDock(Surface&,Clock::time_point);
     bool Animating() const;

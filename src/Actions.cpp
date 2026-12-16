@@ -620,6 +620,33 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact) {
     QueueRefresh(true);
 }
 
+void App::ShowDesktop() {
+    if (switchingSpace_ || drag_.source || menuOpen_) return;
+    if (active_) Board(false);
+    if (space_.id==GUID{} || space_.id!=windows_.CurrentDesktop().id) {
+        NotifyProblem(L"暂时无法确认当前桌面，请稍后再试。");
+        return;
+    }
+    RefreshWindows(false);
+    if (stage_.Enabled()) {
+        StopTransition();
+        if (stage_.ShowDesktop(model_.windows,space_.id,parkResults_))
+            SetTimer(board_.hwnd,DesktopSettled,380,nullptr);
+        EachRail([&](Surface& rail) {
+            rail.stack=nullptr;
+            rail.strip.offset=0;
+            ArmRail(rail,true);
+        });
+        Render(false);
+    } else {
+        // 不启用台前调度，也不还原用户原先自行最小化的应用。
+        const bool clear=std::ranges::all_of(model_.windows,&WindowItem::isMinimized);
+        if (!clear || model_.desktopAction==DesktopAction::Restore)
+            reveal_.Run(clear?DesktopAction::Restore:DesktopAction::Show,model_.windows,space_.id);
+    }
+    QueueRefresh(true);
+}
+
 void App::Fire(Surface& s,Button button) {
     int i=button.index;
     if (&s!=&trayPanel_ && button.action!=Action::TrayMore) TrayPanel(false);
@@ -641,6 +668,7 @@ void App::Fire(Surface& s,Button button) {
         model_.showZones=!model_.showZones;
         if (!model_.showZones) active_=false;
         ApplyShell();Render();Changed(false);InvalidateRect(control_.hwnd,nullptr,FALSE);break;
+    case Action::ShowDesktop: ShowDesktop();break;
     case Action::Overview:
         if (active_) Board(false);
         launch(board_.hwnd,L"shell:::{3080F90E-D7AD-11D9-BD98-0000947B0257}");

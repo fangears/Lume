@@ -221,7 +221,7 @@ struct StageManager::State {
         if (ours && held->second.phase==Parked::Minimizing && held->second.Pending()) return false;
         if (!returning && ((!desktopClick && item.isMinimized) || IsIconic(window))) return false;
         if (!Ordinary(window) || !InScope(window,expected,desktopClick)) return false;
-        if (foreground()!=target || ThreadOf(window,item.processId)!=thread ||
+        if ((foreground && foreground()!=target) || ThreadOf(window,item.processId)!=thread ||
             (!returning && IsIconic(window))) return false;
         if (!ShowWindowAsync(window,SW_SHOWMINNOACTIVE)) return false;
         parked[window]={item.processId,thread,expected,GetTickCount64()};
@@ -429,6 +429,27 @@ bool StageManager::ParkDesktop(std::span<const WindowItem> current, HMONITOR mon
     }
     // 用户点回原应用也算一次切换，需要同时还原同屏的组合窗口。
     if (sent && state.scope==scope) state.last=nullptr;
+    return sent;
+}
+
+bool StageManager::ShowDesktop(std::span<const WindowItem> items,const GUID& desktop,DesktopResults& results) {
+    if (!state_ || desktop==GUID{}) return false;
+    auto& state=*state_;
+    state.Prune();
+    bool sent=false;
+    for (const auto& item:items) {
+        if (!item.monitor || item.isMinimized) continue;
+        // 用户主动点击程序坞，前台会在第一扇窗口收起时切换。逐扇重新核对当前桌面。
+        if (!state.Park(item,{item.monitor,desktop},nullptr,nullptr,true)) continue;
+        const auto& record=state.parked.at(item.handle);
+        results.waiting.push_back({item.handle,record.pid,record.thread,record.sent});
+        ++results.submitted;
+        sent=true;
+    }
+    if (sent) {
+        state.last=state.single=nullptr;
+        if (const auto shell=GetShellWindow()) SetForegroundWindow(shell);
+    }
     return sent;
 }
 

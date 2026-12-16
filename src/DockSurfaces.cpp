@@ -71,7 +71,16 @@ void App::PresentDock(Surface& s) {
     const int edge=dockBounds_.bottom;
     const int footer=std::clamp<int>(edge-area.top-r.bottom,0,MulDiv(6,dpi,96));
     const auto& layout=drag_.dock?drag_.dock->Preview():s.layout;
-    if (!s.glass.Present(s.hwnd,position,dpi,model_,layout,s.pointer,palette_,footer)) ++presentFailures_;
+    if (!s.glass.Present(s.hwnd,position,dpi,model_,layout,s.pointer,palette_,footer)) {
+        ++presentFailures_;
+        if (!IsWindowVisible(s.hwnd) && model_.systemHidden) {
+            model_.showDock=false;
+            shell_.Apply(false,model_.showZones && shell_.IconsHidden());
+            model_.systemHidden=shell_.TaskbarHidden();
+            NotifyProblem(L"程序坞绘制失败，已交还系统任务栏。可在设置中重试。");
+            SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);
+        }
+    }
 }
 
 void App::PlaceDock(Surface& s,Layout layout,bool force) {
@@ -88,15 +97,49 @@ void App::PlaceDock(Surface& s,Layout layout,bool force) {
     if (!changed && !force && !dockDirty_ && visible) return;
     s.layout=std::move(layout);
     PresentDock(s);
+    if (!model_.showDock) return;
     if (!visible || force) {
         SetWindowPos(s.hwnd,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
     }
+    if (changed || force || !visible) DockEdges(true);
     if (changed && s.tracking) {
         POINT p{};
         if (GetCursorPos(&p) && ScreenToClient(s.hwnd,&p)) SetHot(s,IndexAt(s,p));
     }
 }
+void App::DockEdges(bool show) {
+    // 只覆盖实际预留的底栏空白。图标放大的透明外框不会挪动热区，图标本身仍最先命中。
+    const auto& layout=dock_.layout;
+    const int start=work_.left+MulDiv(layout.bounds.x+layout.viewport.x,dpi_,96);
+    const int end=work_.left+MulDiv(layout.bounds.x+layout.viewport.right(),dpi_,96);
+    const auto bar=dockBounds_;
+    const int cut=bar.left+std::min<int>(MulDiv(26,dpi_,96),std::max(0L,(start-bar.left)/2));
+    auto place=[&](Surface& s,int left,int right,Action action) {
+        if (!show || !model_.showDock || right<=left || IsRectEmpty(&bar)) {
+            if (s.hwnd && IsWindowVisible(s.hwnd)) {
+                SetHot(s,-1);
+                s.tracking=false;
+                s.pointer={};
+                ShowWindow(s.hwnd,SW_HIDE);
+            }
+            return;
+        }
+        if (!s.hwnd && !Create(s,L"Lume.DockEdge",L"")) return;
+        const RECT next{left,bar.top,right,bar.bottom};
+        RECT old{};
+        if (GetWindowRect(s.hwnd,&old) && EqualRect(&old,&next) && IsWindowVisible(s.hwnd)) return;
+        s.pointer.pressed=-1;
+        s.layout.buttons={Button{{0,0,right-left,int(bar.bottom-bar.top)},action}};
+        SetWindowPos(s.hwnd,dock_.hwnd,left,bar.top,right-left,bar.bottom-bar.top,
+                     SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER);
+    };
+    place(overviewEdge_,bar.left,cut,Action::Overview);
+    place(leftEdge_,cut,std::min<int>(bar.right,start),Action::ShowDesktop);
+    place(rightEdge_,std::max<int>(bar.left,end),bar.right,Action::ShowDesktop);
+}
+
 void App::HideDock(Surface& s) {
+    DockEdges(false);
     if (s.pointer.hot>=0) SetHot(s,-1);
     s.motion.Clear();
     s.tracking=false;
