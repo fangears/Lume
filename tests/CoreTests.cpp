@@ -357,6 +357,12 @@ void DirectoryChanges() {
         auto updated=d.Snapshot();
         CHECK(updated[2].size==6 && updated[2].modified>changed && updated[2].created==files[2].created);
         CHECK(files[3].category==L"图片" && files[3].name==L"封面.PNG");
+        bool complete{};
+        CHECK(d.Snapshot(false,&complete).size()==4 && complete);
+        DesktopService missing({root.wstring(),(root/L"missing").wstring()});
+        CHECK(missing.Snapshot(false,&complete).empty() && !complete);
+        d.ReleaseIcons();
+        CHECK(d.Snapshot(true,&complete).size()==4 && complete);
         CHECK(DesktopService::RecentDownloads(root.wstring()).size()==4);
         for (int i=1;i<=10;++i) {
             auto path=root/(L"recent-"+std::to_wstring(i)+L".txt");

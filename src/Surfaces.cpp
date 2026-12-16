@@ -134,9 +134,9 @@ void App::Render(bool layoutBoard) {
         ShowWindow(board_.hwnd,SW_HIDE);
     }
     // 桌面先获得焦点，旧窗口可能仍在收起。分区等主屏真正空出后再置前。
-    const bool reveal=desktopFront_ && !rail_.strip.transition.Active() &&
+    const bool reveal=desktopFront_ && !parkResults_.Pending() && !rail_.strip.transition.Active() &&
         std::ranges::none_of(model_.windows,[&](const auto& w){
-            return w.stillOnStage && !w.isMinimized &&
+            return !w.isMinimized &&
                    (model_.displays.empty() || w.monitor==model_.displays.front());
         });
     const bool raised=zonesFront_!=reveal;

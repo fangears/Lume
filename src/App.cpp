@@ -211,11 +211,14 @@ void App::SyncDesktop() {
     if (need==watchingFiles_) return;
     watchingFiles_=need;
     desktop_.Watch(need?board_.hwnd:nullptr,need?filesChanged:0);
+    model_.desktopReady=false;
     if (need) ScanFiles();
     else {
         KillTimer(board_.hwnd,FileRefresh);
-        model_.desktopReady=false;
-        scanAgain_=false;
+        desktopDirty_=scanAgain_=false;
+        fonts_.icons.clear();
+        for (auto& file:model_.files) file.icon.reset();
+        if (!worker_.joinable()) desktop_.ReleaseIcons();
     }
 }
 
@@ -775,18 +778,36 @@ void App::RefreshWindows(bool force) {
     Render(force || surfaceChange);
 }
 
-void App::ScanFiles() {
-    if (worker_.joinable()) { scanAgain_=true; return; }
-    ++scans_;
-    worker_=std::thread([this,icons=watchingFiles_] {
-        auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-        pendingFiles_=desktop_.Snapshot(icons);
-        if (SUCCEEDED(hr)) CoUninitialize();
-        PostMessageW(board_.hwnd,filesReady,0,0);
-    });
+void App::DesktopScanFailed() {
+    model_.desktopReady=false;
+    scanAgain_=false;
+    if (!watchingFiles_) {scanFailed_=true;return;}
+    model_.showZones=active_=false;
+    SyncDesktop();
+    ApplyVisibility();
+    for (auto& [id,zone]:zones_) ShowWindow(zone->hwnd,SW_HIDE);
+    ShowWindow(board_.hwnd,SW_HIDE);
+    NotifyProblem(L"无法完整读取个人或公共桌面，已保留系统图标和原布局。可在设置中重试。");
+    RefreshSettings();
 }
 
-
+void App::ScanFiles() {
+    if (closing_) return;
+    if (worker_.joinable()) { scanAgain_=true; return; }
+    ++scans_;
+    KillTimer(board_.hwnd,FileRefresh);
+    desktopDirty_=scanFailed_=scanComplete_=false;
+    scanningIcons_=watchingFiles_;
+    try {
+        worker_=std::thread([this,icons=scanningIcons_] {
+            auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+            try {pendingFiles_=desktop_.Snapshot(icons,&scanComplete_);}
+            catch (...) {scanComplete_=false;pendingFiles_.clear();}
+            if (SUCCEEDED(hr)) CoUninitialize();
+            PostMessageW(board_.hwnd,filesReady,0,0);
+        });
+    } catch (const std::system_error&) {DesktopScanFailed();}
+}
 
 int App::IndexAt(const Surface& s,POINT p) const {
     if (s.view==View::Rail && !s.layout.collapsed) return s.strip.Hit(p);
@@ -1550,10 +1571,11 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (&s!=&board_ || !IsDesktopPlan(l)) break;
         const bool busy=closing_ || preparing_!=Preparing::Ready || drag_.source || menuOpen_ ||
                         input_.worker.joinable() || updatePrompt_ || inLayout_;
-        if (!busy && !model_.desktopReady && !worker_.joinable()) ScanFiles();
+        if (!busy && !scanFailed_ && (!model_.desktopReady || desktopDirty_) && !worker_.joinable()) ScanFiles();
         bool changed=false;
-        const auto result=HandleDesktopPlan(model_,settings_,l,busy || !model_.desktopReady ||
-                                             worker_.joinable(),changed);
+        const bool waiting=busy || worker_.joinable() || (!model_.desktopReady && !scanFailed_) || desktopDirty_;
+        const auto result=HandleDesktopPlan(model_,settings_,l,waiting,changed,scanFailed_);
+        if (!waiting) scanFailed_=false;
         if (!watchingFiles_ && !busy) model_.desktopReady=false;
         if (changed) {
             dirty_=false;
@@ -1601,12 +1623,23 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_APP+11: AcceptZoneName(); return 0;
     case WM_APP+13: DownloadsReady(); return 0;
     case spaceChanged: SetTimer(board_.hwnd,DesktopChanged,24,nullptr); return 0;
-    case filesChanged: SetTimer(board_.hwnd,FileRefresh,140,nullptr); return 0;
+    case filesChanged:
+        if (watchingFiles_) {desktopDirty_=true;SetTimer(board_.hwnd,FileRefresh,140,nullptr);}
+        return 0;
     case filesReady: {
         if (!worker_.joinable()) return 0;
         if (drag_.source || menuOpen_) {filesWaiting_=true; return 0;}
         worker_.join();
-        bool initial=!model_.desktopReady;
+        // 关闭分区后迟到的图标读取不得重新启用分区。命令用的无图标快照也不能接管桌面。
+        if (scanningIcons_!=watchingFiles_) {
+            pendingFiles_.clear();
+            scanAgain_=false;
+            if (watchingFiles_) ScanFiles();
+            else desktop_.ReleaseIcons();
+            return 0;
+        }
+        if (!scanComplete_) {DesktopScanFailed();return 0;}
+        const bool initial=!model_.desktopReady;
         fonts_.icons.clear();
         model_.files=std::move(pendingFiles_);
         model_.desktopReady=true;

@@ -108,6 +108,7 @@ struct DesktopService::Impl {
         bool seen{};
     };
     std::vector<std::wstring> roots;
+    bool rootsAvailable{true};
     std::vector<std::unique_ptr<DirectoryWatch>> watchers;
     std::shared_ptr<HICON__> plainFolder;
     std::unordered_map<std::wstring, CachedIcon> paths;
@@ -159,7 +160,7 @@ DesktopService::DesktopService() : DesktopService(std::vector<std::wstring>{}) {
         PWSTR raw{};
         const auto hr = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &raw);
         std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> path(raw, CoTaskMemFree);
-        if (FAILED(hr) || !raw || !*raw) continue;
+        if (FAILED(hr) || !raw || !*raw) {impl_->rootsAvailable=false;continue;}
         if (impl_->roots.empty() || _wcsicmp(impl_->roots.front().c_str(), raw))
             impl_->roots.emplace_back(raw);
     }
@@ -174,7 +175,15 @@ void DesktopService::Watch(HWND hwnd, UINT message) {
         impl_->watchers.push_back(std::make_unique<DirectoryWatch>(root, hwnd, message));
 }
 
-std::vector<DesktopItem> DesktopService::Snapshot(bool readIcons) {
+void DesktopService::ReleaseIcons() {
+    impl_->paths.clear();
+    impl_->icons.clear();
+    impl_->plainFolder.reset();
+}
+
+std::vector<DesktopItem> DesktopService::Snapshot(bool readIcons,bool* complete) {
+    if (complete) *complete=false;
+    bool ok=impl_->rootsAvailable && !impl_->roots.empty();
     auto timeValue=[](FILETIME t) {
         return (std::uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;
     };
@@ -185,7 +194,10 @@ std::vector<DesktopItem> DesktopService::Snapshot(bool readIcons) {
         WIN32_FIND_DATAW file{};
         auto search = FindFirstFileExW((root + L"\\*").c_str(), FindExInfoBasic, &file,
                                        FindExSearchNameMatch, nullptr, 0);
-        if (search == INVALID_HANDLE_VALUE) continue;
+        if (search == INVALID_HANDLE_VALUE) {
+            if (GetLastError()!=ERROR_FILE_NOT_FOUND) ok=false;
+            continue;
+        }
         std::unique_ptr<void, decltype(&FindClose)> close(search, FindClose);
         do {
             std::wstring name = file.cFileName;
@@ -198,6 +210,11 @@ std::vector<DesktopItem> DesktopService::Snapshot(bool readIcons) {
                 timeValue(file.ftLastWriteTime),timeValue(file.ftCreationTime),
                 (std::uint64_t(file.nFileSizeHigh)<<32)|file.nFileSizeLow});
         } while (FindNextFileW(search, &file));
+        if (GetLastError()!=ERROR_NO_MORE_FILES) ok=false;
+    }
+    if (complete) {
+        if (!ok) return {};
+        *complete=true;
     }
     if (readIcons) {
         std::erase_if(impl_->paths, [](const auto& pair) { return !pair.second.seen; });

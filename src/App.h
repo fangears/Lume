@@ -141,6 +141,7 @@ private:
     RECT work_{},menuBounds_{},dockBounds_{};
     bool active_{},desktopFront_{},zonesFront_{},fullScreen_{},menuOpen_{},reserved_{},dirty_{};
     bool watchingFiles_{},scanAgain_{},inLayout_{},closing_{},switchingSpace_{};
+    bool scanningIcons_{},scanComplete_{},scanFailed_{},desktopDirty_{};
     bool previewsDirty_{};
     bool refreshQueued_{},railKey_{},profile_{},animations_{true},filesWaiting_{};
     Clock::time_point started_;
@@ -235,6 +236,7 @@ private:
     void WatchForeground();
     void ChangeSpace();
     void ScanFiles();
+    void DesktopScanFailed();
     void Board(bool show,int frontZone=0);
     void Rail(bool show,bool hover=false);
     void ToggleRail(Surface&);

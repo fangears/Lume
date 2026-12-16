@@ -79,7 +79,9 @@ Result command(const wchar_t* boardClass,int argc,wchar_t** args) {
         if (GetLastError()!=ERROR_FILE_NOT_FOUND && GetLastError()!=ERROR_PATH_NOT_FOUND)
             return Failure(4,L"无法确认原有设置。");
     } else if (!model.Load(settings)) return Failure(4,L"现有布局无法读取，已保留原文件。");
-    model.files=DesktopService{}.Snapshot(false);
+    bool complete{};
+    model.files=DesktopService{}.Snapshot(false,&complete);
+    if (!complete) return Failure(4,L"无法完整读取个人或公共桌面，未修改布局。");
     model.Classify();
     return Evaluate(model,settings,op,bytes);
 }
@@ -158,7 +160,7 @@ bool IsDesktopPlan(LPARAM data) {
            payload->cbData>=sizeof(Request) && payload->cbData<=sizeof(Request)+desktop::maxPlanBytes;
 }
 
-LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM data,bool busy,bool& changed) {
+LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM data,bool busy,bool& changed,bool incomplete) {
     changed=false;
     if (!IsDesktopPlan(data)) return 0;
     if (busy) return busyReply;
@@ -171,7 +173,8 @@ LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM dat
     if (!view) return 0;
     Apartment apartment;
     std::string_view bytes(static_cast<const char*>(payload.lpData)+sizeof(request),payload.cbData-sizeof(request));
-    const auto result=desktop::Evaluate(current,settings,request.operation,bytes);
+    const auto result=incomplete?desktop::Failure(4,L"无法完整读取个人或公共桌面，未修改布局。"):
+                                 desktop::Evaluate(current,settings,request.operation,bytes);
     changed=!result.code && request.operation==desktop::Operation::Apply;
     const auto size=DWORD(result.json.size());
     std::memcpy(view.get(),&size,sizeof(size));
