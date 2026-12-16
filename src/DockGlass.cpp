@@ -1,4 +1,5 @@
 #include "DockGlass.h"
+#include "GlassMaterial.h"
 #include "DockReorder.h"
 #include <algorithm>
 #include <cmath>
@@ -9,13 +10,9 @@
 
 namespace lume {
 namespace {
-constexpr Pixel lanes=0x00ff00ff;
-Pixel mix(Pixel a,Pixel b,unsigned fraction) {
-    const auto t=256u-fraction;
-    const auto rb=(((a&lanes)*t+(b&lanes)*fraction)>>8)&lanes;
-    const auto ag=(((a>>8)&lanes)*t+((b>>8)&lanes)*fraction)&0xff00ff00;
-    return rb|ag;
-}
+using glass::lanes;
+using glass::mix;
+using glass::tone;
 Pixel faded(Pixel color,unsigned weight) {
     return (((color&lanes)*weight>>8)&lanes)|((((color>>8)&lanes)*weight)&0xff00ff00);
 }
@@ -25,42 +22,11 @@ Pixel over(Pixel dest,Pixel source) {
     if (!a) return dest;
     return source+faded(dest,256-a);
 }
-BYTE tone(double v) {return static_cast<BYTE>(std::clamp(v+.5,0.,255.));}
-Pixel rgb(double r,double g,double b) {return 0xff000000u|(Pixel(tone(r))<<16)|(Pixel(tone(g))<<8)|tone(b);}
 bool preference(const wchar_t* field) {
     DWORD value=1,size=sizeof(value);
     RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                  field,RRF_RT_REG_DWORD,nullptr,&value,&size);
     return value!=0;
-}
-const GlassBand* find(const DockPalette& palette,POINT pt) {
-    for (const auto& b:palette.bands)
-        if (PtInRect(&b.monitor,pt) && b.step>0 && b.rows>0 && b.columns>0 &&
-            b.pixels.size()==size_t(b.rows)*b.columns) return &b;
-    return nullptr;
-}
-Pixel sample(const GlassBand* b,int x,int y) {
-    if (!b) return 0xff6685a0;
-    const int xx=std::clamp<int>((x-b->monitor.left)*256/b->step-128,0,(b->columns-1)*256);
-    const int yy=std::clamp<int>((y-b->monitor.bottom+b->rows*b->step)*256/b->step-128,0,(b->rows-1)*256);
-    const int i=xx>>8,j=yy>>8;
-    auto a=b->pixels.data()+j*b->columns;
-    auto d=a+(j+1<b->rows?b->columns:0);
-    const int k=std::min(b->columns-1,i+1);
-    return mix(mix(a[i],a[k],xx&255),mix(d[i],d[k],xx&255),yy&255);
-}
-Pixel tint(Pixel base,bool transparent,bool dark,double gleam,int noise) {
-    if (!transparent) return dark?0xff20242a:0xffe6ebf2;
-    double r=base>>16&255,g=base>>8&255,b=base&255;
-    double avg=(r+2*g+b)*.25;
-    // 略去灰雾，保留背景的饱和色。在极亮背景上收住白色，保留图标轮廓。
-    const double frost=(dark?.30:.34)+gleam;
-    const double contrast=(1.-frost)*1.19;
-    const double toneBase=avg*(1.-frost-contrast)+noise;
-    const auto color=rgb(r*contrast+toneBase+(dark?22:239)*frost,
-                         g*contrast+toneBase+(dark?28:245)*frost,
-                         b*contrast+toneBase+(dark?42:252)*frost);
-    return faded(color,231);
 }
 
 #if defined(_M_X64)
@@ -78,15 +44,6 @@ inline void composePair(Pixel* out,__m128i pixels) {
     _mm_storel_epi64(reinterpret_cast<__m128i*>(out),_mm_packus_epi16(result,result));
 }
 #endif
-
-struct BlurLine {
-    double lift{};
-    double shade{};
-};
-BlurLine finish(double y) {
-    return {.105*std::exp(-y*12.)+.052*std::exp((y-1.)*16.),
-            .038*std::sin(y*3.14159265)};
-}
 
 } // namespace
 
@@ -158,11 +115,11 @@ bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette) {
     plate_.resize(size_t(width)*height);
     const double s=dpi/96.;
     const double radius=std::min(21.5*s,height*.365);
-    const auto* band=find(palette,{(rect.left+rect.right)/2,(rect.top+rect.bottom)/2});
+    const auto* band=glass::find(palette.bands,{(rect.left+rect.right)/2,(rect.top+rect.bottom)/2});
     unsigned long long luminance=0;
     for (int y=0;y<height;++y) {
         const double ratio=(y+.5)/height;
-        const auto light=finish(ratio);
+        const auto light=glass::sheen(ratio,palette.dark);
         const double dy=std::max(0.,radius-std::min(y+.5-s,height-2*s-y-.5));
         const double vertical=1.-ratio*2.;
         for (int x=0;x<width;++x) {
@@ -177,14 +134,12 @@ bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette) {
             auto& pixel=plate_[y*width+x];
             if (!cover) {pixel=shadow;continue;}
             // 只有背景、缩放、位置或应用数量变化才重建底板。边缘轻微折射，颗粒固定在屏幕。
-            unsigned hash=unsigned(plateX_+x)*0x6c8e9cf5u+unsigned(plateY_+y)*0x9e3779b9u;
-            hash=(hash^(hash>>15))*0x85ebca6bu;
-            const int noise=int((hash>>29)&3)-int((hash>>25)&3);
+            const int noise=glass::grain(plateX_+x,plateY_+y);
             const double bend=std::clamp(1.-inward/6.,0.,1.)*s*.52;
             const int sx=plateX_+x+int(bend*dx*(x*2<width?1.:-1.)/s);
             const int sy=plateY_+y+int(bend*dy*vertical/s);
-            auto c=tint(sample(band,sx,sy),palette.transparent,palette.dark,
-                        (palette.dark?-1.:1.)*(light.lift-light.shade),noise);
+            auto c=palette.transparent?faded(glass::tint(glass::sample(band,sx,sy),palette.dark,light,noise),231)
+                                      :palette.dark?0xff20242a:0xffe6ebf2;
             if (rim>0.) c=mix(c,0xffffffff,tone(rim*(122+vertical*58)));
             if (glow>0.) c=mix(c,0xff1d2638,tone(glow*(21-vertical*12)));
             pixel=cover==255?c:mix(shadow,c,cover);

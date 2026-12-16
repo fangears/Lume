@@ -306,7 +306,7 @@ class Example {
         auto saved=SaveDC(frame.dc);
         SetViewportOrgEx(frame.dc,layout.bounds.x,layout.bounds.y+top,nullptr);
         IntersectClipRect(frame.dc,0,0,layout.bounds.w,layout.bounds.h);
-        PaintContent(frame.dc,96,view,model,layout,{hot},logo,fonts);
+        PaintContent(frame.dc,96,view,model,layout,{hot},logo,fonts,&palette,{layout.bounds.x,layout.bounds.y+top});
         RestoreDC(frame.dc,saved);
     }
     void flyout(View view,const Layout& layout,int tick,POINT pointer) {
@@ -330,10 +330,10 @@ public:
         logo=static_cast<HICON>(LoadImageW(nullptr,L"src\\Lume.ico",IMAGE_ICON,32,32,LR_LOADFROMFILE));
         sample::Background(wallpaper.dc,w,h);
         GdiFlush();
-        constexpr int step=7,rows=32,cols=(w+step-1)/step;
+        constexpr int step=7,rows=(h+step-1)/step,cols=(w+step-1)/step;
         std::vector<Pixel> colors;
         for (int row=0;row<rows;++row) for (int col=0;col<cols;++col) {
-            const int y=h-rows*step+row*step+step/2,x=std::min(w-1,col*step+step/2);
+            const int y=std::max(0,h-rows*step+row*step+step/2),x=std::min(w-1,col*step+step/2);
             colors.push_back(reinterpret_cast<Pixel*>(wallpaper.pixels)[y*w+x]|0xff000000);
         }
         palette.bands.push_back(GlassSource::Blur({0,0,w,h},step,rows,cols,std::move(colors)));

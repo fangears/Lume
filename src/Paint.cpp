@@ -1,5 +1,6 @@
 #include "Paint.h"
 #include "TopPanels.h"
+#include "ZoneMaterial.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
@@ -74,8 +75,8 @@ Color mix(Color a,Color b,int amount) {
     const auto blend=[=](int x,int y){return (x*(100-amount)+y*amount)/100;};
     return RGB(blend(GetRValue(a),GetRValue(b)),blend(GetGValue(a),GetGValue(b)),blend(GetBValue(a),GetBValue(b)));
 }
-Gdiplus::Color gd(Color color) {
-    return Gdiplus::Color(GetRValue(color),GetGValue(color),GetBValue(color));
+Gdiplus::Color gd(Color color,BYTE opacity=255) {
+    return Gdiplus::Color(opacity,GetRValue(color),GetGValue(color),GetBValue(color));
 }
 
 struct Canvas {
@@ -83,11 +84,17 @@ struct Canvas {
     int dpi;
     FontCache& fonts;
     int p(int n) const { return MulDiv(n,dpi,96); }
-    void rect(Box b,Color color,int radius=0,Color end=0) const {
+    void rect(Box b,Color color,int radius=0,Color end=0,BYTE opacity=255) const {
         if (b.w<=0 || b.h<=0) return;
         RECT r=b.pixels(dpi);
         if (!RectVisible(dc,&r)) return;
         if (!radius || r.right-r.left<=2 || r.bottom-r.top<=2) {
+            if (opacity!=255) {
+                Gdiplus::Graphics g(dc);
+                Gdiplus::SolidBrush brush(gd(color,opacity));
+                g.FillRectangle(&brush,Gdiplus::Rect(r.left,r.top,r.right-r.left,r.bottom-r.top));
+                return;
+            }
             SetDCBrushColor(dc,color);
             FillRect(dc,&r,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             return;
@@ -107,7 +114,7 @@ struct Canvas {
                                                 gd(color),gd(end));
             g.FillPath(&brush,&path);
         } else {
-            Gdiplus::SolidBrush brush(gd(color));
+            Gdiplus::SolidBrush brush(gd(color,opacity));
             g.FillPath(&brush,&path);
         }
     }
@@ -125,7 +132,7 @@ struct Canvas {
     void number(Box b,std::wstring_view text,int size,Color color=secondary,bool bold=false) const {
         label(b,text,size,color,bold,center,false,true);
     }
-    void fileName(Box b,std::wstring_view name) const {
+    void fileName(Box b,std::wstring_view name,Color ink) const {
         const int fontSize=p(12);
         SelectObject(dc,fonts.Get(fontSize,false,false,false));
         SIZE total{};
@@ -143,9 +150,9 @@ struct Canvas {
                 if (n>3 && name.size()==static_cast<size_t>(n+1) &&
                     name[n-1]>=0x4e00 && name[n-1]<=0x9fff) --n;
             }
-            label({b.x,b.y,b.w,16},name.substr(0,n),12,primary,false,center);
-            label({b.x,b.y+16,b.w,16},name.substr(n),12,primary,false,center);
-        } else label({b.x,b.y,b.w,17},name,12,primary,false,center);
+            label({b.x,b.y,b.w,16},name.substr(0,n),12,ink,false,center);
+            label({b.x,b.y+16,b.w,16},name.substr(n),12,ink,false,center);
+        } else label({b.x,b.y,b.w,17},name,12,ink,false,center);
     }
     void icon(HICON h,int x,int y,int size) const {
         RECT r=Box{x,y,size,size}.pixels(dpi);
@@ -177,39 +184,52 @@ void frame(const Canvas& c,View view,const Layout& l,PointerState pointer) {
     int radius=Radius(view,l);
     int w=l.bounds.w,h=l.bounds.h;
     const auto color=accents[accentOf(l.zone)];
-    Color tint=view==View::Zone?mix(night,color,10):RGB(38,46,60);
+    Color tint=RGB(38,46,60);
     int stroke=pointer.drop?2:1;
     c.rect({0,0,w,h},pointer.drop?mint:mix(edge,color,16),radius,pointer.drop?mint:RGB(53,61,74));
     c.rect({stroke,stroke,w-stroke*2,h-stroke*2},pointer.drop?deepMint:tint,radius-stroke,night);
 }
 
-void drawBar(const Canvas& c,const Model& m,const Layout& l,PointerState pointer,HICON logo) {
+void drawBar(const Canvas& c,const Model& m,const Layout& l,PointerState pointer,HICON logo,bool dark) {
+    const Color ink=dark?primary:RGB(14,28,46);
+    const Color muted=dark?RGB(212,221,237):RGB(42,60,82);
     c.icon(logo,15,12,30);
-    c.label({56,0,90,54},L"桌面分区",17,primary,true);
+    c.label({56,0,90,54},L"桌面分区",17,ink,true);
     if (l.bounds.w>=480)
-        c.label({146,1,76,54},std::to_wstring(m.files.size())+L" 项",13,secondary);
+        c.label({146,1,76,54},std::to_wstring(m.files.size())+L" 项",13,muted);
     for (const auto& b:l.buttons) {
         bool over=hit(l,b,pointer.hot);
         Box r=b.box;
         if (b.action==Action::NewZone) {
-            c.rect(r,over?RGB(157,248,218):mint,11);
-            c.glyph({r.x+8,r.y,20,r.h},L"\uE710",13,lightInk);
-            c.label({r.x+30,r.y,64,r.h},L"新建分区",13,lightInk,true);
+            const auto fill=dark?mint:RGB(0,113,105);
+            const auto text=dark?lightInk:RGB(255,255,255);
+            c.rect(r,over?mix(fill,text,12):fill,11);
+            c.glyph({r.x+8,r.y,20,r.h},L"\uE710",13,text);
+            c.label({r.x+30,r.y,64,r.h},L"新建分区",13,text,true);
             continue;
         }
-        if (over) c.rect(r,hover,10);
+        if (over) c.rect(r,ink,10,0,36);
         auto icon=b.action==Action::Close?L"\uE711":b.action==Action::Menu?L"\uE712":
                   b.action==Action::Directory?L"\uE8B7":L"\uECA5";
-        c.glyph(r,icon,b.action==Action::Close?14:17,over?primary:secondary);
+        c.glyph(r,icon,b.action==Action::Close?14:17,over?ink:muted);
     }
 }
 
-void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointer) {
+void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointer,const ZoneMaterial& material) {
     auto it=m.zones.find(l.zone);
     if (it==m.zones.end()) return;
     const int w=l.bounds.w,h=l.bounds.h;
     const int tone=accentOf(l.zone);
-    const Color color=accents[tone];
+    constexpr Color day[]={RGB(0,94,80),RGB(139,77,3),RGB(9,81,172),RGB(0,97,77),RGB(98,52,162),
+                           RGB(54,75,103),RGB(165,39,68),RGB(4,90,112),RGB(58,96,26)};
+    const bool dark=material.dark;
+    const Color ink=dark?RGB(250,251,255):RGB(14,28,46);
+    const Color muted=dark?RGB(212,221,237):RGB(42,60,82);
+    const Color accent=dark?accents[tone]:day[tone];
+    const Color chip=dark?RGB(18,22,32):RGB(251,253,255);
+    const Color highlight=dark?RGB(255,255,255):RGB(21,41,72);
+    const Color color=material.frosted?ink:accent;
+    const Color drop=dark?RGB(174,255,231):RGB(0,68,55);
     const auto& title=it->second.title;
     const int browse=it->second.browse;
     const bool preview=l.collapsed && browse>=0 && browse<l.count;
@@ -218,57 +238,64 @@ void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointe
         else for (int i=std::min(2,l.count-1);i>=0;--i)
             c.icon(m.files[it->second.files[i]].icon.get(),13+i*3,13-i*2,26);
     } else {
-        c.rect({14,11,28,28},mix(night,color,18),9);
-        c.glyph({14,11,28,28},marks[tone],16,color);
+        c.rect({14,11,28,28},mix(chip,accents[tone],dark?19:23),9,0,material.frosted?195:255);
+        c.glyph({14,11,28,28},marks[tone],16,accent);
     }
     if (preview) {
-        c.label({52,4,w-135,22},m.files[it->second.files[browse]].name,13,primary,true);
+        c.label({52,4,w-135,22},m.files[it->second.files[browse]].name,13,ink,true);
         c.label({52,25,w-135,20},std::to_wstring(browse+1)+L" / "+std::to_wstring(l.count)+L"  ·  "+title,11,color);
     } else {
         const int countWidth=!m.zoneCounts?0:l.count>999?48:l.count>99?38:29;
         const int length=std::min(w-139-countWidth,std::max(48,static_cast<int>(title.size())*16+4));
-        c.label({52,0,length,50},title,15,primary,true);
+        c.label({52,0,length,50},title,15,ink,true);
         if (m.zoneCounts) {
-            c.rect({57+length,15,countWidth,20},mix(night,color,14),9);
+            c.rect({57+length,15,countWidth,20},material.frosted?highlight:mix(chip,accents[tone],16),
+                   10,0,material.frosted?34:255);
             c.number({57+length,14,countWidth,20},std::to_wstring(l.count),12,color,true);
         }
     }
     for (const auto& b:l.buttons) {
         if (b.action!=Action::Fold && b.action!=Action::Menu) continue;
         const bool over=hit(l,b,pointer.hot);
-        if (over) c.rect(b.box,hover,9);
+        if (over) c.rect(b.box,highlight,9,0,hit(l,b,pointer.pressed)?48:30);
         c.glyph(b.box,b.action==Action::Menu?L"\uE712":l.collapsed?L"\uE70D":L"\uE70E",
-                b.action==Action::Menu?16:12,over?primary:secondary);
+                b.action==Action::Menu?16:12,over?ink:muted);
     }
     if (l.collapsed) return;
-    c.rect({16,49,w-32,1},mix(night,color,17));
+    c.rect({16,49,w-32,1},highlight,0,0,dark?45:39);
     const auto clip=l.viewport.pixels(c.dpi);
     const int saved=SaveDC(c.dc);
     IntersectClipRect(c.dc,clip.left,clip.top,clip.right,clip.bottom);
     if (pointer.drop || !l.count) {
         const wchar_t* text=pointer.drop?L"松开以移入此分区":!m.desktopReady?L"正在读取桌面…":
                             l.zone>=firstCustom?L"将其他分区里的项目拖到这里":L"桌面暂无项目";
-        c.label(l.viewport,text,14,pointer.drop?mint:secondary,true,center);
+        c.label(l.viewport,text,14,pointer.drop?drop:muted,true,center);
     } else {
         for (const auto& b:l.buttons) if (b.action==Action::File) {
-            const auto& file=m.files[b.index];
             Box r=b.box;
+            const auto tile=r.pixels(c.dpi);
+            if (!RectVisible(c.dc,&tile)) continue;
+            const auto& file=m.files[b.index];
             const bool over=hit(l,b,pointer.hot),down=hit(l,b,pointer.pressed);
             bool selected=!m.selectedFile.empty() && file.path==m.selectedFile;
-            if (over || down || selected) c.rect({r.x+1,r.y+3,r.w-2,r.h-3},down || selected?mix(raised,color,23):hover,12);
+            if (over || down || selected) {
+                const Color selection=dark?RGB(68,147,255):RGB(0,93,206);
+                c.rect({r.x+1,r.y+3,r.w-2,r.h-3},down || selected?selection:highlight,12,0,
+                       down || selected?(dark?95:49):28);
+            }
             int size=down?30:32;
             c.icon(file.icon.get(),r.x+(r.w-size)/2,r.y+(down?11:9),size);
-            c.fileName({r.x+4,r.y+45,r.w-8,33},file.name);
+            c.fileName({r.x+4,r.y+45,r.w-8,33},file.name,ink);
         }
     }
     RestoreDC(c.dc,saved);
     if (l.maxOffset) {
         int track=l.viewport.h;
         int thumb=std::max(16,track*track/(track+l.maxOffset));
-        c.rect({w-7,l.viewport.y+(track-thumb)*l.offset/l.maxOffset,3,thumb},mix(edge,color,40),2);
+        c.rect({w-7,l.viewport.y+(track-thumb)*l.offset/l.maxOffset,3,thumb},highlight,2,0,100);
     }
     for (int i=0;i<3;++i) for (int j=0;j<=i;++j)
-        c.rect({w-10-j*3,h-16+i*3,2,2},hover,1);
+        c.rect({w-10-j*3,h-16+i*3,2,2},highlight,1,0,85);
 }
 
 // 用两条反向的滑块和独立的折叠箭头，避免依赖系统图标字体的字形版本。
@@ -365,7 +392,7 @@ void drawDownloads(const Canvas& c,const Model& m,const Layout& l,PointerState p
 } // namespace
 
 void PaintContent(HDC dc,int dpi,View view,const Model& model,const Layout& layout,
-                  PointerState pointer,HICON logo,FontCache& fonts) {
+                  PointerState pointer,HICON logo,FontCache& fonts,const DockPalette* palette,POINT origin) {
     SetBkMode(dc,TRANSPARENT);
     Canvas c{dc,dpi,fonts};
     if (view==View::Dock || view==View::Rail) return;
@@ -373,32 +400,44 @@ void PaintContent(HDC dc,int dpi,View view,const Model& model,const Layout& layo
         PaintTopPanel(dc,dpi,view,model,layout,pointer,fonts);
         return;
     }
+    if (view==View::Zone || view==View::Board) {
+        const ZoneMaterial material(model.zoneStyle,palette);
+        material.Draw(dc,dpi,layout,origin,pointer.drop);
+        if (view==View::Board) drawBar(c,model,layout,pointer,logo,material.dark);
+        else drawZone(c,model,layout,pointer,material);
+        return;
+    }
     frame(c,view,layout,pointer);
     switch (view) {
     case View::Control: case View::Calendar: break;
     case View::Downloads: drawDownloads(c,model,layout,pointer); break;
     case View::TrayPanel: case View::MenuBar: drawMenuBar(c,model,layout,pointer,logo); break;
-    case View::Board: drawBar(c,model,layout,pointer,logo); break;
-    case View::Zone: drawZone(c,model,layout,pointer); break;
+    case View::Board: case View::Zone: break;
     case View::Dock: break;
     case View::Rail: break;
     }
 }
 void Paint(HWND hwnd,int dpi,View view,const Model& model,const Layout& layout,
-           PointerState pointer,HICON logo,FontCache& fonts) {
+           PointerState pointer,HICON logo,FontCache& fonts,const DockPalette* palette) {
     PAINTSTRUCT ps{};
     HDC target=BeginPaint(hwnd,&ps);
-    RECT bounds{};
-    GetClientRect(hwnd,&bounds);
+    const auto& dirty=ps.rcPaint;
+    if (IsRectEmpty(&dirty)) {EndPaint(hwnd,&ps);return;}
+    const bool desktop=view==View::Zone || view==View::Board;
+    RECT bounds=dirty;
+    if (!desktop) GetClientRect(hwnd,&bounds);
     HDC dc=CreateCompatibleDC(target);
-    HBITMAP image=CreateCompatibleBitmap(target,bounds.right,bounds.bottom);
+    HBITMAP image=CreateCompatibleBitmap(target,bounds.right-bounds.left,bounds.bottom-bounds.top);
     if (dc && image) {
         auto old=SelectObject(dc,image);
-        const auto& dirty=ps.rcPaint;
+        // 大分区中悬停一个文件时，临时缓冲区只需容纳改动的区域。
+        if (desktop) SetViewportOrgEx(dc,-bounds.left,-bounds.top,nullptr);
         IntersectClipRect(dc,dirty.left,dirty.top,dirty.right,dirty.bottom);
-        SetDCBrushColor(dc,night);
+        POINT origin{};
+        if (desktop) ClientToScreen(hwnd,&origin);
+        SetDCBrushColor(dc,desktop && !ZoneMaterial(model.zoneStyle,palette).dark?RGB(221,228,239):night);
         FillRect(dc,&dirty,static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-        PaintContent(dc,dpi,view,model,layout,pointer,logo,fonts);
+        PaintContent(dc,dpi,view,model,layout,pointer,logo,fonts,palette,origin);
         BitBlt(target,dirty.left,dirty.top,dirty.right-dirty.left,dirty.bottom-dirty.top,
                dc,dirty.left,dirty.top,SRCCOPY);
         SelectObject(dc,old);

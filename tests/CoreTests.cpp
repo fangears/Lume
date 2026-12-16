@@ -208,6 +208,11 @@ void ZoneSettings() {
     CHECK(restored.dockScreens && restored.dockDesktops && restored.dockMagnify &&
           restored.stageAnimations && restored.parkOnDesktop && restored.zoneCounts);
     CHECK(fs::remove(path));
+    while (model.zones.size()<64) CHECK(model.AddZone(L"备用")>0);
+    CHECK(!model.AddZone(L"超出上限") && std::ranges::none_of(model.Board().buttons,
+        [](const Button& b){return b.action==Action::NewZone;}));
+    CHECK(model.RemoveZone(id) && std::ranges::any_of(model.Board().buttons,
+        [](const Button& b){return b.action==Action::NewZone;}));
 }
 
 void MotionTests() {

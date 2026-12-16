@@ -207,6 +207,30 @@ struct PanelTest {
         verify(m.zones.size()==count+1 && m.zones.at(firstCustom).title==L"测试分区");
         const auto zone=app.zones_.at(firstCustom)->hwnd;
         verify(app.active_ && exposed(zone));
+
+        // 直接点击外观分段，复用已打开的窗口，并检查每次保存后的实际样式。
+        app.palette_.transparent=true;
+        RECT before{};
+        verify(GetWindowRect(zone,&before)!=FALSE);
+        for (const auto style:{ZoneStyle::Light,ZoneStyle::Dark,ZoneStyle::Frosted}) {
+            auto option=std::ranges::find_if(view.rows,[&](const SettingsView::Row& r){
+                return r.option==SettingsView::Option::Appearance && r.index==int(style);
+            });
+            verify(option!=view.rows.end() && option->enabled);
+            view.Scroll(-view.limit);
+            const auto p=at(option->area,dpi);
+            const auto click=MAKELPARAM(p.x,p.y);
+            SendMessageW(app.settingsWindow_,WM_LBUTTONDOWN,MK_LBUTTON,click);
+            SendMessageW(app.settingsWindow_,WM_LBUTTONUP,0,click);
+            verify(m.zoneStyle==style && app.zones_.at(firstCustom)->hwnd==zone);
+            BYTE opacity{};
+            RECT after{};
+            verify(GetLayeredWindowAttributes(zone,nullptr,&opacity,nullptr) && opacity==(style==ZoneStyle::Frosted?242:255));
+            verify(GetWindowRect(zone,&after) && EqualRect(&before,&after) && IsWindowVisible(zone));
+            app.Save();
+            Model copy;
+            verify(copy.Load(app.settings_) && copy.zoneStyle==style && copy.zones.at(firstCustom).title==L"测试分区");
+        }
         app.ZoneName(firstCustom);
         dialog=shown();
         wchar_t text[64]{};
@@ -217,7 +241,13 @@ struct PanelTest {
         verify(SetDlgItemTextW(dialog,102,L"最新分区")!=FALSE);
         finish(dialog,IDOK);
         verify(m.zones.size()==count+1 && m.zones.at(firstCustom).title==L"最新分区" && IsWindowVisible(zone));
-        app.Fire(app.board_,{{},Action::NewZone});
+        const auto board=app.board_.hwnd;
+        const auto& buttons=app.board_.layout.buttons;
+        const auto add=std::ranges::find(buttons,Action::NewZone,&Button::action);
+        verify(add!=buttons.end());
+        const auto target=at(add->box,app.dpi_);
+        SendMessageW(board,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(target.x,target.y));
+        SendMessageW(board,WM_LBUTTONUP,0,MAKELPARAM(target.x,target.y));
         dialog=shown();
         for (auto blank:{L"",L"   ",L" \u3000\u00a0 "}) {
             verify(SetDlgItemTextW(dialog,102,blank)!=FALSE);

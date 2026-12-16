@@ -1,5 +1,6 @@
 #include "App.h"
 #include "TopPanels.h"
+#include "ZoneMaterial.h"
 #include <windowsx.h>
 #include <commctrl.h>
 #include <shellapi.h>
@@ -611,9 +612,11 @@ void App::SetHot(Surface& s,int index) {
         auto arrow=[&](int i){return i>=0 && size_t(i)<s.layout.buttons.size() && s.layout.buttons[i].icon.w==0;};
         if (!arrow(index) && !arrow(previous)) return;
     }
-    if (TraySurface(s.view)) {
+    if (TraySurface(s.view) || s.view==View::Zone || s.view==View::Board) {
         for (auto n:{previous,index}) if (n>=0 && size_t(n)<s.layout.buttons.size()) {
-            auto rect=s.layout.buttons[n].box.pixels(dpi_);
+            const auto& button=s.layout.buttons[n];
+            if (button.action==Action::Move || button.action==Action::Resize) continue;
+            auto rect=button.box.pixels(s.Scale(dpi_));
             InvalidateRect(s.hwnd,&rect,FALSE);
         }
         return;
@@ -693,7 +696,10 @@ void App::Changed(bool layout) {
     dirty_=true;
     SetTimer(board_.hwnd,SaveLayout,250,nullptr);
     RefreshSettings();
-    if (layout) RenderZones();
+    if (layout) {
+        if (active_) Position(board_,model_.Board());
+        RenderZones();
+    }
 }
 void App::Save() {
     if (!dirty_) return;
@@ -870,6 +876,13 @@ void App::Benchmark(bool status) {
                 firstPaint_,readyMs_,model_.files.size(),model_.windows.size(),model_.dockApps.size()+(model_.explorer>=0?1:0)+
                 std::ranges::count_if(model_.pins,[](const auto& p){return p.window>=0;}),thumbnails,dpi_,model_.shortcut,railKey_);
         fprintf(output,R"("dockPins":%zu,"dockSlots":%d,"dockItems":%zu,)",model_.pins.size(),model_.DockCount(),dock_.layout.buttons.size());
+        const char* style=model_.zoneStyle==ZoneStyle::Light?"light":model_.zoneStyle==ZoneStyle::Dark?"dark":"frosted";
+        size_t glassBytes{};
+        for (const auto& b:palette_.bands) glassBytes+=b.pixels.size()*sizeof(Pixel);
+        const auto input=input_.dialog.load();
+        fprintf(output,R"("zoneStyle":"%s","zoneGlass":%d,"glassBytes":%zu,"zoneNameOpen":%d,)",
+                style,ZoneMaterial(model_.zoneStyle,&palette_).frosted,glassBytes,
+                input && IsWindowVisible(input) && !IsIconic(input));
         fprintf(output,R"("otherDesktopWindows":%zu,"dockScreens":%d,"dockDesktops":%d,"dockMagnify":%d,"settingsOpen":%d,)",
                 model_.otherWindows.size(),model_.dockScreens,model_.dockDesktops,model_.dockMagnify,settingsWindow_!=nullptr);
         fprintf(output,R"("space":%d,"desktops":%d,"displays":%zu,"zones":%d,"folded":%d,"taskbarHidden":%d,"iconsHidden":%d,"reserved":%d,"work":[%ld,%ld,%ld,%ld],"dock":[%ld,%ld,%ld,%ld],)",
@@ -952,7 +965,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
                 if (s.view==View::Dock) PresentDock(s);
                 else s.strip.Repaint(s.pointer,palette_);
             }
-        } else Paint(s.hwnd,s.Scale(dpi_),s.view,model_,s.layout,s.pointer,logo_,fonts_);
+        } else Paint(s.hwnd,s.Scale(dpi_),s.view,model_,s.layout,s.pointer,logo_,fonts_,&palette_);
         return 0;
     case WM_MOUSEACTIVATE:
         if (s.view==View::Control || s.view==View::Calendar || s.view==View::Downloads || s.view==View::TrayPanel) return MA_ACTIVATE;
@@ -1145,7 +1158,14 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_APP+14:
         if (!glassWorker_.joinable()) return 0;
         glassWorker_.join();
-        if (palette_.transparent) palette_.Replace(std::move(pendingBands_));
+        if (palette_.transparent) {
+            palette_.Replace(std::move(pendingBands_));
+            if (model_.zoneStyle==ZoneStyle::Frosted) {
+                if (IsWindowVisible(board_.hwnd)) InvalidateRect(board_.hwnd,nullptr,FALSE);
+                for (const auto& [id,zone]:zones_)
+                    if (IsWindowVisible(zone->hwnd)) InvalidateRect(zone->hwnd,nullptr,FALSE);
+            }
+        }
         else pendingBands_.clear();
         if (palette_.transparent && animations_ && model_.stageMode && model_.stageAnimations) stageBackgrounds_=std::move(pendingStage_);
         else {pendingStage_.clear();stageBackgrounds_.clear();}

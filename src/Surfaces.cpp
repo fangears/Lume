@@ -1,5 +1,6 @@
 #include "App.h"
 #include "TopPanels.h"
+#include "ZoneMaterial.h"
 #include <algorithm>
 #include <cmath>
 
@@ -8,6 +9,12 @@ namespace {
 void clipSurface(const Surface& s,int w,int h,int d) {
     auto clip=CreateRoundRectRgn(0,0,w+1,h+1,d,d);
     if (clip && !SetWindowRgn(s.hwnd,clip,FALSE)) DeleteObject(clip);
+}
+void zoneOpacity(HWND hwnd,ZoneStyle style,const DockPalette& palette) {
+    const BYTE want=ZoneMaterial(style,&palette).Opacity();
+    BYTE current{};
+    if (!GetLayeredWindowAttributes(hwnd,nullptr,&current,nullptr) || current!=want)
+        SetLayeredWindowAttributes(hwnd,0,want,LWA_ALPHA);
 }
 } // namespace
 
@@ -18,6 +25,7 @@ void App::Position(Surface& s,Layout layout,bool force) {
     OffsetRect(&r,container.left,container.top);
     if (s.view==View::MenuBar && reserved_) r=menuBounds_;
     const bool visible=IsWindowVisible(s.hwnd);
+    if (s.view==View::Zone && (force || !visible)) zoneOpacity(s.hwnd,model_.zoneStyle,palette_);
     if (s.view==View::Control || s.view==View::Calendar) {
         s.resting={r.left,r.top};
         if (!visible) {
@@ -62,8 +70,11 @@ void App::SetZoneStyle(ZoneStyle style) {
     if (model_.zoneStyle==style) return;
     model_.zoneStyle=style;
     Changed(false);
-    for (auto& [id,s]:zones_)
+    if (IsWindowVisible(board_.hwnd)) InvalidateRect(board_.hwnd,nullptr,FALSE);
+    for (auto& [id,s]:zones_) {
+        zoneOpacity(s->hwnd,style,palette_);
         if (IsWindowVisible(s->hwnd)) InvalidateRect(s->hwnd,nullptr,FALSE);
+    }
 }
 
 void App::RenderZones() {

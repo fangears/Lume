@@ -3,6 +3,7 @@
 #include <map>
 
 namespace lume {
+struct DockPalette;
 struct NativeImage {
     int w{},h{};
     bool darkGlyph{};
@@ -22,7 +23,8 @@ struct PointerState {
 };
 int Radius(View view, const Layout& layout);
 void PaintContent(HDC dc, int dpi, View view, const Model& model, const Layout& layout,
-                  PointerState pointer, HICON logo, FontCache& fonts);
+                  PointerState pointer, HICON logo, FontCache& fonts,
+                  const DockPalette* palette=nullptr,POINT origin={});
 void Paint(HWND hwnd, int dpi, View view, const Model& model, const Layout& layout,
-           PointerState pointer, HICON logo, FontCache& fonts);
+           PointerState pointer, HICON logo, FontCache& fonts,const DockPalette* palette=nullptr);
 } // namespace lume

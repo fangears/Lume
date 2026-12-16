@@ -178,12 +178,13 @@ Pixel Composite(Pixel image, Pixel background) {
 }
 
 GlassBand Sample(const Display& screen, const RECT& desktop, const Image& image,
-                 DESKTOP_WALLPAPER_POSITION mode, Pixel background, bool full=false) {
+                 DESKTOP_WALLPAPER_POSITION mode, Pixel background, bool stage=false) {
     const auto& r = screen.area;
     const int span=std::max(r.right-r.left,r.bottom-r.top);
-    const int step = full?std::max(1,(span+479)/480):std::max(1,MulDiv(7,screen.dpi,96));
+    // 程序坞和桌面分区共用一张主屏低分辨率毛玻璃底图。最宽边的样本数有上限。
+    const int step = stage?std::max(1,(span+479)/480):std::max(MulDiv(7,screen.dpi,96),(span+1023)/1024);
     const int columns = (r.right - r.left + step - 1) / step;
-    const int rows = (std::min<int>(r.bottom - r.top, full ? span : MulDiv(230, screen.dpi, 96)) + step - 1) / step;
+    const int rows = (r.bottom - r.top + step - 1) / step;
     std::vector<Pixel> pixels(static_cast<size_t>(rows) * columns, background);
     if (image.pixels.empty()) return {r, step, rows, columns, std::move(pixels)};
 
@@ -202,13 +203,13 @@ GlassBand Sample(const Display& screen, const RECT& desktop, const Image& image,
     const double top = tiled ? 0. : area.top + (h - height) * .5;
     const double first = r.bottom - rows * step;
     for (int y = 0; y < rows; ++y) {
-        const auto py=full?r.top+(y+.5)*(r.bottom-r.top)/rows:std::max(r.top+.5,first+(y+.5)*step);
+        const auto py=stage?r.top+(y+.5)*(r.bottom-r.top)/rows:std::max(r.top+.5,first+(y+.5)*step);
         double v=(py-top)/height;
         if (tiled) v -= std::floor(v);
         if (v < 0. || v >= 1.) continue;
         const UINT row = static_cast<UINT>(v * image.height) * image.width;
         for (int x = 0; x < columns; ++x) {
-            const auto px=full?r.left+(x+.5)*(r.right-r.left)/columns:std::min(r.right-.5,r.left+(x+.5)*step);
+            const auto px=stage?r.left+(x+.5)*(r.right-r.left)/columns:std::min(r.right-.5,r.left+(x+.5)*step);
             double u=(px-left)/width;
             if (tiled) u -= std::floor(u);
             if (u < 0. || u >= 1.) continue;
@@ -216,7 +217,7 @@ GlassBand Sample(const Display& screen, const RECT& desktop, const Image& image,
         }
     }
     // 过渡底图使用壁纸本身的采样，防止边界附近出现模糊的矩形接缝。
-    if (full) return {r,step,rows,columns,std::move(pixels)};
+    if (stage) return {r,step,rows,columns,std::move(pixels)};
     return GlassSource::Blur(r, step, rows, columns, std::move(pixels));
 }
 } // namespace

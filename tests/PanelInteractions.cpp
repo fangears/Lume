@@ -22,6 +22,11 @@ POINT popupPoint{};
 bool selectSettings{};
 std::wstring chooseFirst;
 UINT settingsCommand{};
+LPARAM requestedName{};
+INT_PTR InspectNameDialog(HINSTANCE,LPCWSTR resource,HWND,DLGPROC,LPARAM input) {
+    if (resource==MAKEINTRESOURCEW(101)) requestedName=input;
+    return IDCANCEL;
+}
 BOOL IgnoreFocus(HWND){return TRUE;}
 UINT InspectMenu(HMENU root,UINT,int x,int y,int,HWND,const RECT*) {
     ++popupCalls;
@@ -60,7 +65,9 @@ struct SampleLayout {
 }
 #define SetForegroundWindow IgnoreFocus
 #define TrackPopupMenu InspectMenu
+#define DialogBoxParamW InspectNameDialog
 #include "src/Actions.cpp"
+#undef DialogBoxParamW
 #undef SetForegroundWindow
 #undef TrackPopupMenu
 
@@ -278,6 +285,23 @@ struct PanelTest {
         // 有界等待后仍要求计数回到初始值，不能随开关次数增加。
         for (int n=0;n<50 && handles(GR_USEROBJECTS)>windows;++n) Sleep(4);
         expect(handles(GR_GDIOBJECTS)<=graphics && handles(GR_USEROBJECTS)<=windows);
+    }
+    // 只替换菜单选择和系统对话框，命令分发与输入线程均使用正式代码。
+    void zoneMenu() {
+        auto& board=app.board_;
+        board.layout=app.model_.Board();
+        const auto count=app.model_.zones.size();
+        for (bool rightClick:{true,false}) {
+            requestedName=0;
+            chooseFirst=L"新建分区…";
+            if (rightClick) app.Dispatch(board,WM_RBUTTONUP,0,MAKELPARAM(16,16));
+            else click(board,Action::Menu);
+            chooseFirst.clear();
+            expect(settingsCommand && !popupLabels.empty() && popupLabels.front()==L"新建分区…");
+            expect(app.input_.worker.joinable() && !app.input_.id);
+            app.AcceptZoneName();
+            expect(requestedName==reinterpret_cast<LPARAM>(&app.input_) && app.model_.zones.size()==count);
+        }
     }
     void dockMenu() {
         auto& m=app.model_;
@@ -529,6 +553,7 @@ struct PanelTest {
         expect(popupLabels==std::vector<std::wstring>{L"全屏时保留台前调度",L"主屏",L"屏幕 2"});
         expect(app.model_.stageMode && !app.dirty_);
         settingsInteraction();
+        zoneMenu();
         dockMenu();
     }
 };

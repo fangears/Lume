@@ -160,6 +160,9 @@ void App::Frame() {
     ++frameCount_;
     AdvancePanel(control_,now);
     AdvancePanel(calendar_,now);
+    if (drag_.source && drag_.moved && drag_.button.action==Action::Move &&
+        model_.zoneStyle==ZoneStyle::Frosted && palette_.transparent)
+        InvalidateRect(drag_.source->hwnd,nullptr,FALSE);
     bool reveal=false;
     EachRail([&](Surface& s) {
         auto& effect=s.strip.transition;

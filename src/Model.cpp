@@ -130,7 +130,7 @@ Layout Model::Board() const {
     add(Action::Menu,84,36,L"更多操作");
     if (w>=336) add(Action::Directory,122,36,L"在资源管理器中打开桌面");
     if (w>=416) add(Action::Arrange,160,36,L"自动排列分区");
-    if (w>=336) add(Action::NewZone,w>=416?264:226,96,L"新建分区");
+    if (w>=336 && zones.size()<64) add(Action::NewZone,w>=416?264:226,96,L"新建分区");
     return out;
 }
 

@@ -16,7 +16,7 @@ struct GlassBand {
 class GlassSource {
 public:
     // 在已初始化组件对象模型的后台线程上调用。仅采样主屏本地壁纸，不捕获屏幕。
-    // 正常返回一条色带，主屏暂不可用时为空。
+    // 程序坞和桌面分区按屏幕坐标共用同一张模糊底图，主屏暂不可用时为空。
     // 台前调度开启时可同时生成各屏的低分辨率转场底图，复用同一次解码。
     static std::vector<GlassBand> Load(std::vector<GlassBand>* stage=nullptr);
     static GlassBand Blur(RECT monitor, int step, int rows, int columns,

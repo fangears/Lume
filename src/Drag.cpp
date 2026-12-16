@@ -9,7 +9,7 @@ constexpr UINT filesReady=WM_APP+5;
 void App::Press(Surface& s,POINT p) {
     if (drag_.source) EndDrag(true);
     int index=s.pointer.pressed=IndexAt(s,p);
-    if (s.view==View::Zone) {
+    if (s.view==View::Zone && !model_.selectedFile.empty()) {
         model_.selectedFile.clear();
         for (auto& [id,z]:zones_) InvalidateRect(z->hwnd,nullptr,FALSE);
     }
@@ -127,6 +127,8 @@ void App::DragMotion(POINT p) {
             RECT r=z.placement.pixels(dpi_);
             SetWindowPos(s.hwnd,active_?HWND_TOPMOST:HWND_TOP,work_.left+r.left,work_.top+r.top,
                          0,0,SWP_NOACTIVATE|SWP_NOSIZE);
+            // 移动即时跟手，同一帧内的多次移动只更新一次壁纸取色。
+            if (model_.zoneStyle==ZoneStyle::Frosted && palette_.transparent) clock_.Request();
         } else Position(s,model_.ZoneView(z,z.placement));
         SetCursor(LoadCursorW(nullptr,action==Action::Resize?IDC_SIZENWSE:IDC_SIZEALL));
     }

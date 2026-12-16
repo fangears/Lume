@@ -50,12 +50,14 @@ std::vector<TrayItem> currentIcons() {
 int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     const bool control=panel==1;
     Model m;
+    // 7、8、9 与默认预览使用相同布局，分别验证普通浅色、普通深色及深色毛玻璃。
+    if (panel==7 || panel==8) m.zoneStyle=panel==7?ZoneStyle::Light:ZoneStyle::Dark;
     m.width=narrow?900:1440;
     m.height=narrow?624:804;
     m.dockBottom=m.height+68;
     m.desktopName=L"桌面 1 / 2";
     m.desktopReady=m.shortcut=m.systemHidden=true;
-    m.overlay=panel==0;
+    m.overlay=panel==0 || panel>=7;
     auto logo=local(L"src\\Lume.ico");
     auto folder=stock(SIID_FOLDER);
     auto note=stock(SIID_DOCASSOC);
@@ -72,7 +74,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     for (auto s:{L"海边.jpg",L"雪山.jpg",L"湖畔.jpg"}) add(s,4,photos);
     m.zones.at(4).folded=true;
     m.Classify();
-    if (panel && !narrow) {
+    if (!m.overlay && !narrow) {
         m.zones.at(1).placement={350,80,472,228};
         m.zones.at(3).placement={350,322,472,146};
         m.zones.at(4).placement={350,482,472,146};
@@ -124,10 +126,11 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     DockGlass glass;
     StageView stage;
     DockPalette palette;
-    const int step=MulDiv(7,dpi,96),rows=panel==6?0:32,columns=(w+step-1)/step;
+    palette.dark=panel==9;
+    const int step=MulDiv(7,dpi,96),rows=panel==6?0:(h+step-1)/step,columns=(w+step-1)/step;
     std::vector<Pixel> colors;
     for (int y=0;y<rows;++y) for(int x=0;x<columns;++x) {
-        const int cy=h-step*rows+step*y+step/2,cx=std::min(w-1,step*x+step/2);
+        const int cy=std::max(0,h-step*rows+step*y+step/2),cx=std::min(w-1,step*x+step/2);
         colors.push_back(static_cast<const Pixel*>(bits)[cy*w+cx]|0xff000000);
     }
     if (rows) palette.bands.push_back(GlassSource::Blur({0,0,w,h},step,rows,columns,std::move(colors)));
@@ -150,11 +153,11 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         int state=SaveDC(dc);
         SetViewportOrgEx(dc,r.left,r.top+MulDiv(28,dpi,96),nullptr);
         IntersectClipRect(dc,0,0,r.right-r.left,r.bottom-r.top);
-        PaintContent(dc,dpi,view,m,layout,{hot},logo.get(),fonts);
+        PaintContent(dc,dpi,view,m,layout,{hot},logo.get(),fonts,&palette,{r.left,r.top+MulDiv(28,dpi,96)});
         RestoreDC(dc,state);
     };
     draw(View::MenuBar,m.MenuBar());
-    if (!panel) draw(View::Board,m.Board());
+    if (m.overlay) draw(View::Board,m.Board());
     if (panel!=6) {
         for (auto& zone:m.Zones()) draw(View::Zone,zone);
         draw(View::Rail,m.Rail(true,main,m.height));
@@ -162,7 +165,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     const auto dock=m.Dock();
     const auto downloads=std::ranges::find(dock.buttons,Action::Downloads,&Button::action);
     const int target=panel==2?static_cast<int>(downloads-dock.buttons.begin()):3;
-    const bool hover=!panel || panel==2;
+    const bool hover=m.overlay || panel==2;
     if (panel!=6) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
     if (control) draw(View::Control,m.Control());
     if (panel==4) draw(View::Calendar,CalendarPanel(m));

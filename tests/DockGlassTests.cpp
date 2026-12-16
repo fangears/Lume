@@ -1,6 +1,7 @@
 #include "src/DockGlass.h"
 #include "src/DockMotion.h"
 #include "src/DockReorder.h"
+#include "src/ZoneMaterial.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
@@ -149,6 +150,78 @@ void compare(int dpi,bool crowded) {
     check(drag.Preview(),110,{},true);
     check(stopped,111);
 }
+void compareZones(int dpi) {
+    Model model;
+    model.desktopReady=true;
+    model.files={{L"样本",L"旅行计划",L"文件夹",{}}};
+    model.Classify();
+    auto& z=model.zones.at(1);
+    FontCache fonts;
+    DockPalette palette;
+    const int step=MulDiv(7,dpi,96),cols=165,rows=125;
+    const RECT screen{-step*80,-step*40,step*(cols-80),step*(rows-40)};
+    std::vector<Pixel> pixels(cols*rows);
+    for (int y=0;y<rows;++y) for (int x=0;x<cols;++x)
+        pixels[y*cols+x]=0xff000000u|((y<60?214u:14u)<<16)|((x*7u%251)<<8)|(y<60?7u:232u);
+    palette.Replace({GlassSource::Blur(screen,step,rows,cols,std::move(pixels))});
+    const auto layout=model.ZoneView(z,{13,17,363,146});
+    const auto rect=layout.bounds.pixels(dpi);
+    const int w=rect.right-rect.left,h=rect.bottom-rect.top;
+    Host cache(w,h),full(w,h);
+    const POINT above{screen.left+step*5,screen.top+step*8},below{above.x,step*31};
+    const auto button=std::ranges::find(layout.buttons,Action::File,&Button::action);
+    if (button==layout.buttons.end()) throw std::runtime_error("找不到分区测试项");
+    const int index=static_cast<int>(button-layout.buttons.begin());
+    auto draw=[&](Host& host,POINT origin,int hot=-1,bool partial=false) {
+        const auto state=SaveDC(host.dc);
+        if (partial) {
+            const auto clip=button->box.pixels(dpi);
+            IntersectClipRect(host.dc,clip.left,clip.top,clip.right,clip.bottom);
+        } else host.Clear();
+        PaintContent(host.dc,dpi,View::Zone,model,layout,{hot},nullptr,fonts,&palette,origin);
+        RestoreDC(host.dc,state);
+        GdiFlush();
+        if (host.pixels[0]!=0xff1e4057u) throw std::runtime_error("分区圆角外应保持透明");
+        return host.pixels[h/2*w+w/2]&0xffffff;
+    };
+    for (bool dark:{false,true}) {
+        palette.dark=dark;
+        for (const auto style:{ZoneStyle::Frosted,ZoneStyle::Light,ZoneStyle::Dark}) {
+            model.zoneStyle=style;
+            const ZoneMaterial material(style,&palette);
+            const auto a=draw(cache,above),b=draw(full,below);
+            const bool glass=style==ZoneStyle::Frosted;
+            if (glass!=(a!=b) || glass!=(material.Opacity()!=255))
+                throw std::runtime_error("分区位置与透明度没有遵循外观偏好");
+            if ((!glass && a!=(style==ZoneStyle::Dark?0x272932u:0xfafbfeu)) ||
+                (glass && ((a>>16)<(b>>16) || (a&255)>(b&255))))
+                throw std::runtime_error("分区底色与壁纸采样位置不符");
+            draw(cache,above,index,true);
+            draw(full,above,index);
+            if (!std::equal(cache.pixels,cache.pixels+cache.count,full.pixels))
+                throw std::runtime_error("分区局部重绘与整幅结果不一致，缩放 "+std::to_string(dpi));
+            const auto r=button->box.pixels(dpi);
+            const int width=r.right-r.left;
+            Host tile(width,r.bottom-r.top);
+            tile.Clear();
+            const auto state=SaveDC(tile.dc);
+            SetViewportOrgEx(tile.dc,-r.left,-r.top,nullptr);
+            PaintContent(tile.dc,dpi,View::Zone,model,layout,{index},nullptr,fonts,&palette,above);
+            RestoreDC(tile.dc,state);
+            GdiFlush();
+            for (int y=r.top;y<r.bottom;++y) {
+                const auto first=tile.pixels+(y-r.top)*width;
+                if (!std::equal(first,first+width,full.pixels+y*w+r.left))
+                    throw std::runtime_error("分区小缓冲区偏移，缩放 "+std::to_string(dpi));
+            }
+        }
+        palette.transparent=false;
+        model.zoneStyle=ZoneStyle::Frosted;
+        if (ZoneMaterial(model.zoneStyle,&palette).Opacity()!=255 || draw(full,above)!=(dark?0x272932u:0xfafbfeu))
+            throw std::runtime_error("系统关闭透明效果时应回退到普通外观");
+        palette.transparent=true;
+    }
+}
 }
 void TestDockGlass() {
     ULONG_PTR token{};
@@ -160,6 +233,7 @@ void TestDockGlass() {
         compare(120,true);
         compare(144,false);
         compare(192,true);
+        for (const auto dpi:{96,120,144,192}) compareZones(dpi);
     } catch (...) {
         Gdiplus::GdiplusShutdown(token);
         throw;
