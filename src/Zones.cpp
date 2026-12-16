@@ -15,7 +15,8 @@ constexpr Preference preferences[]{
     {L"dockScreens",&Model::dockScreens},{L"dockDesktops",&Model::dockDesktops},
     {L"dockMagnify",&Model::dockMagnify},{L"stageAnimations",&Model::stageAnimations},
     {L"parkOnDesktop",&Model::parkOnDesktop},{L"zoneCounts",&Model::zoneCounts},
-    {L"autoUpdate",&Model::autoUpdate}
+    {L"autoUpdate",&Model::autoUpdate},{L"missionMotion",&Model::missionMotion},
+    {L"genieEffect",&Model::genieEffect}
 };
 int columns(int width) { return std::max(1,(width-20)/88); }
 
@@ -355,6 +356,11 @@ bool Model::Save(const std::wstring& path) const {
     // 新选项默认开启，只写用户关闭的项目，旧版仍可读取原有分区和常驻应用。
     for (const auto& option:preferences)
         if (!(this->*option.value)) fwprintf(f,L"Off\t%ls\n",option.name);
+    for (size_t i=0;i<missionKeys.size();++i) {
+        const auto& key=missionKeys[i];
+        if (key!=defaultMissionKeys[i]) fwprintf(f,L"%ls\t%02X%02X\n",
+            i?L"MissionCurrent":L"MissionAll",key.modifiers,key.key);
+    }
     if (zoneStyle!=ZoneStyle::Frosted)
         fwprintf(f,L"ZoneStyle\t%ls\n",zoneStyle==ZoneStyle::Light?L"Light":L"Dark");
     for (const auto display:useFullWidth) fwprintf(f,L"W\t%016llX\n",display);
@@ -395,6 +401,7 @@ bool Model::Load(const std::wstring& path) {
     autoZones=false;
     for (const auto& option:preferences) this->*option.value=true;
     zoneStyle=ZoneStyle::Frosted;
+    missionKeys=defaultMissionKeys;
     ResetZones();
     useFullWidth.clear();
     stageSides.clear();
@@ -413,6 +420,8 @@ bool Model::Load(const std::wstring& path) {
         if (!wcscmp(text,L"Off")) {
             for (const auto& option:preferences)
                 if (!wcscmp(start,option.name)) {this->*option.value=false;break;}
+        } else if (!wcscmp(text,L"MissionAll") || !wcscmp(text,L"MissionCurrent")) {
+            missionKeys[!wcscmp(text,L"MissionCurrent")].Parse(start);
         } else if (!wcscmp(text,L"ZoneMode")) {
             if (!wcscmp(start,L"Automatic") || !wcscmp(start,L"Manual")) {
                 modeSaved=true;
@@ -452,6 +461,7 @@ bool Model::Load(const std::wstring& path) {
                    *start && assigned.size()<65536) assigned[start]=id;
     }
     fclose(f);
+    if (missionKeys[0].key && missionKeys[0]==missionKeys[1]) missionKeys=defaultMissionKeys;
     // 旧版 80 是贴顶时被工具栏占位限制的坐标。读取设置时屏宽可能尚未就绪，
     // 用 0 表示贴顶，显示时再按当前工作区约束。保留其他手动位置和尺寸。
     if (!adaptiveTop) for (auto& [id,z]:zones)

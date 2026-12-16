@@ -10,7 +10,7 @@ add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp
   Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp
   Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
-  src/Model.cpp src/Zones.cpp src/Motion.cpp src/Genie.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/DockPreview.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
+  src/Model.cpp src/MissionKey.cpp src/Zones.cpp src/Motion.cpp src/Genie.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/DockPreview.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/TaskMenu.cpp src/ContextMenu.cpp src/SettingsView.cpp)
 set_source_files_properties(src/SettingsView.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")

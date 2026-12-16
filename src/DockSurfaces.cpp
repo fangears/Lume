@@ -90,7 +90,7 @@ void App::AnimateMinimize(int index,RECT frame) {
     if (size_t(index)>=model_.windows.size()) return;
     const auto& app=model_.windows[index];
     StopTransition(app.monitor);
-    if (!animations_ || !model_.showDock || app.stageParked || !app.isMinimized || switchingSpace_) return;
+    if (!animations_ || !model_.genieEffect || !model_.showDock || app.stageParked || !app.isMinimized || switchingSpace_) return;
     const auto dest=MinimizedIcon(app.handle);
     if (!IsRectEmpty(&dest) && genie_.Start(app.handle,app.processId,frame,dest,animations_)) {
         if (frameScreen_) {frameScreen_=nullptr;clock_.Refresh();}

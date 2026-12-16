@@ -1,5 +1,6 @@
 #pragma once
 #include "Services/Battery.h"
+#include "MissionKey.h"
 #include "Services/DesktopService.h"
 #include "Services/DockTarget.h"
 #include "Services/WindowService.h"
@@ -119,6 +120,8 @@ struct Model {
     bool overlay{}, systemHidden{}, stageMode{};
     bool dockScreens{true},dockDesktops{true},dockMagnify{true};
     bool stageAnimations{true},parkOnDesktop{true},zoneCounts{true};
+    bool missionMotion{true},genieEffect{true};
+    std::array<MissionKey,2> missionKeys=defaultMissionKeys;
     bool autoUpdate{true};
     ZoneStyle zoneStyle{ZoneStyle::Frosted};
     SYSTEMTIME calendarDate{};
