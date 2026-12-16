@@ -59,7 +59,7 @@ bool updates(const std::filesystem::path& out,const Model& m) {
         !save(out/L"updates-dot.png",m,Page::Dock,824,610,96,false,0,u) ||
         !sample(L"updates-download.png",Downloading) || !sample(L"updates-small.png",Downloading,480,370,144,true) ||
         !sample(L"updates-applying.png",Applying)) return false;
-    u.detail=L"更新已下载。重启微光桌面后生效。";
+    u.detail=L"点“立即重启”完成更新，退出微光将取消本次更新。";
     if (!sample(L"updates-ready.png",Ready,610,540,144,true) ||
         !save(out/L"updates-dot-small.png",m,Page::Zones,480,370,120,true,0,u)) return false;
     u.version.clear();

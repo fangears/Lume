@@ -39,7 +39,7 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 fangears"
 !define MUI_ICON "${ICON}"
 !define MUI_UNICON "${ICON}"
 !define MUI_WELCOMEPAGE_TITLE "安装${TITLE} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "安装程序会为当前用户在开始菜单中添加“${TITLE}”。$\r$\n$\r$\n安装位置为$\r$\n$INSTDIR$\r$\n$\r$\n首次启动会隐藏系统任务栏和桌面图标。退出微光后恢复。$\r$\n$\r$\n更新前请先退出微光。更新和卸载都会保留个人设置。"
+!define MUI_WELCOMEPAGE_TEXT "将为当前用户添加开始菜单快捷方式。$\r$\n安装位置为 $INSTDIR$\r$\n$\r$\n首次启动会隐藏系统任务栏和桌面图标。退出微光后恢复。$\r$\n$\r$\n默认每天联网检查更新，可在“软件更新”中关闭。$\r$\n$\r$\n手动安装前请退出微光。更新和卸载都会保留个人设置。"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "${TITLE}已安装"

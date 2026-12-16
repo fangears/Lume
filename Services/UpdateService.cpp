@@ -219,7 +219,7 @@ UpdateService::Event UpdateService::Accept() {
     if (job->prepared) {
         ready_=std::move(job->prepared);
         status_.phase=Ready;
-        status_.detail=L"更新已下载。重启微光桌面后生效。";
+        status_.detail=L"点“立即重启”完成更新，退出微光将取消本次更新。";
         return Event::Downloaded;
     }
     if (job->task==Downloading) status_.detail=L"发布版本已变化，请重新确认。";

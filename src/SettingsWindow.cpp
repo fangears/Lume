@@ -130,7 +130,8 @@ void App::UpdateChanged() {
 }
 
 void App::ConfirmUpdate() {
-    if (updatePrompt_ || !settingsWindow_ || input_.worker.joinable()) return;
+    if (updatePrompt_ || !settingsWindow_) return;
+    if (input_.worker.joinable()) {ZoneName();return;}
     const auto& status=updates_.Status();
     if (status.phase==UpdatePhase::Ready) {
         updates_.Apply();
