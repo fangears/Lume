@@ -2,38 +2,43 @@
 
 [简体中文](README.md) · **Windows 11 x64** · Chinese interface
 
-Switch apps from live previews at the left edge of each screen. Pin apps to a native dock for Windows and group desktop files into collapsible zones without moving the originals.
+Launch apps from a native dock on your primary monitor. Switch windows from live previews on each display and organize desktop files into collapsible zones without moving the originals.
 
-**[Download portable · no installation](https://github.com/fangears/Lume/releases/download/v0.6.0/Lume-0.6.0-Portable-x64.exe)** · [Installer](https://github.com/fangears/Lume/releases/download/v0.6.0/Lume-0.6.0-Setup-x64.exe) · [SHA-256 checksums](https://github.com/fangears/Lume/releases/download/v0.6.0/SHA256SUMS.txt) · [Releases](https://github.com/fangears/Lume/releases)
+**[Download 0.11.0 portable · no installation](https://github.com/fangears/Lume/releases/download/v0.11.0/Lume-0.11.0-Portable-x64.exe)** · [Installer](https://github.com/fangears/Lume/releases/download/v0.11.0/Lume-0.11.0-Setup-x64.exe) · [SHA-256 checksums](https://github.com/fangears/Lume/releases/download/v0.11.0/SHA256SUMS.txt) · [Releases](https://github.com/fangears/Lume/releases)
 
 ![Pin an app by dragging it across the dock divider, switch windows from the sidebar, then open Control Center and the calendar.](docs/motion.gif)
 
 [60 fps video](https://github.com/fangears/Lume/raw/refs/heads/main/docs/motion.mp4) · [Desktop zones](docs/preview.png) · [Control Center](docs/control.png) · [Calendar](docs/calendar.png) · [Downloads](docs/downloads.png)
 
-## Main branch preview (0.11.0)
+## Installation and first launch
 
-The [source build](docs/architecture.md#构建和打包) adds a dock that groups apps across monitors and virtual desktops, a choice of sidebar edge per display, and independent sorting for each desktop zone. Right-click a blank area of the top bar and choose **设置…** to open the new Settings window. These updates are not included in the v0.6.0 downloads above.
+Both [0.11.0 downloads](https://github.com/fangears/Lume/releases/tag/v0.11.0) include the same features. Run the portable executable directly or use the installer to add a Start menu shortcut and an uninstall entry for your Windows account. Quit Lume before updating.
 
-[Settings](docs/settings.png) · [Zone styles](docs/zone-settings.png) · [Snapping](docs/zone-snap.png) · [Create a zone](docs/zone-new.png) · [Rename a zone](docs/zone-rename.png) · [Battery status](docs/battery.png)
+<details>
+<summary>Both downloads are unsigned. How do I verify my file?</summary>
 
-## First run with v0.6.0
-
-Both [v0.6.0 builds](https://github.com/fangears/Lume/releases/tag/v0.6.0) are unsigned. To check a download, run the following command in PowerShell in your download folder and compare the hash with the matching filename in the checksum list.
+Save the checksum list alongside the executable. Open PowerShell in that folder and run both commands. Compare the SHA-256 hash with the entry for the same filename, ignoring letter case. If the values differ, do not run the file.
 
 ```powershell
-Get-FileHash .\Lume-0.6.0-*-x64.exe -Algorithm SHA256 | Format-List Path, Hash
+Get-FileHash -Path .\Lume-0.11.0-*-x64.exe -Algorithm SHA256 | Format-List Path, Hash
+Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 
-Run the portable executable directly or use the installer for a Start menu shortcut and an uninstall entry. Quit the app before updating.
+</details>
 
-**The Windows taskbar is hidden by default.** Right-click a blank area of the top bar and choose **设置…** (Settings) to open Control Center. Turn on **系统任务栏** to show the taskbar, or choose **退出微光并恢复系统桌面** at the bottom to quit and restore your desktop.
+**Lume hides the Windows taskbar by default.** Right-click a blank area of the top bar and choose **设置…** to open [Settings](docs/settings.png). Under **程序坞** (Dock), turn on **显示系统任务栏** (Show Windows taskbar). To quit and restore your desktop, click the Control Center icon next to the clock and select **退出微光并恢复系统桌面** at the bottom.
 
-| What to try | How it works |
-| --- | --- |
-| Stage Manager | Open two different apps on one screen. Turn on **台前调度** in Control Center. Click a preview to bring an app forward and minimize other apps on that screen. Move the pointer to the middle of the left edge to reveal a collapsed sidebar. |
-| Dock | On the primary monitor, drag a running app to the left of the divider and release when a green plus appears. Drag it back to the right to unpin it. |
-| Desktop zones | Press `Ctrl + Alt + D` to toggle the organizer. Drag files into custom groups or collapse a group to clear space. File paths stay the same. |
+## Quick start
 
-The app uses C++ and Win32 with live previews from the Windows Desktop Window Manager. It stops requesting animation frames when motion ends.
+- **Dock** — By default, the dock groups windows from all monitors and virtual desktops under one icon per app. Right-click an icon to pick a window, pin the app (**常驻程序坞**) or unpin it (**取消常驻**). You can also drag an icon left of the divider and release when a green plus appears. Drag it back to the right to unpin it.
+- **Stage Manager** — In Settings, open **台前调度** and turn on the switch with the same name. Open two different apps on one screen. Click a sidebar preview to bring an app forward and minimize the others on that screen. Hover over the thin strip at the screen edge to reveal a collapsed sidebar. Under **显示器** (Displays), choose **自动** (Auto), **左侧** (Left) or **右侧** (Right) per monitor. Turn off **预留空间** (Reserve space) on a secondary monitor to let maximized windows cover its sidebar.
+- **Desktop zones** — Press `Ctrl + Alt + D` to toggle the organizer. Drag a zone by its title or resize it from the lower-right corner to [snap it into place](docs/zone-snap.png). Right-click a title to [create](docs/zone-new.png), [rename](docs/zone-rename.png), delete or sort a zone. Dragging files between zones keeps their paths intact. Choose **桌面分区设置…** to switch the [zone style](docs/zone-settings.png) from frosted glass to solid light or dark.
+- **Top bar** — Tray icons collapse only when space runs out. Click the clock for the calendar or use Control Center to toggle Stage Manager and desktop zones. When Windows reports a [battery level](docs/battery.png), hover over the battery for charging and energy saver details or click it to open Windows power settings.
 
-[Build and test instructions (Chinese)](docs/architecture.md#构建和打包) · [Report an issue](https://github.com/fangears/Lume/issues) · [Apache-2.0](LICENSE)
+## Native implementation and performance
+
+Lume uses C++ and Win32 with live previews from the Windows Desktop Window Manager. It redraws in response to events and stops requesting animation frames when motion ends.
+
+[Stage Manager and dock animations (Chinese)](docs/animations.md) · [Performance measurements for 0.5.0 (Chinese)](docs/performance.md) · [Build and test instructions (Chinese)](docs/architecture.md#构建和打包) · [Report an issue](https://github.com/fangears/Lume/issues)
+
+© 2026 fangears · [Apache-2.0](LICENSE)
