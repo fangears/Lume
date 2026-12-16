@@ -2,7 +2,9 @@
 
 面向 `Windows 10/11`（微软桌面操作系统）64 位版的原生桌面工具。用主屏程序坞打开应用，在每块屏幕的侧栏切换窗口，按分区整理桌面文件并保留原路径。
 
-**当前源码 0.13.0**　[试用和恢复指南](docs/desktop-0.13.md) · [浅色应用菜单](docs/task-menu.png) · [深色应用菜单](docs/task-menu-night.png) · [智能体整理桌面](docs/desktop-agent.md) · [English guide](README.en.md)
+**当前源码 0.13.1**　[试用和恢复指南](docs/desktop-0.13.md) · [浅色应用菜单](docs/task-menu.png) · [深色应用菜单](docs/task-menu-night.png) · [智能体整理桌面](docs/desktop-agent.md) · [English guide](README.en.md)
+
+回到桌面后，点顶栏左端的微光图标打开设置。窗口打开时可从程序坞和台前调度切换，关闭后只保留后台服务。更新后会逐屏复核侧栏预留。[桌面与叠放预览](docs/stage-0.13.1.png) · [预留失败时重试](docs/reserve-0.13.1.png)
 
 全新配置默认保留系统图标，台前调度和桌面分区需手动开启。顶栏和程序坞能分别开关。旧系统兼容性已做接口和模拟测试，仍需在 Windows 10 真机核对。下面的下载与快速上手对应已发布的 0.12.0。
 

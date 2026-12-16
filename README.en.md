@@ -4,7 +4,9 @@
 
 Launch apps from a native dock on your primary monitor. Switch windows from live previews on each display and organize desktop files into collapsible zones without moving the originals.
 
-**Source version 0.13.0** — A fresh profile keeps the Windows desktop icons visible and leaves Stage Manager and desktop zones off. The dock and the top bar have separate switches. Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [desktop automation guide](docs/desktop-agent.md) in Chinese.
+**Source version 0.13.1** — Click the Lume icon in the top bar on the desktop to open Settings. The window participates in the dock and Stage Manager until you close it. Lume checks each display’s reserved space after an update. [Desktop and stacked previews](docs/stage-0.13.1.png) · [Retry a failed reservation](docs/reserve-0.13.1.png)
+
+A fresh profile keeps the Windows desktop icons visible and leaves Stage Manager and desktop zones off. The dock and the top bar have separate switches. Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [desktop automation guide](docs/desktop-agent.md) in Chinese.
 
 The downloads and quick start below cover the published 0.12.0 release for Windows 11.
 
