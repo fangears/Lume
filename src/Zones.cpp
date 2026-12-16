@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
-#include <set>
 
 namespace lume {
 namespace {
@@ -64,10 +63,6 @@ bool validName(const std::wstring& text) {
         text.find_first_of(L"\r\n\t")==text.npos;
 }
 
-bool overlaps(Box a,Box b,int padding=0) {
-    return a.x<b.right()+padding && b.x<a.right()+padding &&
-        a.y<b.bottom()+padding && b.y<a.bottom()+padding;
-}
 } // namespace
 
 Model::Model() {
@@ -201,6 +196,9 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
     const bool mirror=!StageOnRight(0);
     std::vector<Box> used;
     std::vector<Zone*> automatic;
+    result.reserve(zones.size());
+    used.reserve(zones.size());
+    automatic.reserve(zones.size());
     auto place=[&](Zone& zone, Box rect) {
         // 拖动结束时可以只预演位置，不创建文件按钮，也不改变滚动或叠放浏览状态。
         if (boundsOnly) {
@@ -210,17 +208,18 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
             layout.collapsed=zone.folded;
             if (zone.folded) layout.bounds.h=header;
         } else result.push_back(ZoneView(zone,rect));
-        used.push_back(result.back().bounds);
+        auto taken=result.back().bounds;
+        if (mirror) taken.x=width-taken.right();
+        used.insert(std::ranges::lower_bound(used,taken.y,{},&Box::y),taken);
+        return taken;
     };
     const int placeholder=zones.at(1).merged?otherZone:1;
     for (auto& [id,zone]:zones) {
         if (zone.merged || (id<firstCustom && zone.files.empty() && !(files.empty() && id==placeholder))) continue;
-        if (zone.placement.w) {
-            place(zone,ClampZone(zone.placement,zone.folded));
-            if (mirror) used.back().x=width-used.back().right();
-        }
+        if (zone.placement.w) place(zone,ClampZone(zone.placement,zone.folded));
         else automatic.push_back(&zone);
     }
+    if (automatic.empty()) return result;
     const int left=width>840?30:12;
     const int bottom=height-(dockBottom>height?16:76);
     const int available=std::max(1,bottom-80);
@@ -230,32 +229,46 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
         (n+std::max(1,(available+gap)/(header+row+foot+gap))-1)/std::max(1,(available+gap)/(header+row+foot+gap))}));
     const int w=std::min(472,(maxWidth+gap)/lanes-gap);
     const int cols=columns(w);
+    std::vector<int> xs{left};
+    xs.reserve(zones.size()+1);
+    auto addColumn=[&](int x) {
+        if (x+224>width-12) return;
+        const auto pos=std::ranges::lower_bound(xs,x);
+        if (pos==xs.end() || *pos!=x) xs.insert(pos,x);
+    };
+    auto beside=[&](Box b) {
+        addColumn(b.right()+gap);
+        // 旧布局的手动分区距默认列可能只差几像素，借用外侧留白补足间距。
+        const int x=b.x-w-gap;
+        if (x>=12 && x<left && left-x<=gap) addColumn(x);
+    };
+    for (auto b:used) beside(b);
     int stride=0;
     for (auto* zone:automatic) {
         const int rows=std::clamp((static_cast<int>(zone->files.size())+cols-1)/cols,1,5);
         const int pref=std::min(available,header+foot+rows*row);
-        std::set<int> xs{left},ys{80};
-        for (auto b:used) {
-            xs.insert(b.right()+gap);
-            ys.insert(b.bottom()+gap);
-            // 旧布局中手动分区距默认列可能只差几像素。优先借用外侧留白补足间距，
-            // 避免整列绕到其下方。已保存的手动坐标不变。
-            const int beside=b.x-w-gap;
-            if (beside>=12 && beside<left && left-beside<=gap) xs.insert(beside);
-        }
+        const int minimum=zone->folded?header:header+foot+row;
         Box best{};
         int bestScore=-1;
-        for (auto x:xs) for (auto y:ys) {
-            if (x+224>width-12 || y+(zone->folded?header:header+row+foot)>bottom) continue;
-            Box rect{x,y,std::min(w,width-x-12),std::min(pref,bottom-y)};
-            for (auto b:used) {
-                if (b.y>y && overlaps(rect,b,gap)) rect.h=std::min(rect.h,b.y-y-gap);
+        // 同一列的每段空白只需考察最上端。按纵坐标顺次扫过占用区，
+        // 找到首个满尺寸位置就停止，不重复枚举行列组合和重叠测试。
+        for (auto x:xs) {
+            const int span=std::min(w,width-x-12);
+            if (span<224 || bestScore>=span*pref) break;
+            int y=80;
+            auto consider=[&](int end) {
+                if (end-y<minimum) return;
+                const int h=zone->folded?header:std::min(pref,end-y);
+                const int score=(zone->folded?pref:h)*span;
+                if (score>bestScore) {best={x,y,span,h};bestScore=score;}
+            };
+            for (const auto& b:used) {
+                if (x>=b.right()+gap || x+span+gap<=b.x) continue;
+                consider(std::min(bottom,b.y-gap));
+                y=std::max(y,b.bottom()+gap);
+                if (y+minimum>bottom || bestScore>=span*pref) break;
             }
-            if (!zone->folded && rect.h<header+foot+row) continue;
-            if (zone->folded) rect.h=header;
-            if (std::any_of(used.begin(),used.end(),[&](Box b){return overlaps(rect,b,gap);})) continue;
-            const int score=(zone->folded?pref:rect.h)*rect.w;
-            if (score>bestScore) {best=rect; bestScore=score;}
+            if (bestScore<span*pref) consider(bottom);
         }
         if (bestScore<0) {
             // 极窄屏或大量分区时错开标题，仍能拖出或从菜单定位。
@@ -264,8 +277,7 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
         }
         auto mirrored=best;
         if (mirror) mirrored.x=width-best.right();
-        place(*zone,mirrored);
-        used.back()=best;
+        beside(place(*zone,mirrored));
     }
     return result;
 }
