@@ -177,9 +177,12 @@ struct PanelTest {
         expect(h==app.settingsWindow_);
         auto& v=*app.preferences_;
         using Opt=SettingsView::Option;
-        auto press=[&](Opt option,int index=0,bool cancel=false) {
-            const auto it=std::ranges::find_if(v.rows,[&](const auto& r){return r.option==option && r.index==index;});
+        auto press=[&](Opt option,int index=0,bool cancel=false,StageSide side=StageSide::Auto) {
+            const auto it=std::ranges::find_if(v.rows,[&](const auto& r){
+                return r.option==option && r.index==index && r.side==side;
+            });
             expect(it!=v.rows.end());
+            if (option==Opt::Position) expect(v.Focus(static_cast<int>(it-v.rows.begin())));
             auto rect=it->area;
             if (option!=Opt::Navigate) rect.y-=v.scroll;
             auto p=rect.pixels(GetDpiForWindow(h));
@@ -208,6 +211,22 @@ struct PanelTest {
         expect(m.dockScreens && m.dockDesktops);
         press(Opt::Navigate,1);
         expect(v.page==SettingsView::Page::Stage);
+        press(Opt::Position,1,true,StageSide::Right);
+        expect(m.stageSides.empty());
+        press(Opt::Position,1,false,StageSide::Right);
+        expect(m.StagePosition(1)==StageSide::Right && m.StagePosition(0)==StageSide::Auto);
+        expect(v.rows[v.focus].checked && v.rows[v.focus].side==StageSide::Right && m.ReserveStage(1));
+        app.Save();
+        Model saved;
+        saved.stageDisplays=m.stageDisplays;
+        expect(saved.Load(app.settings_) && saved.StagePosition(1)==StageSide::Right && saved.ReserveStage(1));
+        SendMessageW(h,WM_KEYDOWN,VK_LEFT,0);
+        expect(m.StagePosition(1)==StageSide::Left);
+        SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
+        expect(m.StagePosition(1)==StageSide::Right);
+        press(Opt::Position,1);
+        expect(m.stageSides.empty());
+        SendMessageW(h,WM_KEYDOWN,VK_HOME,0);
         press(Opt::DesktopTap);
         expect(!m.parkOnDesktop);
         press(Opt::DesktopTap);

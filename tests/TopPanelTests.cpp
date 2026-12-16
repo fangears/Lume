@@ -56,7 +56,8 @@ void preferences() {
                     const auto& area=row.area;
                     verify(area.x>=0 && area.right()<=width && area.w>0 && area.h>0);
                     if (row.option==Opt::Reserve) verify(row.checked==(row.index==0));
-                    if (row.option==Opt::Reserve || row.option==Opt::StageMotion ||
+                    if (row.option==Opt::Position) verify(row.checked==(row.side==StageSide::Auto));
+                    if (row.option==Opt::Reserve || row.option==Opt::StageMotion || row.option==Opt::Position ||
                         row.option==Opt::DesktopTap || row.option==Opt::Counts) verify(row.enabled==enabled);
                     if (!row.enabled) continue;
                     verify(v.Focus(i) && v.focus==i);

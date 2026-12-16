@@ -40,7 +40,8 @@ bool draw(const std::filesystem::path& out) {
     std::filesystem::create_directories(out);
     Model m;
     m.shortcut=m.stageMode=true;
-    m.stageDisplays={{nullptr,42,L"主屏  ·  2560 × 1080"},{nullptr,43,L"屏幕 2  ·  1920 × 3072"}};
+    m.stageDisplays={{nullptr,42,L"主屏  ·  2560 × 1080",{0,0,2560,1080}},
+                     {nullptr,43,L"屏幕 2  ·  1920 × 3072",{2560,0,4480,3072}}};
     if (m.ReserveStage(1)) m.ToggleReserve(1);
     using Page=SettingsView::Page;
     return save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&
@@ -48,7 +49,9 @@ bool draw(const std::filesystem::path& out) {
            save(out/L"zones.png",m,Page::Zones,824,610,96,false) &&
            save(out/L"dark.png",m,Page::Stage,824,610,192,true) &&
            save(out/L"compact.png",m,Page::Dock,480,370,120,false) &&
-           save(out/L"narrow.png",m,Page::Stage,614,496,144,true,100);
+           save(out/L"narrow.png",m,Page::Stage,614,496,144,true,100) &&
+           m.SetStagePosition(1,StageSide::Right) && save(out/L"right.png",m,Page::Stage,824,610,96,false) &&
+           save(out/L"small.png",m,Page::Stage,480,370,120,false,200);
 }
 }
 int wmain(int argc,wchar_t** argv) {

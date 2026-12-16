@@ -166,6 +166,15 @@ void TestContextMenus() {
     auto options=menu::Build(model,local);
     valid(options);
     expectMenu(options.back().command==C::ReserveScreen && options.back().index==1 && !options.back().checked);
+    const auto& placement=options.at(options.size()-2);
+    expectMenu(placement.command==C::PositionMenu && placement.children.size()==3);
+    expectMenu(placement.children[0].command==C::PositionAuto && placement.children[0].checked);
+    expectMenu(placement.children[1].command==C::PositionLeft && !placement.children[1].checked);
+    expectMenu(placement.children[2].command==C::PositionRight && !placement.children[2].checked);
+    for (const auto& child:placement.children) expectMenu(child.index==1 && child.enabled);
+    expectMenu(model.SetStagePosition(1,StageSide::Right));
+    const auto other=menu::Build(model,local);
+    expectMenu(other.at(other.size()-2).children[2].checked && other.back().label.find(L"右侧")!=std::wstring::npos);
     model.stageDisplays.clear();
     check(View::MenuBar,Action::None,0,0,{C::Settings});
     check(View::Downloads,Action::RecentFile,0,0,{C::Open,C::Reveal});

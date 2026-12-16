@@ -110,6 +110,7 @@ void App::ApplySetting(SettingsView::Row row) {
         break;
     case Opt::SystemBar: Fire(bar_,{{},Action::SystemBar});return;
     case Opt::Stage: Fire(bar_,{{},Action::Stage});return;
+    case Opt::Position: SetStageSide(row.index,row.side);return;
     case Opt::Reserve: ToggleReserve(row.index);return;
     case Opt::DesktopTap:
         m.parkOnDesktop=!m.parkOnDesktop;
@@ -256,8 +257,14 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
         case VK_TAB: v.Focus(v.focus+((GetKeyState(VK_SHIFT)&0x8000)?-1:1));break;
         case VK_UP: v.Focus(v.focus-1);break;
         case VK_DOWN: v.Focus(v.focus+1);break;
-        case VK_LEFT: v.Focus(static_cast<int>(v.page));break;
-        case VK_RIGHT: v.Focus(3);break;
+        case VK_LEFT:case VK_RIGHT: {
+            if (v.focus>=0 && v.rows[v.focus].option==SettingsView::Option::Position) {
+                const auto next=v.focus+(w==VK_RIGHT?1:-1);
+                if (next>=0 && next<int(v.rows.size()) && v.rows[next].option==SettingsView::Option::Position &&
+                    v.rows[next].index==v.rows[v.focus].index && v.Focus(next)) ApplySetting(v.rows[next]);
+            } else v.Focus(w==VK_LEFT?static_cast<int>(v.page):3);
+            break;
+        }
         case VK_HOME: v.Scroll(-v.limit);break;
         case VK_END: v.Scroll(v.limit);break;
         case VK_PRIOR: v.Scroll(48-v.height);break;

@@ -360,8 +360,9 @@ void App::Menu(POINT at,Surface* source,int index) {
     if (source && source->view==View::Dock) AimDock(*source);
     if (trayPending_) PostMessageW(board_.hwnd,trayChanged,0,0);
     const bool canceled=!choice || choice>=commands.size();
-    if (canceled || (barSettings && commands[choice]->command==C::ReserveScreen) ||
-        commands[choice]->command==C::Pin || commands[choice]->command==C::Unpin) {
+    const auto command=canceled?C::Separator:commands[choice]->command;
+    if (canceled || command==C::ReserveScreen || command==C::PositionAuto || command==C::PositionLeft ||
+        command==C::PositionRight || command==C::Pin || command==C::Unpin) {
         if (host==GetForegroundWindow() && before!=host &&
             std::ranges::any_of(apps,[&](const auto& w){
                 DWORD pid{};
@@ -397,6 +398,9 @@ void App::Menu(POINT at,Surface* source,int index) {
         break;
     case C::ToggleStage: Fire(bar_,{{},Action::Stage});break;
     case C::ReserveScreen: if (arg>=0) ToggleReserve(arg);break;
+    case C::PositionAuto: SetStageSide(arg,StageSide::Auto);break;
+    case C::PositionLeft: SetStageSide(arg,StageSide::Left);break;
+    case C::PositionRight: SetStageSide(arg,StageSide::Right);break;
     case C::Pin:case C::Unpin:
         MoveDockItem(arg,entry.command==C::Pin?DockDrop{model_.PinnedCount(),true}:DockDrop{0,false});
         if (IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,model_.Dock(),true);

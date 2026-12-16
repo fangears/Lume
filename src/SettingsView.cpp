@@ -9,6 +9,15 @@ using Option=SettingsView::Option;
 using Page=SettingsView::Page;
 constexpr const wchar_t* names[]={L"程序坞",L"台前调度",L"桌面分区"};
 constexpr int navCount=3;
+constexpr int screenHeight=58;
+struct DisplayRow {
+    Box selector,space;
+    explicit DisplayRow(Box area) {
+        const int step=std::clamp((area.w-246)/3,44,60);
+        space={area.right()-74,area.y,74,screenHeight};
+        selector={space.x-12-3*step,area.y+(screenHeight-30)/2,3*step,30};
+    }
+};
 }
 
 void SettingsView::Arrange(const Model& m,int w,int h) {
@@ -20,6 +29,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     const int left=sidebar+(width-sidebar-span)/2;
     const int top=height>=520?69:53;
     hero={left,top,span,height>=590?126:height>=540?96:0};
+    if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
     rows.clear();
     groups.clear();
     for (int i=0;i<navCount;++i)
@@ -48,13 +58,34 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         row(Option::Stage,L"台前调度",L"切换应用时，自动收起同一屏幕上的其他应用。",m.stageMode);
         row(Option::DesktopTap,L"点按桌面空白处收起窗口",{},m.parkOnDesktop,m.stageMode);
         row(Option::StageMotion,L"切换窗口时播放动画",{},m.stageAnimations,m.stageMode);
-        group(L"最大化或全屏时，为台前调度留出左侧空间");
+        group(L"显示器");
         for (int i=0;i<static_cast<int>(m.stageDisplays.size());++i) {
             const auto& display=m.stageDisplays[i];
             std::wstring label=display.label.empty()?L"屏幕 "+std::to_wstring(i+1):display.label;
-            row(Option::Reserve,std::move(label),{},m.ReserveStage(i),m.stageMode && display.key!=0,i);
+            std::wstring dimensions;
+            if (const auto dot=label.find(L'·');dot!=label.npos) {
+                dimensions=label.substr(dot+1);
+                dimensions.erase(0,dimensions.find_first_not_of(L' '));
+                label.resize(dot);
+                label.erase(label.find_last_not_of(L' ')+1);
+            }
+            if (span>=450) label+=m.StageOnRight(i)?L"  ·  右侧":L"  ·  左侧";
+            const DisplayRow line({left,y,span,screenHeight});
+            const int step=line.selector.w/3;
+            auto rect=line.selector;
+            rect.w=step;
+            const bool canSet=m.stageMode && display.key!=0;
+            for (const auto side:{StageSide::Auto,StageSide::Left,StageSide::Right}) {
+                const auto title=side==StageSide::Auto?L"自动":side==StageSide::Left?L"左侧":L"右侧";
+                rows.push_back({rect,Option::Position,i,title,{},m.StagePosition(i)==side,canSet,side});
+                rect.x+=step;
+            }
+            rows.push_back({line.space,Option::Reserve,i,std::move(label),std::move(dimensions),m.ReserveStage(i),canSet});
+            y+=screenHeight;
+            groups.back().area.h+=screenHeight;
         }
         if (m.stageDisplays.empty()) row(Option::Reserve,L"未检测到可配置的显示器",{},false,false);
+        else y+=29;
     } else {
         group(L"桌面显示");
         row(Option::Zones,L"显示桌面分区",L"按类型整理桌面文件，保留原始文件位置。",m.showZones);
@@ -251,16 +282,20 @@ struct Pencil {
             g.DrawPolygon(&rim,arrow,7);
         } else if (page==Page::Stage) {
             const int h=std::min(86,area.h-16);
+            const auto* row=view.focus>=0 && view.focus<int(view.rows.size())?&view.rows[view.focus]:nullptr;
+            const bool selected=row && (row->option==Option::Position || row->option==Option::Reserve);
+            const bool right=m.StageOnRight(selected?row->index:0);
             if (m.stageMode) {
+                const int side=x+(right?82:-120);
                 for (int i=0;i<3;++i) {
                     const int t=y-h/2+i*h/3;
-                    fill({x-120,t,38,h/3-4},4,0xeef5f7ff);
-                    fill({x-117,t+4,10,h/3-12},2,0xffcbd8fa);
-                    for (int j=0;j<2;++j) fill({x-104,t+5+j*5,18-j*6,2},1,0xff90a0d5);
-                    fill({x-123,t+h/3-12,10,10},3,accents[i]);
+                    fill({side,t,38,h/3-4},4,0xeef5f7ff);
+                    fill({side+3,t+4,10,h/3-12},2,0xffcbd8fa);
+                    for (int j=0;j<2;++j) fill({side+16,t+5+j*5,18-j*6,2},1,0xff90a0d5);
+                    fill({side+(right?31:-3),t+h/3-12,10,10},3,accents[i]);
                 }
             } else fill({x-89,y-h/2-4,141,h},7,0x96e7e5ff);
-            demoWindow(x-(m.stageMode?49:64),y-h/2+1,147,h,0xff8264de);
+            demoWindow(x-(m.stageMode?(right?98:49):64),y-h/2+1,147,h,0xff8264de);
         } else {
             const int r=x-102,t=y-34;
             if (m.showZones) {
@@ -320,8 +355,16 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
         if (hero.bottom()>scroll) p.banner(shifted(hero),*this,m,palette.art,dpi);
         for (const auto& group:groups) {
             const Box r=shifted(group.area);
-            if (r.bottom()<0 || r.y>height+28) continue;
+            if (r.bottom()<-30 || r.y>height+28) continue;
             p.text({r.x+2,r.y-28,r.w-6,25},group.title,13,muted,true);
+            if (page==Page::Stage && &group==&groups.back() && !m.stageDisplays.empty()) {
+                const DisplayRow line(r);
+                p.text({line.selector.x,r.y-28,line.selector.w,25},L"侧栏位置",13,muted,true,false,true);
+                p.text({line.space.x,r.y-28,line.space.w,25},L"预留空间",13,muted,true,false,true);
+                const auto help=r.w>=454?L"自动选择靠外的一侧。关闭预留后，最大化或全屏窗口可以覆盖侧栏。":
+                                          L"关闭预留后，最大化或全屏窗口可以覆盖侧栏。";
+                p.text({r.x+3,r.bottom()+7,r.w-6,22},help,12,muted);
+            }
             p.fill({r.x,r.y+1,r.w,r.h},13,0x09000000);
             p.fill(r,13,dark?0xff2b2c30:0xffffffff);
             p.edge(r,13,dark?0xff38393d:0xffe1e2e6);
@@ -339,14 +382,43 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 p.fill({x-13,y-12,26,25},7,row.checked?0x36ffffff:accents[i]);
                 p.symbol(i,x,y);
                 if (!compact) p.text({x+23,r.y,r.w-51,r.h},row.name,14,row.checked?0xffffffff:ink,row.checked);
+            } else if (row.option==Option::Position) {
+                if (row.side==StageSide::Auto) p.fill({r.x,r.y,3*r.w,r.h},8,dark?0xff1e1f23:0xffedeef2);
+                const Box segment{r.x+2,r.y+2,r.w-4,r.h-4};
+                if (row.checked) {
+                    p.fill({segment.x,segment.y+1,segment.w,segment.h},6,0x23000000);
+                    p.fill(segment,6,dark?0xff53555c:0xffffffff);
+                    p.edge(segment,6,dark?0xff65676e:0x10000000);
+                }
+                if (over) p.fill(segment,6,down?0x251181ff:0x101181ff);
+                p.text(r,row.name,13,row.enabled?(row.checked?ink:muted):faint,row.checked,false,true);
             } else {
-                if (i>navCount && rows[i-1].area.bottom()==row.area.y)
+                const bool display=row.option==Option::Reserve && size_t(row.index)<m.stageDisplays.size();
+                if (display) {
+                    auto area=groups.back().area;
+                    area.y=r.y;
+                    const DisplayRow line(area);
+                    if (row.index) p.line(area.x+16,r.y,area.right()-16,r.y,separator);
+                    const auto& monitor=m.stageDisplays[row.index].bounds;
+                    const bool tall=monitor.bottom-monitor.top>monitor.right-monitor.left;
+                    const int cx=area.x+33,w=tall?19:34,h=tall?32:22;
+                    const Box frame{cx-w/2,y-h/2-1,w,h};
+                    p.fill(frame,4,row.enabled?0xff8871df:0xff9397aa,row.enabled?0xff567cda:0xff74798b);
+                    p.line(cx,y+h/2-1,cx,y+h/2+2,muted,2.f);
+                    p.line(cx-5,y+h/2+3,cx+5,y+h/2+3,muted,1.4f);
+                    p.fill({m.StageOnRight(row.index)?frame.right()-6:frame.x+3,frame.y+3,3,h-6},2,0xf6ffffff);
+                    const int textX=area.x+61,span=line.selector.x-textX-4;
+                    p.text({textX,y-(row.detail.empty()?12:21),span,23},row.name,14,row.enabled?ink:faint);
+                    p.text({textX,y+1,span,19},row.detail,12,row.enabled?muted:faint);
+                } else if (i>navCount && rows[i-1].area.bottom()==row.area.y)
                     p.line(r.x+16,r.y,r.right()-16,r.y,separator);
                 if (over) p.fill({r.x+3,r.y+3,r.w-6,r.h-6},10,down?0x221181ff:0x0f1181ff);
                 const bool action=row.option==Option::Manage || row.option==Option::NewZone;
-                const int span=r.w-(action?55:86);
-                p.text({r.x+17,y-(row.detail.empty()?12:22),span,24},row.name,14,row.enabled?ink:faint);
-                p.text({r.x+17,y+1,span,19},row.detail,12,row.enabled?muted:faint);
+                if (!display) {
+                    const int span=r.w-(action?55:86);
+                    p.text({r.x+17,y-(row.detail.empty()?12:22),span,24},row.name,14,row.enabled?ink:faint);
+                    p.text({r.x+17,y+1,span,19},row.detail,12,row.enabled?muted:faint);
+                }
                 if (action) {
                     const int x=r.right()-23;
                     p.line(x,y-4,x+4,y,row.enabled?muted:faint,1.8f);

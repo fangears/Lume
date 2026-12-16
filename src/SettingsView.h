@@ -7,7 +7,7 @@ namespace lume {
 struct SettingsView {
     enum class Page { Dock,Stage,Zones };
     enum class Option {
-        Navigate, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Reserve,
+        Navigate, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Position, Reserve,
         Zones, Counts, Manage, NewZone
     };
     struct Row {
@@ -16,6 +16,7 @@ struct SettingsView {
         int index{};
         std::wstring name,detail;
         bool checked{},enabled{true};
+        StageSide side{};
         bool operator==(const Row&) const=default;
     };
     struct Group {Box area;std::wstring title;};

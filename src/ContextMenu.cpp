@@ -17,7 +17,18 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
     };
     auto reserve=[&] {
         if (s.view==View::Rail && s.screen>=0 && size_t(s.screen)<m.stageDisplays.size()) {
-            add(ReserveScreen,L"全屏时保留本屏左侧区域",s.screen,m.ReserveStage(s.screen),m.stageMode);
+            const bool right=m.StageOnRight(s.screen);
+            const auto preference=m.StagePosition(s.screen);
+            const bool enabled=m.stageDisplays[s.screen].key!=0 && m.stageMode;
+            Entry position{PositionMenu,L"本屏侧栏位置"};
+            position.children={
+                {PositionAuto,right?L"自动（当前在右侧）":L"自动（当前在左侧）",s.screen,preference==StageSide::Auto,enabled},
+                {PositionLeft,L"左侧",s.screen,preference==StageSide::Left,enabled},
+                {PositionRight,L"右侧",s.screen,preference==StageSide::Right,enabled}
+            };
+            rows.push_back(std::move(position));
+            add(ReserveScreen,right?L"全屏时保留本屏右侧区域":L"全屏时保留本屏左侧区域",
+                s.screen,m.ReserveStage(s.screen),enabled);
             return;
         }
         Entry options{ReserveMenu,L"全屏时保留台前调度"};
