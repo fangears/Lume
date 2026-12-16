@@ -765,25 +765,23 @@ struct PanelTest {
         app.PlaceDock(dock,m.Dock(),true);
         verify(IsWindowVisible(dock.hwnd) && !app.presentFailures_ && m.DockCount()==4);
         RECT previous{};
-        for (auto* part:{&app.overviewEdge_,&app.leftEdge_,&dock,&app.rightEdge_}) {
+        for (auto* part:{&app.leftEdge_,&dock,&app.rightEdge_}) {
             RECT r{};
             verify(IsWindowVisible(part->hwnd) && GetWindowRect(part->hwnd,&r));
             verify(r.left==previous.right && r.right>r.left);
             previous=r;
             if (part==&dock) continue;
             verify(r.top==app.dockBounds_.top && r.bottom==app.dockBounds_.bottom);
-            const bool overview=part==&app.overviewEdge_;
-            verify(part->layout.buttons[0].action==(overview?Action::Overview:Action::ShowDesktop));
+            verify(part->layout.buttons[0].action==Action::ShowDesktop);
             BYTE alpha{};
             app.SetHot(*part,0);
-            verify(GetLayeredWindowAttributes(part->hwnd,nullptr,&alpha,nullptr) && (overview?alpha>1:alpha==1));
+            verify(GetLayeredWindowAttributes(part->hwnd,nullptr,&alpha,nullptr) && alpha==1);
             app.SetHot(*part,-1);
             verify(GetLayeredWindowAttributes(part->hwnd,nullptr,&alpha,nullptr) && alpha==1);
         }
         verify(previous.right==app.dockBounds_.right);
         app.HideDock(dock);
-        verify(!IsWindowVisible(app.leftEdge_.hwnd) && !IsWindowVisible(app.rightEdge_.hwnd) &&
-               !IsWindowVisible(app.overviewEdge_.hwnd));
+        verify(!IsWindowVisible(app.leftEdge_.hwnd) && !IsWindowVisible(app.rightEdge_.hwnd));
         app.PlaceDock(dock,m.Dock(),true);
     }
     void minimizedPreview() {
@@ -985,7 +983,7 @@ struct PanelTest {
         SendMessageW(dock.hwnd,WM_LBUTTONUP,0,MAKELPARAM(p.x,p.y));
         verify(WaitForSingleObject(signal,4500)==WAIT_OBJECT_0);
         drag(0,right());
-        verify(!m.DockCount() && dock.layout.buttons.size()==4);
+        verify(!m.DockCount() && dock.layout.buttons.size()==5);
         app.Save();
         verify(m.Load(app.settings_) && !m.PinnedCount());
         std::printf("dpi=%d, sustained=48, canceled=2, iconReload=1, launchSelf=1, presents=%d, failed=%d\n",

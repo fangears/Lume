@@ -3,6 +3,7 @@
 #include "TaskMenu.h"
 #include "Motion.h"
 #include "Genie.h"
+#include "MissionControl.h"
 #include "DockMotion.h"
 #include "DockPreview.h"
 #include "DockReorder.h"
@@ -76,7 +77,7 @@ private:
     Surface board_{this,View::Board},dock_{this,View::Dock},rail_{this,View::Rail},bar_{this,View::MenuBar};
     Surface control_{this,View::Control},calendar_{this,View::Calendar},downloads_{this,View::Downloads};
     Surface trayPanel_{this,View::TrayPanel};
-    Surface overviewEdge_{this,View::DockEdge},leftEdge_{this,View::DockEdge},rightEdge_{this,View::DockEdge};
+    Surface leftEdge_{this,View::DockEdge},rightEdge_{this,View::DockEdge};
     std::map<int,std::unique_ptr<Surface>> zones_;
     std::map<HMONITOR,std::unique_ptr<Surface>> sideRails_;
     HMONITOR fullScreenMonitor_{};
@@ -131,6 +132,8 @@ private:
     FontCache fonts_;
     DockPreview dockPreview_;
     Genie genie_;
+    MissionControl mission_;
+    bool dockBackgroundPressed_{};
     DockPalette palette_;
     std::thread glassWorker_;
     std::thread iconWorker_;
@@ -264,7 +267,7 @@ private:
     }
     void Timer(UINT_PTR timer);
     void Fire(Surface&,Button button);
-    void SwitchTo(Surface&,int index,Box source,bool join=false,bool exact=false);
+    void SwitchTo(Surface&,int index,Box source,bool join=false,bool exact=false,bool fromMission=false);
     void AnimateStageChange(HWND previous,RECT previousFrame,RECT arrival,bool wasMinimized);
     RECT CardFor(const WindowItem&,HWND target=nullptr);
     RECT DockOrigin(const Surface&,const WindowItem&,Box fallback={}) const;
@@ -291,6 +294,8 @@ private:
     void HideDock(Surface&);
     void DockEdges(bool show);
     void ShowDesktop();
+    void ShowMission(MissionScope scope);
+    void FinishMission(bool restore=false);
     RECT MinimizedIcon(HWND source) const;
     void AnimateMinimize(int index,RECT frame);
     void AimDock(Surface&,const POINT* client=nullptr);

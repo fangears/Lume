@@ -11,7 +11,7 @@ bool explorerPath(const std::wstring& path) {
 }
 struct DockCapacity { int size,visible; };
 DockCapacity fit(int width,int count,bool minimized) {
-    const int fixed=width>=460?4:3;
+    const int fixed=width>=460?5:4;
     if (minimized) width-=dockDivider;
     const int preferred=width>=580?54:42;
     const int margin=std::min(width/5,preferred*2+8);
@@ -279,6 +279,7 @@ Layout Model::Dock(double magnify,double peak) {
     if (explorer>=0) add(Action::Switch,AppTip(explorer),explorer);
     else add(Action::Directory,L"资源管理器");
     add(Action::Start,L"开始菜单");
+    add(Action::Mission,L"调度中心  ·  单击摊开所有应用，右击设置快捷键");
     if (arrows) add(Action::Previous,L"上一项",0,24);
     for (int slot=firstDock;slot<firstDock+show;++slot) {
         if (slot>=regular) {

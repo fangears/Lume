@@ -37,6 +37,7 @@ void App::SettingsForeground() {
 
 void App::OpenSettings(std::optional<SettingsView::Page> page) {
     if (closing_ || drag_.source) return;
+    mission_.Close();
     TrayPanel(false);
     Calendar(false);
     StackDownloads(false);

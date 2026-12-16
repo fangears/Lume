@@ -176,7 +176,7 @@ App::~App() {
         data.uID=1;
         Shell_NotifyIconW(NIM_DELETE,&data);
     }
-    for (auto hwnd : {overviewEdge_.hwnd,leftEdge_.hwnd,rightEdge_.hwnd,tip_,trayPanel_.hwnd,downloads_.hwnd,control_.hwnd,rail_.hwnd,bar_.hwnd,dock_.hwnd,board_.hwnd})
+    for (auto hwnd : {leftEdge_.hwnd,rightEdge_.hwnd,tip_,trayPanel_.hwnd,downloads_.hwnd,control_.hwnd,rail_.hwnd,bar_.hwnd,dock_.hwnd,board_.hwnd})
         if (hwnd) DestroyWindow(hwnd);
 }
 
@@ -194,9 +194,10 @@ void App::AddTrayIcon() {
 
 void App::ReleaseShell() {
     // 先交还桌面，再等待图标、文件、托盘等后台任务。
+    mission_.Close();
     genie_.Stop();
     dockPreview_.Hide();
-    for (auto* s:{&board_,&overviewEdge_,&leftEdge_,&rightEdge_,&dock_,&bar_,&control_,&trayPanel_,&downloads_,&calendar_})
+    for (auto* s:{&board_,&leftEdge_,&rightEdge_,&dock_,&bar_,&control_,&trayPanel_,&downloads_,&calendar_})
         if (s->hwnd && IsWindowVisible(s->hwnd)) ShowWindow(s->hwnd,SW_HIDE);
     for (auto& [id,zone]:zones_) if (zone->hwnd) ShowWindow(zone->hwnd,SW_HIDE);
     StopTransition();
@@ -352,7 +353,8 @@ void App::DropReservations() {
 
 void App::WorkArea(BarSpace::Update update) {
     ++areas_;
-    genie_.Stop();
+    const auto priorWork=work_,priorDock=dockBounds_;
+    const int priorDpi=dpi_;
     dpi_=static_cast<int>(lume::dpi::Window(board_.hwnd));
     if (!dpi_) dpi_=96;
     BOOL animate=TRUE;
@@ -394,6 +396,8 @@ void App::WorkArea(BarSpace::Update update) {
     shell_.SyncWorkArea();
     ReadReservations(false);
     SyncSurfaceBounds();
+    if (!animations_ || priorDpi!=dpi_ || !EqualRect(&work_,&priorWork) || !EqualRect(&dockBounds_,&priorDock))
+        genie_.Stop();
     if (preparing_==Preparing::Ready) {
         SetTimer(board_.hwnd,BarSettled,180,nullptr);
         if (model_.stageMode) SetTimer(board_.hwnd,StageLayout,180,nullptr);
@@ -550,7 +554,8 @@ void App::SetStageSide(size_t index,StageSide side) {
 void CALLBACK App::OnEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG object,LONG child,DWORD,DWORD time) {
     if (!owner || !hwnd || owner->closing_) return;
     const auto& model=owner->model_;
-    if (!model.showDock && !model.showMenuBar && !model.stageMode && !model.showZones && !owner->active_) return;
+    if (!model.showDock && !model.showMenuBar && !model.stageMode && !model.showZones &&
+        !owner->active_ && !owner->mission_.Active()) return;
     if (event==EVENT_SYSTEM_CAPTURESTART) {
         // 桌面已在前台时，另一个屏幕的桌面列表可能只发送子控件的捕获消息。
         if (owner->desktopFront_ && owner->stage_.Enabled() &&
@@ -663,6 +668,7 @@ void App::ChangeSpace() {
     auto next=windows_.CurrentDesktop();
     if (next==space_) return;
     if (next.id!=space_.id) {
+        mission_.Close();
         genie_.Stop();
         bluetoothMenu_.Cancel();
         desktopTap_={};
@@ -680,7 +686,7 @@ void App::ChangeSpace() {
         model_.recent.clear();
         model_.selectedFile.clear();
         for (auto s:{&board_,&rail_,&dock_,&bar_,&control_}) windows_.EnsureCurrentDesktop(s->hwnd,next);
-        for (auto* edge:{&overviewEdge_,&leftEdge_,&rightEdge_})
+        for (auto* edge:{&leftEdge_,&rightEdge_})
             if (edge->hwnd) windows_.EnsureCurrentDesktop(edge->hwnd,next);
         for (auto& [id,s]:zones_) windows_.EnsureCurrentDesktop(s->hwnd,next);
         for (auto& [screen,s]:sideRails_) windows_.EnsureCurrentDesktop(s->hwnd,next);
@@ -705,6 +711,7 @@ void App::RefreshWindows(bool force) {
     KillTimer(board_.hwnd,WindowsRefresh);
     refreshQueued_=false;
     if (preparing_!=Preparing::Ready || drag_.source || menuOpen_) return;
+    if (mission_.Active()) {mission_.CheckSources();return;}
     const auto fg=GetForegroundWindow();
     const bool keepDesktop=desktopFront_ && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd ||
         fg==bar_.hwnd || fg==trayPanel_.hwnd || fg==dock_.hwnd ||
@@ -896,10 +903,7 @@ void App::SetHot(Surface& s,int index) {
     KillTimer(board_.hwnd,TipDelay);
     const int previous=s.pointer.hot;
     s.pointer.hot=index;
-    if (s.view==View::DockEdge) {
-        if (&s==&overviewEdge_) SetLayeredWindowAttributes(s.hwnd,0,index>=0?66:1,LWA_ALPHA);
-        return;
-    }
+    if (s.view==View::DockEdge) return;
     if (index>=0 && (s.view!=View::Rail || s.stack) && s.view!=View::Calendar && s.view!=View::Control) SetTimer(board_.hwnd,TipDelay,s.view==View::Zone?630:320,nullptr);
     if (s.view==View::Dock) {
         auto arrow=[&](int i){return i>=0 && size_t(i)<s.layout.buttons.size() && s.layout.buttons[i].icon.w==0;};
@@ -1198,7 +1202,7 @@ void App::Timer(UINT_PTR timer) {
         }
         break;
     case FileRefresh: if (watchingFiles_) ScanFiles(); break;
-    case StageLayout: AutoRails(); break;
+    case StageLayout: if (!mission_.Active()) AutoRails(); break;
     case StartupWindowCheck:
     case StartupSideCheck:
     case BarSettled:
@@ -1452,7 +1456,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             trayDouble_=false;
             if (trayPending_) UpdateTray();
         }
-        if (s.view==View::Dock) AimDock(s);
+        if (s.view==View::Dock) {dockBackgroundPressed_=false;AimDock(s);}
         if (s.view==View::Rail) {
             if (s.layout.collapsed) s.edgeLatched=false;
             else KillTimer(s.hwnd,RailHover);
@@ -1467,8 +1471,21 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         dockPreview_.Hide();
         if (TraySurface(s.view)) {trayDouble_=false;lastTrayId_=0;}
         Press(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
+        if (s.view==View::Dock) {
+            const int dpi=s.Scale(dpi_);
+            dockBackgroundPressed_=s.pointer.pressed<0 &&
+                s.layout.viewport.contains(MulDiv(GET_X_LPARAM(l),96,dpi),MulDiv(GET_Y_LPARAM(l),96,dpi));
+        }
         return 0;
     case WM_LBUTTONUP: {
+        if (s.view==View::Dock && dockBackgroundPressed_) {
+            dockBackgroundPressed_=false;
+            const POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+            const int dpi=s.Scale(dpi_);
+            if (!drag_.source && IndexAt(s,p)<0 && s.layout.viewport.contains(MulDiv(p.x,96,dpi),MulDiv(p.y,96,dpi)))
+                ShowDesktop();
+            return 0;
+        }
         // 点击“更多”后可能删除本分区，Release 返回时原来的分区窗口已销毁。
         const bool wasTray=TraySurface(s.view);
         Release(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
@@ -1502,6 +1519,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_CAPTURECHANGED:
         // 跨过拖动阈值时转为前台捕获，系统也会给同一个窗口发捕获变更。
         if (message==WM_CAPTURECHANGED && reinterpret_cast<HWND>(l)==s.hwnd) return 0;
+        if (s.view==View::Dock) dockBackgroundPressed_=false;
         if (drag_.source==&s) EndDrag(true);
         if (TraySurface(s.view)) {
             if (rightPress_.surface==&s) rightPress_={};
@@ -1610,8 +1628,12 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_ENDSESSION:
         if (w) {closing_=true;ReleaseShell();Save();PostQuitMessage(0);}
         return 0;
+    case missionDone:
+        if (mission_.Pending(w)) FinishMission();
+        return 0;
     case WM_HOTKEY:
         if (preparing_!=Preparing::Ready) return 0;
+        if (mission_.Active() && (w==1 || w==2)) FinishMission(true);
         if (w==1) Board(!active_);
         else if (w==2) Rail(!AnyRail());
         return 0;
@@ -1626,7 +1648,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_DPICHANGED:
     case WM_SETTINGCHANGE:
     case barChanged:
-        if (message==WM_DISPLAYCHANGE) bluetoothMenu_.Cancel();
+        if (message==WM_DISPLAYCHANGE) {mission_.Close();genie_.Stop();bluetoothMenu_.Cancel();}
         if (message==barChanged) ++barSignals_;
         if (s.view==View::Board && board_.hwnd) {
             const bool change=message==WM_DISPLAYCHANGE || message==WM_DPICHANGED ||

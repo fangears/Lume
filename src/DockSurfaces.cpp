@@ -122,6 +122,7 @@ void App::PlaceDock(Surface& s,Layout layout,bool force) {
     s.motion.SetBase(layout,MulDiv(area.right-area.left,96,dpi));
     const bool changed=layout!=s.layout;
     if (changed) {
+        dockBackgroundPressed_=false;
         s.pointer.pressed=-1;
         SetHot(s,-1);
     }
@@ -146,8 +147,7 @@ void App::DockEdges(bool show) {
     const int start=work_.left+MulDiv(layout.bounds.x+layout.viewport.x,dpi_,96);
     const int end=work_.left+MulDiv(layout.bounds.x+layout.viewport.right(),dpi_,96);
     const auto bar=dockBounds_;
-    const int cut=bar.left+std::min<int>(MulDiv(26,dpi_,96),std::max(0L,(start-bar.left)/2));
-    auto place=[&](Surface& s,int left,int right,Action action) {
+    auto place=[&](Surface& s,int left,int right) {
         if (!show || !model_.showDock || right<=left || IsRectEmpty(&bar)) {
             if (s.hwnd && IsWindowVisible(s.hwnd)) {
                 SetHot(s,-1);
@@ -162,17 +162,17 @@ void App::DockEdges(bool show) {
         RECT old{};
         if (GetWindowRect(s.hwnd,&old) && EqualRect(&old,&next) && IsWindowVisible(s.hwnd)) return;
         s.pointer.pressed=-1;
-        s.layout.buttons={Button{{0,0,right-left,int(bar.bottom-bar.top)},action}};
+        s.layout.buttons={Button{{0,0,right-left,int(bar.bottom-bar.top)},Action::ShowDesktop}};
         SetWindowPos(s.hwnd,dock_.hwnd,left,bar.top,right-left,bar.bottom-bar.top,
                      SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER);
     };
-    place(overviewEdge_,bar.left,cut,Action::Overview);
-    place(leftEdge_,cut,std::min<int>(bar.right,start),Action::ShowDesktop);
-    place(rightEdge_,std::max<int>(bar.left,end),bar.right,Action::ShowDesktop);
+    place(leftEdge_,bar.left,std::min<int>(bar.right,start));
+    place(rightEdge_,std::max<int>(bar.left,end),bar.right);
 }
 
 void App::HideDock(Surface& s) {
     genie_.Stop();
+    dockBackgroundPressed_=false;
     dockPreview_.Hide();
     DockEdges(false);
     if (s.pointer.hot>=0) SetHot(s,-1);
@@ -228,7 +228,7 @@ void App::AdvancePanel(Surface& panel,Clock::time_point now) {
 }
 
 bool App::Animating() const {
-    if (genie_.Active()) return true;
+    if (genie_.Active() || mission_.Moving()) return true;
     if (drag_.dock && drag_.dock->Moving()) return true;
     if (control_.appear.duration || calendar_.appear.duration) return true;
     if (rail_.strip.transition.Active() || dock_.motion.Active() || rail_.strip.slide.duration || rail_.strip.Moving()) return true;
@@ -238,6 +238,7 @@ bool App::Animating() const {
 void App::Frame() {
     const auto now=Clock::now();
     ++frameCount_;
+    if (mission_.Moving()) mission_.Tick(now);
     AdvancePanel(control_,now);
     AdvancePanel(calendar_,now);
     if (drag_.source && drag_.moved && drag_.button.action==Action::Move &&

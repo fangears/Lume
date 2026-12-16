@@ -18,7 +18,7 @@ set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VER
 target_include_directories(core PUBLIC .)
 target_link_libraries(core PUBLIC winhttp bcrypt runtimeobject wintrust crypt32 version)
 target_link_libraries(core PUBLIC shell32 shlwapi user32 ole32 comctl32 dwmapi gdiplus gdi32 msimg32 windowscodecs shcore uuid advapi32 uiautomationcore oleacc oleaut32)
-set(LUME_UI src/App.cpp src/Surfaces.cpp src/DockSurfaces.cpp src/StageSurfaces.cpp src/SettingsWindow.cpp src/Drag.cpp)
+set(LUME_UI src/App.cpp src/MissionActions.cpp src/Surfaces.cpp src/DockSurfaces.cpp src/StageSurfaces.cpp src/SettingsWindow.cpp src/Drag.cpp)
 add_executable(Lume WIN32 src/Main.cpp ${LUME_UI} src/Actions.cpp src/Lume.rc)
 target_link_libraries(Lume PRIVATE core gdiplus gdi32 delayimp)
 target_link_options(Lume PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF /DELAYLOAD:winhttp.dll /DELAYLOAD:wintrust.dll /DELAYLOAD:version.dll)

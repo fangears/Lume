@@ -83,6 +83,18 @@ struct Art {
             }
             break;
         }
+        case Action::Mission: {
+            // 同一块底板上平铺三扇不同大小的窗口，与九宫格开始菜单区分。
+            tile(0xff40619c,0xff142842);
+            panel(11,18,44,64,7,0xffedfdff,0xff8de0f4,0xb6ffffff);
+            panel(16,31,34,46,4,0xff65cafa,0xff3073e0);
+            panel(61,18,28,27,6,0xfffdfffa,0xffc4ffee,0xa6ffffff);
+            panel(65,27,20,14,3,0xff62e9c4,0xff12b1ab);
+            panel(61,51,28,31,6,0xfffff9ff,0xffe3d8ff,0xa6ffffff);
+            panel(65,60,20,18,3,0xffc89eff,0xff8c65ea);
+            for (int i=0;i<3;++i) dot(19.f+6*i,24,1.7f,0xff477fb0);
+            break;
+        }
         case Action::RestoreWindow:
             panel(1,12,94,72,10,0xfff8fbff,0xffb4cce9,0xfffbfdff);
             panel(6,29,84,49,5,0xff93b9ee,0xff486ab3);

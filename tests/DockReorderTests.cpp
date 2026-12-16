@@ -70,9 +70,11 @@ void checkOrder() {
     m.displays={one.monitor,reinterpret_cast<HMONITOR>(UINT_PTR{2})};
     m.SetWindows({one,two,three,four});
     const auto base=m.Dock();
-    expect(base.buttons.size()==7 && base.count==3 && m.PinnedCount()==0);
+    expect(base.buttons.size()==8 && base.count==3 && m.PinnedCount()==0);
     expect(base.buttons[0].action==Action::Directory && base.buttons[1].action==Action::Start);
-    expect(base.buttons[5].action==Action::Downloads && base.buttons[6].action==Action::Trash);
+    expect(base.buttons[2].action==Action::Mission && base.buttons[2].dockSlot<0);
+    expect(std::ranges::find(base.buttons,Action::Downloads,&Button::action)==base.buttons.end()-2);
+    expect(base.buttons.back().action==Action::Trash);
     expect(!m.MoveDockItem(-1,{0,true}) && !m.MoveDockItem(3,{0,true}) && !m.MoveDockItem(0,{}));
     auto menuFor=[&](int index) {
         const auto layout=m.Dock();
@@ -269,7 +271,9 @@ void landing() {
     expect(m.MoveDockItem(2,{2,true}));
     l=m.Dock();
     expect(d.Begin(m,l,0,now));
-    const int divider=l.bounds.x+(slot(l,2).box.right()+l.buttons[5].box.x)/2;
+    const auto downloads=std::ranges::find(l.buttons,Action::Downloads,&Button::action);
+    expect(downloads!=l.buttons.end());
+    const int divider=l.bounds.x+(slot(l,2).box.right()+downloads->box.x)/2;
     expect(d.Aim({divider-1,p.y},false,now) && d.Drop().pin);
     expect(d.Aim({divider+4,p.y},false,now) && d.Drop()==DockDrop{0,false});
     checkLanding(m,d);
@@ -329,6 +333,7 @@ void pages() {
             m.width=width;
             m.firstDock=page;
             const auto base=m.Dock();
+            expect(base.buttons[2].action==Action::Mission && base.buttons[2].icon.w>0);
             const int n=base.offset;
             DockReorder d;
             auto now=DockReorder::Time{};

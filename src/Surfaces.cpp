@@ -121,7 +121,7 @@ void App::RenderZones(const Surface* adjusted) {
 }
 
 void App::Render(bool layoutBoard) {
-    if (closing_ || inLayout_ || preparing_!=Preparing::Ready) return;
+    if (closing_ || inLayout_ || preparing_!=Preparing::Ready || mission_.Active()) return;
     inLayout_=true;
     ++renders_;
     const bool blocked=fullScreen_ && !active_;
@@ -169,6 +169,7 @@ void App::Render(bool layoutBoard) {
 }
 
 void App::Board(bool show,int frontZone) {
+    if (show) mission_.Close();
     if (drag_.source) EndDrag(true);
     active_=show;
     SyncDesktop();
