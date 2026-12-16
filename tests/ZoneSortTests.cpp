@@ -1,13 +1,47 @@
 #include "src/Model.h"
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <source_location>
 #include <stdexcept>
 
 namespace {
 using namespace lume;
 void check(bool ok,std::source_location loc=std::source_location::current()) {
-    if (!ok) throw std::runtime_error("分区排序失败，第 "+std::to_string(loc.line())+" 行");
+    if (!ok) throw std::runtime_error("分区设置失败，第 "+std::to_string(loc.line())+" 行");
+}
+void oldTop(const std::filesystem::path& file) {
+    // 旧版紧贴工具栏的分区跟随新顶边，手动摆在其他高度的分区保持不变。
+    {
+        std::ofstream legacy(file,std::ios::binary);
+        legacy<<"\xEF\xBB\xBF" "Lume-2 1 1 0\nZoneMode\tManual\n"
+                "Z 6 1 40 80 312 228\t顶部\nSort 6 1\tSize\n"
+                "Z 7 0 410 81 256 190\t自定\n"
+                "Z 8 0 0 0 0 0\t自动\n";
+        check(bool(legacy));
+    }
+    Model m;
+    check(m.Load(file.wstring()) && m.showZones && !m.autoZones);
+    auto& pinned=m.zones.at(6);
+    check(pinned.folded && pinned.placement==Box{40,0,312,228});
+    check(pinned.order==ZoneOrder{ZoneSort::Size,true});
+    check(m.zones.at(7).placement==Box{410,81,256,190} && !m.zones.at(8).placement.w);
+    for (int width:{800,1600}) {
+        m.width=width;
+        const auto top=m.Zones(true).front().bounds;
+        check(top==Box{40,width>840?zoneGap:12,312,50});
+        m.overlay=true;
+        check(m.Zones(true).front().bounds.y==m.Board().bounds.bottom()+zoneGap);
+        m.overlay=false;
+        check(m.Zones(true).front().bounds==top);
+    }
+    // 新版主动指定的 80 必须能原样保存，管理工具栏打开时保存也不能把临时让位写回。
+    m.zones.at(7).placement.y=80;
+    m.overlay=true;
+    check(m.Save(file.wstring()));
+    Model next;
+    check(next.Load(file.wstring()) && next.zones.at(6).placement==pinned.placement);
+    check(next.Zones(true).front().bounds.y==zoneGap && next.zones.at(7).placement==Box{410,80,256,190});
 }
 }
 
@@ -102,5 +136,6 @@ void TestZoneSort() {
     // 在已使用的模型中重载旧格式，不留下已删除分区的归类或排序偏好。
     check(Model{}.Save(file.wstring()) && copy.Load(file.wstring()));
     check(!copy.zones.contains(id) && copy.assigned.empty() && copy.zones.at(5).order==ZoneOrder{});
+    oldTop(file);
     check(fs::remove(file));
 }

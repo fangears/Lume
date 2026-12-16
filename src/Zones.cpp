@@ -334,6 +334,8 @@ bool Model::Save(const std::wstring& path) const {
     if (_wfopen_s(&f,temp.c_str(),L"wt, ccs=UTF-8") || !f) return false;
     fwprintf(f,L"Lume-2 %d %d %d\n",hideTaskbar,showZones,stageMode);
     fwprintf(f,L"ZoneMode\t%ls\n",autoZones?L"Automatic":L"Manual");
+    // 新布局中 80 也是用户可以主动指定的普通纵坐标。
+    fwprintf(f,L"ZoneTop\tAdaptive\n");
     // 新选项默认开启，只写用户关闭的项目，旧版仍可读取原有分区和常驻应用。
     for (const auto& option:preferences)
         if (!(this->*option.value)) fwprintf(f,L"Off\t%ls\n",option.name);
@@ -373,7 +375,7 @@ bool Model::Load(const std::wstring& path) {
     hideTaskbar=hide!=0;
     showZones=show!=0;
     stageMode=stage==1;
-    bool modeSaved=false;
+    bool modeSaved=false,adaptiveTop=false;
     autoZones=false;
     for (const auto& option:preferences) this->*option.value=true;
     zoneStyle=ZoneStyle::Frosted;
@@ -400,6 +402,8 @@ bool Model::Load(const std::wstring& path) {
                 modeSaved=true;
                 autoZones=!wcscmp(start,L"Automatic");
             }
+        } else if (!wcscmp(text,L"ZoneTop")) {
+            adaptiveTop=!wcscmp(start,L"Adaptive");
         } else if (!wcscmp(text,L"ZoneStyle")) {
             if (!wcscmp(start,L"Light")) zoneStyle=ZoneStyle::Light;
             else if (!wcscmp(start,L"Dark")) zoneStyle=ZoneStyle::Dark;
@@ -432,6 +436,10 @@ bool Model::Load(const std::wstring& path) {
                    *start && assigned.size()<65536) assigned[start]=id;
     }
     fclose(f);
+    // 旧版 80 是贴顶时被工具栏占位限制的坐标。读取设置时屏宽可能尚未就绪，
+    // 用 0 表示贴顶，显示时再按当前工作区约束。保留其他手动位置和尺寸。
+    if (!adaptiveTop) for (auto& [id,z]:zones)
+        if (z.placement.w>0 && z.placement.y==80) z.placement.y=0;
     // 旧版在保存任何设置时都会写入五个初始分区，不能把这些记录当作用户选择。
     if (!modeSaved) {
         autoZones=!assigned.empty() || std::ranges::any_of(zones,[](const auto& entry) {
