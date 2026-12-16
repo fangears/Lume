@@ -4,7 +4,11 @@
 
 Launch apps from a native dock on your primary monitor. Switch windows from live previews on each display and organize desktop files into collapsible zones without moving the originals.
 
-**Source version 0.13.1** — Click the Lume icon in the top bar on the desktop to open Settings. The window participates in the dock and Stage Manager until you close it. Lume checks each display’s reserved space after an update. [Desktop and stacked previews](docs/stage-0.13.1.png) · [Retry a failed reservation](docs/reserve-0.13.1.png)
+**Source version 0.14.0** · [Overview demo](docs/mission-0.14.mp4) · [Shortcut settings](docs/mission-keys-0.14.png) · [Upgrade guide in Chinese](docs/desktop-0.14.md)
+
+Click the dock icon next to Start to see every window on the current desktop, including minimized ones. Right-click it to change the shortcuts. The defaults are `Ctrl + Alt + ↑`（摊开所有应用）for all apps and `Ctrl + Alt + ↓`（摊开当前应用）for the active app. Each running app keeps its white dot. When you minimize a window, it curves into its own restore tile. Click empty dock space to show the desktop. Drag any side or corner of an expanded zone to resize it, or drag its title to move it.
+
+Click the Lume icon in the top bar on the desktop to open Settings. The window participates in the dock and Stage Manager until you close it. Lume checks each display’s reserved space after an update. [Desktop and stacked previews](docs/stage-0.13.1.png) · [Retry a failed reservation](docs/reserve-0.13.1.png)
 
 A fresh profile keeps the Windows desktop icons visible and leaves Stage Manager and desktop zones off. The dock and the top bar have separate switches. Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [desktop automation guide](docs/desktop-agent.md) in Chinese.
 

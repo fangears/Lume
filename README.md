@@ -2,7 +2,11 @@
 
 面向 `Windows 10/11`（微软桌面操作系统）64 位版的原生桌面工具。用主屏程序坞打开应用，在每块屏幕的侧栏切换窗口，按分区整理桌面文件并保留原路径。
 
-**当前源码 0.13.1**　[试用和恢复指南](docs/desktop-0.13.md) · [浅色应用菜单](docs/task-menu.png) · [深色应用菜单](docs/task-menu-night.png) · [智能体整理桌面](docs/desktop-agent.md) · [English guide](README.en.md)
+**当前源码 0.14.0**　[试用和升级指南](docs/desktop-0.14.md) · [桌面恢复](docs/desktop-0.13.md) · [浅色应用菜单](docs/task-menu.png) · [深色应用菜单](docs/task-menu-night.png) · [智能体整理桌面](docs/desktop-agent.md) · [English guide](README.en.md)
+
+单击程序坞中开始菜单右边的**调度中心**，摊开当前桌面的全部窗口。右击图标[分别设置两组快捷键](docs/mission-keys-0.14.png)。默认按 `Ctrl + Alt + ↑`（摊开所有应用）或 `Ctrl + Alt + ↓`（摊开当前应用）。程序坞空白处显示桌面，运行中的应用保留白点，手动最小化时窗口向对应的还原图标收拢。拖动分区标题即可移动，四边四角均可调整大小。
+
+[观看十秒演示](docs/mission-0.14.mp4) · [查看调度中心](docs/mission-0.14.png)
 
 回到桌面后，点顶栏左端的微光图标打开设置。窗口打开时可从程序坞和台前调度切换，关闭后只保留后台服务。更新后会逐屏复核侧栏预留。[桌面与叠放预览](docs/stage-0.13.1.png) · [预留失败时重试](docs/reserve-0.13.1.png)
 

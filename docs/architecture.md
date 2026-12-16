@@ -21,13 +21,23 @@
 
 ## 程序坞
 
-主屏程序坞保留资源管理器、开始菜单、下载和回收站。分隔线左侧的应用常驻，运行区默认汇总各屏幕和虚拟桌面的应用。拖动可排序或跨线更改常驻状态。手动最小化的本桌面窗口按窗口单列，悬停后才注册[系统预览](../src/DockPreview.cpp)。[底部空白热区](../src/DockSurfaces.cpp)只覆盖已预留区域。最左端打开系统任务视图，两侧空白显示桌面。
+主屏程序坞保留资源管理器、开始菜单和调度中心。末端有下载和回收站，窄屏时隐藏下载。分隔线左侧的应用常驻，运行区默认汇总各屏幕和虚拟桌面的应用。拖动可排序或跨线更改常驻状态。运行标记按应用计算，后台窗口和台前调度收起的窗口也保留白点。手动最小化的本桌面窗口另按窗口单列，悬停后才显示[系统预览](../src/DockPreview.cpp)。[两侧空白](../src/DockSurfaces.cpp)覆盖已预留区域，和程序坞内部的空隙一样用于显示桌面。
+
+[神奇效果](../src/Genie.cpp)依赖连续两次窗口快照，核对窗口、进程、最小化状态与收起来源。由台前调度或显示桌面引起的收窗不进入该动画。源画面沿水平方向分段，按曲线弧长分配采样密度，跟踪单窗还原图标的位置。目标改变、应用关闭或提前还原时重新定位或释放合成资源。远程会话、系统关闭动画或无法预览时直接使用系统行为。
 
 [应用菜单服务](../Services/TaskbarMenu.cpp)只在右击时查找按钮，核对外壳进程、应用标识及窗口关系，再请求[系统菜单](https://learn.microsoft.com/en-us/windows/win32/api/uiautomationclient/nf-uiautomationclient-iuiautomationelement3-showcontextmenu)。响应期间切换目标会取消请求。系统未确认弹出或按住 `Shift`（上档键）时，使用[微光菜单](../src/TaskMenu.cpp)。根据应用能力展示启动任务、窗口、程序坞固定和关闭操作。应用标识可靠且系统允许使用历史记录时，可从[应用文档列表](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-iapplicationdocumentlists)读取最近或常用文档。仅接受已核验的本地普通文件。系统固定与程序坞固定分别管理。
 
 用户选择其他虚拟桌面的窗口时，程序会再次核对进程、窗口归属和桌面顺序，再向系统请求激活选中的窗口。是否切换及完成时间由系统决定。遇到窗口失效或桌面变更会重新获取列表，保留原有窗口位置。
 
 按下后移动达到 5 个逻辑像素才会开始拖动。相邻图标从当前位置滑向新位置，浮动图标仅在角标或缩放比例变化时重绘。拖动时始终显示常驻区与运行区之间的分隔线，只临时隐藏下载区的分隔线。圆角空位标出落点，增减角标提示常驻状态的变化。反向跨区按当前可见边界判断，预留 3 个逻辑像素的回差，指针不动时保持分组。松手后提交排序。移出有效区域或按退出键可取消。程序坞和台前调度分别维护图标顺序和最近使用顺序。
+
+## 调度中心
+
+[入口和快捷键](../src/MissionActions.cpp)独立于台前调度。改键通过 [`RegisterHotKey`（注册系统级快捷键）](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-registerhotkey)先申请新组合，成功后才释放旧组合。启动时被占用的组合在设置中标记为不可用。
+
+[预览层](../src/MissionControl.cpp)打开前刷新窗口快照，用前台应用身份筛选同一虚拟桌面的窗口。每块屏幕使用独立的顶层窗口，只为当前页向 [`DWM`（桌面窗口管理器）注册缩略图](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmregisterthumbnail)。[布局](../src/MissionLayout.cpp)根据宽高比选择行列数，最多每屏每页 60 张。一次超过 18 个窗口时直接排好，减少连续绘制。
+
+预览时暂缓台前调度和主界面重绘，窗口关闭时取消按压并重排。选中后再次核对进程、线程、窗口与桌面归属，去重对应的侧栏转场。取消时只归还焦点。若用户已切换到外部应用，则让新应用继续保持前台。
 
 ## 桌面分区
 
@@ -39,7 +49,7 @@
 
 分区坐标从顶栏下沿开始。宽度超过 840 个逻辑像素时顶部留 14，否则留 12。管理工具栏仅在显示期间推开分区，不把临时位置写回布局。缺少 `ZoneTop`（顶边布局标记）的旧配置中，手动分区纵坐标恰为 80 时按贴顶迁移。
 
-拖动标题移动分区，拖动右下角调整大小。靠近相邻分区时[自动对齐](zone-snap.png)，通常留出 14 个逻辑像素的间距。继续拖动可脱离吸附，按退出键可取消。[吸附逻辑](../src/ZoneSnap.cpp)只在拖动开始时读取一遍可见邻居的位置，叠放时只计算标题高度。松手后按列查找可用空间，保留未被主动覆盖的邻居位置。选择“自动排列所有分区”可重新启用完整自动布局。
+拖动标题移动分区，拖动展开分区的四边或四角调整大小，保持对边不动。靠近相邻分区时[自动对齐](zone-snap.png)，通常留出 14 个逻辑像素的间距。继续拖动可脱离吸附，按退出键可取消。[吸附逻辑](../src/ZoneSnap.cpp)只在拖动开始时读取一遍可见邻居的位置，叠放时只计算标题高度。松手后按列查找可用空间，保留未被主动覆盖的邻居位置。选择“自动排列所有分区”可重新启用完整自动布局。
 
 右击标题、空白处或点“…”打开分区菜单。右击文件时可在“所在分区”里找到同一组操作。“桌面分区设置…”会打开独立设置窗口并定位到分区页。设置页、管理栏和分区菜单共用[命名框](../src/ZoneNameView.h)，[新建](zone-new.png)和[重命名](zone-rename.png)时在发起操作的屏幕上居中。重复点击会找回同一窗口，保留输入和光标。名称为空时禁用确认。
 
@@ -110,6 +120,8 @@
 
 ## 检查与复现
 
+0.14.0 增加[调度中心布局](../tests/MissionTests.cpp)、[预览层实窗交互](../tests/MissionLifecycle.cpp)和[最小化动效](../tests/GenieTests.cpp)检查。覆盖不同屏幕与缩放、按应用筛选、列表重排、多屏选择、动效中断与资源释放。[本版指南](desktop-0.14.md)说明操作和验证范围。命令行参数 `--mission`（生成调度中心示例）使用与主程序相同的布局和收束轨迹。
+
 0.13.0 新增[任务栏菜单](../tests/TaskbarMenuTests.cpp)、[工作区模拟](../tests/BarSpaceSimulation.cpp)、[台前调度实窗](../tests/StageLifecycle.cpp)、[保护进程](../tests/ShellLifecycle.cpp)和[整理计划](../tests/DesktopPlanTests.cpp)检查。实窗和异常终止测试使用隔离桌面及测试进程。[试用指南](desktop-0.13.md)列出实机复核场景和限制。
 
 运行根目录的[构建脚本](../build.ps1)会执行核心、虚拟桌面隔离、面板、程序坞交互和工作区几何测试。[三桌面模拟](../tests/VirtualDesktopIsolation.cpp)覆盖窗口归属、桌面重排、失效点击和拒绝激活。[核心测试](../tests/CoreTests.cpp)含桌面归属、分屏、动效、托盘资源及菜单范围。[面板测试](../tests/PanelInteractions.cpp)使用离屏窗口检查设置入口、反复开关、常驻状态保存、键盘、滚轮、弹层互斥和菜单构造，替换前台激活及菜单弹出，不操作第三方程序。[程序坞交互测试](../tests/DockInteraction.cpp)在独立桌面以四种缩放比例验证拖动、取消、保存、重新加载和单击启动测试程序。连接多屏时还会在两个屏幕间交替激活测试窗口，检查最小化和还原后的侧栏。静默启动测试在独立桌面启动子进程，验证命名框可见、可输入、重复点击后的恢复、创建后置前，以及外观切换和保存重载。测试还会核对各屏左右边缘的指针命中、跨屏取消和展开后的卡片位置。
@@ -136,6 +148,7 @@ cmake --build build --config Release --parallel --target LumeGestures LumeRender
 .\build\Release\LumeRender.exe .\build\control-sample.png 144 0 1
 .\build\Release\LumeSettingsRender.exe .\build\settings
 .\build\Release\LumeDemo.exe .\build\sample.mp4
+.\build\Release\LumeDemo.exe .\build\mission.mp4 --mission
 .\build\Release\LumeVisualCheck.exe --bench
 .\build\Release\LumeVisualCheck.exe --double
 .\build\Release\LumeVisualCheck.exe --rapid
