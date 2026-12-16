@@ -23,12 +23,6 @@ void App::Press(Surface& s,POINT p) {
     drag_.button=b;
     if (dock && ClientToScreen(s.hwnd,&p)) drag_.point=p;
     else GetCursorPos(&drag_.point);
-    drag_.initial=s.layout.bounds;
-    if (s.view==View::Zone) {
-        auto& z=model_.zones.at(s.layout.zone);
-        drag_.placement=z.placement;
-        if (z.folded) drag_.initial.h=z.placement.h?z.placement.h:146;
-    }
     if (b.action==Action::File) {
         drag_.path=model_.files[b.index].path;
         model_.selectedFile=drag_.path;
@@ -118,19 +112,23 @@ void App::DragMotion(POINT p) {
         drag_.target=target;
         SetCursor(LoadCursorW(nullptr,target?IDC_HAND:IDC_NO));
     } else {
-        auto box=drag_.initial;
-        if (action==Action::Resize) {box.w+=dx;box.h+=dy;}
-        else {box.x+=dx;box.y+=dy;}
-        auto& z=model_.zones.at(s.layout.zone);
-        z.placement=model_.ClampZone(box);
+        if (!drag_.snap) {
+            auto snap=std::make_unique<ZoneSnap>(model_,s.layout,action==Action::Resize);
+            for (const auto& [id,other]:zones_)
+                if (other.get()!=&s && IsWindowVisible(other->hwnd)) snap->Include(other->layout);
+            drag_.snap=std::move(snap);
+        }
+        const auto box=drag_.snap->Preview(dx,dy);
+        SetCursor(LoadCursorW(nullptr,action==Action::Resize?IDC_SIZENWSE:IDC_SIZEALL));
+        if (s.layout.bounds==box) return;
         if (action==Action::Move) {
-            RECT r=z.placement.pixels(dpi_);
+            s.layout.bounds=box;
+            const RECT r=box.pixels(dpi);
             SetWindowPos(s.hwnd,active_?HWND_TOPMOST:HWND_TOP,work_.left+r.left,work_.top+r.top,
                          0,0,SWP_NOACTIVATE|SWP_NOSIZE);
             // 移动即时跟手，同一帧内的多次移动只更新一次壁纸取色。
             if (model_.zoneStyle==ZoneStyle::Frosted && palette_.transparent) clock_.Request();
-        } else Position(s,model_.ZoneView(z,z.placement));
-        SetCursor(LoadCursorW(nullptr,action==Action::Resize?IDC_SIZENWSE:IDC_SIZEALL));
+        } else Position(s,model_.ZoneView(model_.zones.at(s.layout.zone),box));
     }
 }
 
@@ -171,11 +169,9 @@ void App::EndDrag(bool cancel) {
                            item.processId==pid && !IsIconic(item.handle) && IsWindowVisible(item.handle);
                 })) SetForegroundWindow(drag.previous);
         }
-    } else if (drag.moved && (action==Action::Move || action==Action::Resize)) {
-        if (cancel) {
-            model_.zones.at(s.layout.zone).placement=drag.placement;
-            RenderZones();
-        } else Changed();
+    } else if (drag.snap) {
+        if (drag.snap->Finish(model_,cancel)) Changed();
+        else RenderZones();
     } else if (!cancel && drag.moved && drag.target) {
         if (action==Action::File && model_.Assign(drag.path,drag.target)) Changed();
         if (action==Action::Switch) SwitchTo(s,drag.button.index,drag.button.box,true);
@@ -194,7 +190,7 @@ void App::Release(Surface& s,POINT p) {
             POINT release=p;
             if (ClientToScreen(s.hwnd,&release)) DragMotion(release);
             if (drag_.source!=&s) return;
-        } else if (drag_.moved) {
+        } else if (drag_.moved || drag_.button.action==Action::Move || drag_.button.action==Action::Resize) {
             POINT release{};
             if (GetCursorPos(&release)) DragMotion(release);
         }

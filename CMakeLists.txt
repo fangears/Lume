@@ -10,7 +10,7 @@ add_library(core STATIC Services/DesktopService.cpp Services/WindowService.cpp S
   Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/TrayRegistration.cpp
   src/Model.cpp src/Zones.cpp src/Motion.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
-  src/Paint.cpp src/ZoneMaterial.cpp src/TopPanels.cpp src/ContextMenu.cpp src/SettingsView.cpp)
+  src/Paint.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/ContextMenu.cpp src/SettingsView.cpp)
 set_source_files_properties(src/SettingsView.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
 set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION=\"${PROJECT_VERSION}\"")
 target_include_directories(core PUBLIC .)
@@ -24,7 +24,7 @@ install(TARGETS Lume RUNTIME DESTINATION .)
 include(CTest)
 if(BUILD_TESTING)
   add_executable(LumeTests tests/CoreTests.cpp tests/VirtualDesktopTests.cpp tests/StageManagerTests.cpp tests/ZoneSortTests.cpp
-    tests/DockMotionTests.cpp tests/TransitionTests.cpp tests/GlassSourceTests.cpp
+    tests/DockMotionTests.cpp tests/TransitionTests.cpp tests/GlassSourceTests.cpp tests/ZoneSnapTests.cpp
     tests/DockGlassTests.cpp tests/FrameClockTests.cpp tests/ScreenLayoutTests.cpp tests/StageViewTests.cpp
     tests/TopPanelTests.cpp tests/ContextMenuTests.cpp tests/TrayServiceTests.cpp tests/DockTargetTests.cpp tests/DockReorderTests.cpp)
   set_property(TARGET LumeTests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)

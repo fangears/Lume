@@ -36,6 +36,7 @@ WindowItem Window(size_t n) {
 
 void TestVirtualDesktops();
 void TestStageManager();
+void TestZoneSnap();
 
 void Layouts() {
     Model m;
@@ -181,6 +182,7 @@ void TestZoneSort();
 void ZoneSettings() {
     TestZoneSort();
     AdjacentZones();
+    TestZoneSnap();
     namespace fs=std::filesystem;
     Model model;
     model.files={{L"样品 1.txt",L"样品",L"文档",{}},{L"测试",L"测试",L"文件夹",{}}};

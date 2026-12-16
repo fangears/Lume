@@ -7,6 +7,7 @@
 #include "SettingsView.h"
 #include "FrameClock.h"
 #include "StageView.h"
+#include "ZoneSnap.h"
 #include "Services/StageManager.h"
 #include "Services/ShellVisibility.h"
 #include "Services/BarSpace.h"
@@ -152,7 +153,6 @@ private:
     struct Drag {
         Surface* source{};
         Button button;
-        Box initial,placement;
         POINT point{};
         bool moved{};
         int target{};
@@ -160,6 +160,7 @@ private:
         HIMAGELIST icon{};
         std::unique_ptr<DockReorder> dock;
         std::unique_ptr<DockGhost> ghost;
+        std::unique_ptr<ZoneSnap> snap;
         HWND previous{};
     } drag_;
 
