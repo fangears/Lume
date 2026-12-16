@@ -1,5 +1,6 @@
 #include "ShellVisibility.h"
 #include "ShellOwnership.h"
+#include "Dpi.h"
 #include <dwmapi.h>
 
 #include <memory>
@@ -122,7 +123,7 @@ struct InsetChange {
             FAILED(DwmGetWindowAttribute(h,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) || cloaked ||
             !GetWindowRect(h,&rect)) return TRUE;
         const auto& area=change.before;
-        const int tolerance=MulDiv(16,static_cast<int>(GetDpiForWindow(h)),96);
+        const int tolerance=MulDiv(16,static_cast<int>(dpi::Window(h)),96);
         if (std::abs(rect.left-area.left)>tolerance || std::abs(rect.right-area.right)>tolerance ||
             std::abs(rect.top-area.top)>tolerance || std::abs(rect.bottom-area.bottom)>tolerance) return TRUE;
         const LONG left=rect.left+change.leftDelta,right=rect.right+change.rightDelta;
@@ -169,7 +170,7 @@ bool SetInset(HWND bar,HMONITOR screen,LONG pixels,bool right=false) {
 // 更换屏幕排列时仍以当前屏幕为准。无配置写入，无全局设置广播。
 bool SecondaryBar(HWND window, MONITORINFO& info, RECT& bar) {
     const auto monitor=MonitorFromWindow(window,MONITOR_DEFAULTTONULL);
-    const int dpi=static_cast<int>(GetDpiForWindow(window));
+    const int dpi=static_cast<int>(lume::dpi::Window(window));
     if (!monitor || !dpi || !ClassIs(window,L"Shell_SecondaryTrayWnd") ||
         !GetMonitorInfoW(monitor,&info) || (info.dwFlags&MONITORINFOF_PRIMARY) ||
         !GetWindowRect(window,&bar)) return false;
