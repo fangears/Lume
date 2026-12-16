@@ -49,4 +49,4 @@ Get-Content -LiteralPath .\SHA256SUMS.txt
 
 [台前调度与程序坞的实现](docs/animations.md) · [本机性能记录（0.5.0）](docs/performance.md) · [构建与测试](docs/architecture.md#构建和打包) · [反馈问题](https://github.com/fangears/Lume/issues)
 
-© 2026 fangears · [`Apache-2.0`（阿帕奇许可证 2.0 版）](LICENSE)
+[Code signing policy（代码签名政策）](docs/code-signing.md) · [隐私说明](docs/privacy.md) · © 2026 fangears · [`Apache-2.0`（阿帕奇许可证 2.0 版）](LICENSE)

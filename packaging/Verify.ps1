@@ -58,7 +58,11 @@ function Test-LumePackage {
         $env:TEMP = $scratch
         $env:TMP = $scratch
         Assert-LumeTest ((Get-LumeHash $portable) -eq (Get-LumeHash $payload)) '快捷版和原程序内容不一致。'
-        Assert-LumeTest ([Diagnostics.FileVersionInfo]::GetVersionInfo($setup).FileVersion -eq $version) '正式安装包文件版本不匹配。'
+        foreach ($item in $portable, $setup) {
+            $metadata = [Diagnostics.FileVersionInfo]::GetVersionInfo($item)
+            Assert-LumeTest ($metadata.ProductName -ceq 'Lume' -and $metadata.ProductVersion -ceq $version -and
+                $metadata.FileVersion -ceq $version) '程序和安装包的产品名称与版本必须一致。'
+        }
         $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($setup))
         Assert-LumeTest ($binary -match '<requestedExecutionLevel\s+level="asInvoker"') '安装程序请求了额外权限。'
         Copy-Item -LiteralPath $portable -Destination $legacy
