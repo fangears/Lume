@@ -11,8 +11,16 @@ $root = Split-Path -Parent $PSScriptRoot
 if (!$PayloadPath) { $PayloadPath = Join-Path $root 'dist\Lume.exe' }
 if (!(Test-Path -LiteralPath $PayloadPath -PathType Leaf)) { throw '未找到待打包的主程序，请先构建。' }
 $payload = (Get-Item -LiteralPath $PayloadPath).FullName
+$managed = !$OutputDirectory
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'dist\release' }
 $output = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
+if ($managed) {
+    foreach ($dir in $output, (Split-Path -Parent $output)) {
+        if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "默认发布目录包含链接，停止替换 $dir"
+        }
+    }
+}
 $packaging = Join-Path $root 'packaging'
 $license = Join-Path $root 'LICENSE'
 $notice = Join-Path $root 'NOTICE'
@@ -77,6 +85,7 @@ $checksums = Join-Path $stage 'SHA256SUMS.txt'
 try {
     Copy-Item -LiteralPath $payload -Destination $portable
     New-LumeSetup -Source $portable -Version $version -Destination $setup
+    . (Join-Path $packaging 'Publish.ps1')
     if ($Verify) {
         . (Join-Path $packaging 'Verify.ps1')
         Test-LumePackage
@@ -86,13 +95,10 @@ try {
         "$digest  $([IO.Path]::GetFileName($path))"
     }
     [IO.File]::WriteAllLines($checksums, [string[]]$lines, [Text.Encoding]::ASCII)
-    foreach ($path in $portable, $setup, $checksums) {
-        $destination = Join-Path $output ([IO.Path]::GetFileName($path))
-        Move-Item -LiteralPath $path -Destination $destination -Force -PassThru | Select-Object FullName, Length
-    }
+    Publish-LumeFiles -Directory $output -Files $portable,$setup,$checksums -Managed:$managed
 } finally {
     foreach ($path in $portable, $setup, $checksums) {
         if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
     }
-    [IO.Directory]::Delete($stage)
+    if (!(Get-ChildItem -LiteralPath $stage -Force)) { [IO.Directory]::Delete($stage) }
 }

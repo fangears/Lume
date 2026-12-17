@@ -1,7 +1,7 @@
 ﻿# 由 tools\Package.ps1 -Verify 调用。仅运行另行编译的验证安装包，不启动微光。
 function Test-LumePackage {
     $id = [guid]::NewGuid().ToString('N')
-    $parent = [IO.Directory]::CreateDirectory((Join-Path $root 'build-package6')).FullName
+    $parent = $stage
     $case = Join-Path $parent "verify-$id"
     $location = Join-Path $case 'Installed'
     $programs = Join-Path $case 'Programs'
@@ -28,6 +28,39 @@ function Test-LumePackage {
     }
     function Get-LumeHash([string]$Path) {
         return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    }
+    function Test-LumeReleaseFiles {
+        $directory = [IO.Directory]::CreateDirectory((Join-Path $case 'release')).FullName
+        $source = [IO.Directory]::CreateDirectory((Join-Path $case 'input')).FullName
+        $names = 'Lume-0.0.2-Portable-x64.exe', 'Lume-0.0.2-Setup-x64.exe', 'SHA256SUMS.txt'
+        $inputs = foreach ($name in $names) { Join-Path $source $name }
+        $old = Join-Path $directory 'Lume-0.0.1-Portable-x64.exe'
+        $changed = Join-Path $directory 'Lume-0.0.1-Setup-x64.exe'
+        $other = Join-Path $directory 'notes.txt'
+        $manifest = Join-Path $directory 'SHA256SUMS.txt'
+        foreach ($file in $old, $changed, $other) { [IO.File]::WriteAllText($file, 'old') }
+        $hash = Get-LumeHash $old
+        [IO.File]::WriteAllLines($manifest, [string[]]@(
+            "$hash  Lume-0.0.1-Portable-x64.exe", "$hash  Lume-0.0.1-Setup-x64.exe", "$hash  notes.txt"))
+        [IO.File]::WriteAllText($changed, 'edited')
+        $before = Get-LumeHash $manifest
+
+        # 第二件文件缺失，模拟替换到一半失败。上一套程序与清单必须恢复。
+        [IO.File]::WriteAllText($inputs[0], 'new')
+        $failed = $false
+        try { Publish-LumeFiles -Directory $directory -Files $inputs -Managed | Out-Null }
+        catch { $failed = $true }
+        Assert-LumeTest ($failed -and (Get-LumeHash $manifest) -eq $before -and (Get-LumeHash $old) -eq $hash -and
+            !(Test-Path -LiteralPath (Join-Path $directory $names[0]))) '打包失败未恢复前一版。'
+        foreach ($managed in $false, $true, $true) {
+            foreach ($inputFile in $inputs) { [IO.File]::WriteAllText($inputFile, 'new') }
+            if (!$managed) { Copy-Item -LiteralPath $manifest -Destination $inputs[2] -Force }
+            Publish-LumeFiles -Directory $directory -Files $inputs -Managed:$managed | Out-Null
+            Assert-LumeTest ((Test-Path -LiteralPath $old) -ne $managed -and
+                [IO.File]::ReadAllText($changed) -ceq 'edited' -and (Get-LumeHash $other) -eq $hash -and
+                @(Get-ChildItem -LiteralPath $directory -File).Count -eq (6-[int]$managed) -and
+                !(Get-ChildItem -LiteralPath $source -Force)) '重复打包有残留，或误删了保留文件。'
+        }
     }
     function Confirm-LumeInstall([string]$Expected, [string]$Image) {
         $entry = Get-ItemProperty -LiteralPath $key
@@ -68,6 +101,7 @@ function Test-LumePackage {
         foreach ($path in $location, $programs, $scratch) { [void][IO.Directory]::CreateDirectory($path) }
         $env:TEMP = $scratch
         $env:TMP = $scratch
+        Test-LumeReleaseFiles
         Assert-LumeTest ((Get-LumeHash $portable) -eq (Get-LumeHash $payload)) '快捷版和原程序内容不一致。'
         foreach ($item in $portable, $setup) {
             $metadata = [Diagnostics.FileVersionInfo]::GetVersionInfo($item)
