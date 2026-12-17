@@ -133,7 +133,11 @@ constexpr auto IsWindowEnabled=[](HWND h) { return Data(h).enabled; };
 constexpr auto IsIconic=[](HWND h) { return Data(h).minimized; };
 constexpr auto GetLastActivePopup=[](HWND h) { return Handle(Data(h).popup); };
 constexpr auto MonitorFromWindow=[](HWND,DWORD) { return reinterpret_cast<HMONITOR>(UINT_PTR{123}); };
-constexpr auto OpenProcess=[](DWORD,BOOL,DWORD) -> HANDLE { return nullptr; };
+int childReads{};
+constexpr auto OpenProcess=[](DWORD,BOOL,DWORD pid) -> HANDLE {
+    if (pid==samples[14].pid) ++childReads;
+    return nullptr;
+};
 constexpr auto GetClassLongPtrW=[](HWND,int) { return ULONG_PTR{}; };
 constexpr auto SetForegroundWindow=[](HWND h) { ++requests; focused=Number(h); return allowed; };
 constexpr auto ShowWindowAsync=[](HWND h,int command) {
@@ -243,6 +247,18 @@ int main() {
     Check(std::ranges::find(others,item.handle,&WindowItem::handle)!=others.end());
     service.Snapshot();
     Check(!service.ActivateOther(item) && !focused);
+    // 宿主先显示而应用子窗口延后创建。应用到达后只更新一次身份和图标，
+    // 旧快照仍持有自己的图标，不能让宿主图标永久占用卡片。
+    WindowService hosted;
+    samples[1].name=L"ApplicationFrameWindow";
+    const auto count=childReads;
+    const auto emptyFrame=hosted.Snapshot();
+    Check(hosted.Snapshot()==emptyFrame && childReads==count);
+    samples[1].child=14;
+    const auto childReady=hosted.Snapshot();
+    Check(childReads==count+1 && childReady.front().icon!=emptyFrame.front().icon);
+    Check(hosted.Snapshot()==childReady && childReads==count+1);
+    samples[1].child=0;
     // 两扇文件夹共享进程。切换时标题交替清空，入口和各自的最后有效标题必须独立。
     WindowService folders;
     samples[1].name=samples[5].name=L"CabinetWClass";

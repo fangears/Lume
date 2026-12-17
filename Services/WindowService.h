@@ -98,7 +98,7 @@ private:
         std::wstring appName, exePath, appId, lastTitle;
         GUID desktopId{};
         std::shared_ptr<HICON__> icon;
-        bool seen{},genericIcon{};
+        bool seen{},genericIcon{},awaitHosted{};
         bool wasActive{},wasMinimized{},customIcon{};
         std::array<int,2> lastSize{};
         ULONGLONG iconTicket{},lastIconCheck{};

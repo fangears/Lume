@@ -18,6 +18,9 @@ struct Resource {
 // 单独校验应用通过任务栏声明的资源。校验期间不访问文件、展开变量或解析快捷方式。
 std::optional<Resource> Resolve(std::wstring_view image,std::wstring_view value,std::wstring_view localData);
 
+// 仅接受实际进程路径或系统核实的包身份，不能传入窗口标题和窗口自报的分组标识。
+Icon SystemSettings(std::wstring_view image,std::wstring_view appId);
+
 struct Request {
     HWND window{};
     DWORD pid{},thread{};
@@ -25,9 +28,10 @@ struct Request {
     std::wstring image;
     Icon previous;
     bool needDefault{};
+    std::wstring appId;
 };
 
-enum class Source { None, Executable, Window, Taskbar };
+enum class Source { None, Executable, Window, Taskbar, Package };
 struct Result {
     HWND window{};
     DWORD pid{},thread{};

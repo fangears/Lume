@@ -110,6 +110,22 @@ Icon Extract(const std::wstring& path,int index) {
     return Icon(icon,DestroyIcon);
 }
 
+// 系统设置可执行文件内的旧图标带蓝色底板。读取设置包为任务栏提供的透明齿轮。
+Icon SettingsLogo(const std::wstring& path) {
+    if (!LocalFile(path,true)) return {};
+    const auto file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_DELETE,nullptr,
+                                OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    if (file==INVALID_HANDLE_VALUE) return {};
+    std::unique_ptr<void,decltype(&CloseHandle)> close(file,CloseHandle);
+    LARGE_INTEGER length{};
+    if (!GetFileSizeEx(file,&length) || length.QuadPart<8 || length.QuadPart>4*1024*1024) return {};
+    std::vector<BYTE> bytes(length.LowPart);
+    DWORD read{};
+    if (!ReadFile(file,bytes.data(),length.LowPart,&read,nullptr) || read!=length.LowPart) return {};
+    const auto icon=CreateIconFromResourceEx(bytes.data(),read,TRUE,0x30000,iconSize,iconSize,LR_DEFAULTCOLOR);
+    return icon?Icon(icon,DestroyIcon):Icon{};
+}
+
 Icon TaskbarIcon(const Request& job) {
     if (job.image.empty()) return {};
     Microsoft::WRL::ComPtr<IPropertyStore> store;
@@ -179,8 +195,9 @@ bool Current(const Request& job) {
 Result Load(const Request& job) {
     Result result{job.window,job.pid,job.thread,job.ticket};
     if (!Current(job)) return result;
-    auto icon=TaskbarIcon(job);
-    if (icon) result.source=Source::Taskbar;
+    auto icon=SystemSettings(job.image,job.appId);
+    if (icon) result.source=Source::Package;
+    else if ((icon=TaskbarIcon(job))) result.source=Source::Taskbar;
     else if ((icon=Provided(job.window))) result.source=Source::Window;
     else if (job.needDefault && LocalFile(job.image,false) && (icon=Extract(job.image,0)))
         result.source=Source::Executable;
@@ -189,6 +206,26 @@ Result Load(const Request& job) {
     return result;
 }
 } // namespace
+
+Icon SystemSettings(Text image,Text appId) {
+    constexpr Text suffix=LR"(\ImmersiveControlPanel\SystemSettings.exe)";
+    constexpr Text package=L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+    const bool verified=Equal(appId,package);
+    if (!verified && !Ends(image,suffix)) return {};
+    wchar_t windows[MAX_PATH]{};
+    const auto length=GetSystemWindowsDirectoryW(windows,MAX_PATH);
+    if (!length || length>=MAX_PATH) return {};
+    if (!verified && !Equal(image.substr(0,image.size()-suffix.size()),Text(windows,length))) return {};
+    // 包资源固定，最小化或重新聚焦时直接复用，避免反复解码和重建图集。
+    static const Icon gear=[&]() -> Icon {
+        const auto root=std::wstring(windows,length)+LR"(\ImmersiveControlPanel\images\)";
+        for (const auto* file:{L"logo.targetsize-256_altform-unplated.png",
+                               L"logo.targetsize-96_altform-unplated.png",L"logo.png"})
+            if (auto logo=SettingsLogo(root+file)) return logo;
+        return {};
+    }();
+    return gear;
+}
 
 std::optional<Resource> Resolve(Text image,Text value,Text localData) {
     const auto comma=value.rfind(L',');

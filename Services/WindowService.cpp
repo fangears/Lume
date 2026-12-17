@@ -185,8 +185,12 @@ BOOL CALLBACK FindHostedApp(HWND child, LPARAM data) {
     wchar_t name[64];
     if (GetClassNameW(child, name, static_cast<int>(std::size(name))) &&
         std::wstring_view(name) == L"Windows.UI.Core.CoreWindow") {
-        *reinterpret_cast<DWORD*>(data) = ProcessId(child);
-        return FALSE;
+        auto& app=*reinterpret_cast<DWORD*>(data);
+        const auto pid=ProcessId(child);
+        if (pid && pid!=app) {
+            app=pid;
+            return FALSE;
+        }
     }
     return TRUE;
 }
@@ -201,7 +205,7 @@ bool OtherAppWindow(HWND window, std::wstring_view name, DWORD pid) {
                !(ex & WS_EX_NOREDIRECTIONBITMAP);
     }
     if (name != L"ApplicationFrameWindow") return true;
-    DWORD child{};
+    DWORD child=pid;
     EnumChildWindows(window,FindHostedApp,reinterpret_cast<LPARAM>(&child));
     return child && child != pid;
 }
@@ -393,25 +397,32 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
         if (result.icon && GetWindowThreadProcessId(result.window,&pid)==result.thread && pid==result.pid) {
             entry.icon=std::move(result.icon);
             entry.genericIcon=false;
-            entry.customIcon=result.source!=window_icon::Source::Executable;
+            entry.customIcon=result.source==window_icon::Source::Window || result.source==window_icon::Source::Taskbar;
         }
     }
     for (auto& [handle, meta] : cache_) meta.seen = false;
     auto describe = [&](WindowItem& item) {
         auto it = cache_.find(item.handle);
-        if (it!=cache_.end() && (it->second.processId!=item.processId || it->second.threadId!=item.threadId))
-            cache_.erase(it);
+        DWORD appPid=item.processId;
+        if (it!=cache_.end()) {
+            const bool same=it->second.processId==item.processId && it->second.threadId==item.threadId;
+            // 宿主可能先于应用子窗口出现。应用就绪后连同旧图标请求编号一起丢弃宿主元数据。
+            if (same && it->second.awaitHosted)
+                EnumChildWindows(item.handle,FindHostedApp,reinterpret_cast<LPARAM>(&appPid));
+            if (!same || (appPid && appPid!=item.processId)) cache_.erase(it);
+        }
         auto& meta = cache_[item.handle];
         if (!meta.processId) {
             meta.processId = item.processId;
             meta.threadId = item.threadId;
-            DWORD appPid = item.processId;
             wchar_t name[64]{};
             GetClassNameW(item.handle, name, static_cast<int>(std::size(name)));
             if (FolderClass(name)) meta.lastTitle=L"文件资源管理器";
             if (BrowserClass(name)) meta.lastTitle=item.title;
-            if (std::wstring_view(name) == L"ApplicationFrameWindow")
+            if (std::wstring_view(name)==L"ApplicationFrameWindow" && appPid==item.processId) {
                 EnumChildWindows(item.handle, FindHostedApp, reinterpret_cast<LPARAM>(&appPid));
+                meta.awaitHosted=!appPid || appPid==item.processId;
+            }
             // 设置随窗口出现和消失。避免把常驻进程当作可固定、可重复启动的应用。
             if (item.isSettings) meta.appName=L"微光设置";
             else meta.exePath = ImagePath(appPid, meta.appId);
@@ -423,10 +434,13 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
                 if (dot != std::wstring::npos) meta.appName.resize(dot);
             }
             // 有异步图标服务时先显示窗口类的现成图标，避免在刷新时逐一读取程序文件。
-            auto icon=ReadIcon(item.handle,meta.exePath,local && !icons_);
-            meta.genericIcon=!icon;
-            if (!icon) icon=CopyIcon(LoadIconW(nullptr,IDI_APPLICATION));
-            if (icon) meta.icon.reset(icon,DestroyIcon);
+            if (!icons_ && !item.isSettings) meta.icon=window_icon::SystemSettings(meta.exePath,meta.appId);
+            if (!meta.icon) {
+                auto icon=ReadIcon(item.handle,meta.exePath,local && !icons_);
+                meta.genericIcon=!icon;
+                if (!icon) icon=CopyIcon(LoadIconW(nullptr,IDI_APPLICATION));
+                if (icon) meta.icon.reset(icon,DestroyIcon);
+            }
         }
         // 首次发现、进入最小化和重新聚焦时才复核，普通标题/位置通知不重复读盘。
         if (icons_ && !item.isSettings && !meta.iconTicket &&
@@ -437,7 +451,7 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
             if (thread && pid==item.processId) {
                 meta.iconTicket=++nextIconTicket_;
                 checks.push_back({item.handle,pid,thread,meta.iconTicket,meta.exePath,meta.icon,
-                                  !meta.lastIconCheck || meta.genericIcon || meta.customIcon});
+                                  !meta.lastIconCheck || meta.genericIcon || meta.customIcon,meta.appId});
                 meta.lastIconCheck=now;
             }
         }

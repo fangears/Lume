@@ -9,6 +9,8 @@
 #include <array>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <source_location>
 #include <stdexcept>
@@ -227,6 +229,53 @@ struct Window {
     ~Window() {DestroyWindow(handle);}
 };
 
+void systemSettings() {
+    wchar_t windows[MAX_PATH]{};
+    require(GetSystemWindowsDirectoryW(windows,MAX_PATH)!=0);
+    const auto dir=std::filesystem::path(windows)/L"ImmersiveControlPanel";
+    const auto image=(dir/L"SystemSettings.exe").wstring();
+    const auto fake=(std::filesystem::path(windows)/L"Other"/L"ImmersiveControlPanel"/L"SystemSettings.exe").wstring();
+    constexpr auto package=L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+    require(!SystemSettings(fake,{}));
+    require(!SystemSettings(L"SystemSettings.exe",{}));
+    require(!SystemSettings(L"",L"other_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"));
+    require(!SystemSettings(L"",L""));
+    const auto file=dir/L"images"/L"logo.targetsize-256_altform-unplated.png";
+    if (!std::filesystem::exists(file)) return;
+    std::ifstream input(file,std::ios::binary);
+    std::vector<BYTE> bytes(std::istreambuf_iterator<char>(input),{});
+    require(!bytes.empty());
+    Icon expected(CreateIconFromResourceEx(bytes.data(),DWORD(bytes.size()),TRUE,0x30000,128,128,LR_DEFAULTCOLOR),
+                  DestroyIcon);
+    const auto gear=pixels(expected.get());
+    Host host;
+    std::array<Window,3> frames;
+    std::vector<Request> jobs;
+    const auto own=LoadIconW(nullptr,IDI_WARNING);
+    for (auto& frame:frames) {
+        SendMessageW(frame.handle,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(own));
+        jobs.push_back({frame.handle,GetCurrentProcessId(),GetCurrentThreadId(),jobs.size()+1,{},{},true});
+    }
+    // 系统路径、系统确认的包身份均能覆盖宿主图标。第三方同名程序仍用自己的窗口图标。
+    jobs[0].image=image;
+    jobs[1].appId=package;
+    jobs[2].image=fake;
+    Microsoft::WRL::ComPtr<IPropertyStore> store;
+    require(SUCCEEDED(SHGetPropertyStoreForWindow(frames[2].handle,IID_PPV_ARGS(&store))) && store);
+    std::wstring claimed=package;
+    PROPVARIANT value{};
+    value.vt=VT_LPWSTR;
+    value.pwszVal=claimed.data();
+    require(SUCCEEDED(store->SetValue(PKEY_AppUserModel_ID,value)) && SUCCEEDED(store->Commit()));
+    host.queue.Submit(jobs);
+    const auto results=host.wait(jobs.size());
+    for (int i:{0,1}) {
+        require(results[i].source==Source::Package && pixels(results[i].icon.get())==gear);
+        require(results[i].icon==SystemSettings(image,{}));
+    }
+    require(results[2].source==Source::Window && pixels(results[2].icon.get())==pixels(own));
+}
+
 // 单张 32 位图标。只给右上角填不同颜色，模拟浏览器按账号登记图标文件。
 #pragma pack(push,2)
 struct ProfileIcon {
@@ -338,7 +387,7 @@ int main(int argc,char** argv) {
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
     if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 2;
-    try {paths();dockIcons();windows();taskbarResources();}
+    try {paths();dockIcons();systemSettings();windows();taskbarResources();}
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     CoUninitialize();
     SetThreadDesktop(previous);
