@@ -102,6 +102,7 @@ struct PanelTest {
         app.settings_=sample.path.wstring();
         app.space_.count=1;
         auto& m=app.model_;
+        m.stageMode=m.showZones=m.autoZones=false; // 离屏场景按顺序启用各模块。
         m.width=960;m.height=650;
         const int x=GetSystemMetrics(SM_XVIRTUALSCREEN)-5000;
         app.work_={x,80,x+MulDiv(m.width,dpi,96),80+MulDiv(m.height,dpi,96)};

@@ -287,6 +287,7 @@ void TestTopPanels() {
     batteryStatus();
     preferences();
     Model m;
+    m.stageMode=m.showZones=false;
     const auto l=ControlPanel(m);
     verify(l.buttons.size()==9);
     for (auto a:{Action::Close,Action::Settings,Action::Stage,Action::ZoneVisibility,Action::SystemBar,
