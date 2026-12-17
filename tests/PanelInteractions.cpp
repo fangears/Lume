@@ -3,6 +3,8 @@
 #include "src/App.h"
 #include "src/ZoneNameView.h"
 #include "Services/AutoStart.h"
+#include "Services/FileContextMenu.h"
+#include "src/FileRename.h"
 #include "IsolatedProfile.h"
 #include <objidl.h>
 #include <gdiplus.h>
@@ -26,6 +28,19 @@ bool selectSettings{};
 std::wstring chooseFirst;
 std::vector<std::wstring> choosePath;
 UINT settingsCommand{};
+FileMenuResult fileChoice=FileMenuResult::Unavailable;
+std::wstring filePath;
+int fileCalls{};
+FileMenuResult InspectFileMenu(HWND owner,const std::wstring& path,POINT) {
+    if (!IsWindow(owner)) return FileMenuResult::Failed;
+    ++fileCalls;
+    filePath=path;
+    return fileChoice;
+}
+std::wstring InspectFileRename(HWND,const std::wstring& path,RECT label,int dpi,const std::atomic_bool& canceled) {
+    if (IsRectEmpty(&label) || dpi<96 || canceled) return {};
+    return L"编辑后-"+path;
+}
 bool requestedName{};
 std::wstring launched;
 BOOL InspectLaunch(SHELLEXECUTEINFOW* info) {
@@ -88,9 +103,13 @@ struct SampleLayout {
 }
 #define SetForegroundWindow IgnoreFocus
 #define TrackPopupMenu InspectMenu
+#define ShowFileContextMenu InspectFileMenu
+#define RenameZoneFile InspectFileRename
 #define DialogBoxParamW InspectNameDialog
 #define ShellExecuteExW InspectLaunch
 #include "src/Actions.cpp"
+#undef RenameZoneFile
+#undef ShowFileContextMenu
 #undef ShellExecuteExW
 #undef DialogBoxParamW
 #undef SetForegroundWindow
@@ -443,7 +462,7 @@ struct PanelTest {
         expect(view.page==Page::Stage);
         view.Scroll(1000);
         view.wheel=20;
-        select(Action::File,{L"所在分区",L"桌面分区设置…"});
+        select(Action::None,{L"桌面分区设置…"});
         expect(app.settingsWindow_==window && view.page==Page::Zones && !view.scroll && !view.wheel &&
                view.focus==int(Page::Zones) && view.rows[view.focus].checked);
         app.OpenSettings();
@@ -456,6 +475,32 @@ struct PanelTest {
             expect(it!=buttons.end());
             return it->index;
         };
+        {
+            auto& surface=*app.zones_.at(id);
+            const auto item=first();
+            const auto path=m.files[item].path;
+            const auto r=std::ranges::find(surface.layout.buttons,Action::File,&Button::action)->box.pixels(app.dpi_);
+            const auto point=MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2);
+            const int before=fileCalls,custom=popupCalls;
+            for (auto result:{FileMenuResult::Canceled,FileMenuResult::Invoked,FileMenuResult::Rename}) {
+                fileChoice=result;
+                SendMessageW(surface.hwnd,WM_RBUTTONDOWN,MK_RBUTTON,point);
+                SendMessageW(surface.hwnd,WM_RBUTTONUP,0,point);
+                expect(filePath==path && m.selectedFile==path && !app.menuOpen_ && popupCalls==custom);
+            }
+            expect(app.input_.worker.joinable());
+            app.AcceptZoneName();
+            const auto renamed=L"编辑后-"+path;
+            expect(m.selectedFile==renamed && !m.assigned.contains(path) && m.assigned.at(renamed)==id);
+            m.assigned.erase(renamed);
+            m.assigned[path]=id;
+            SendMessageW(surface.hwnd,WM_RBUTTONDOWN,MK_RBUTTON,point);
+            std::swap(m.files[0],m.files[1]);
+            SendMessageW(surface.hwnd,WM_RBUTTONUP,0,point);
+            std::swap(m.files[0],m.files[1]);
+            expect(fileCalls==before+3 && popupCalls==custom);
+            fileChoice=FileMenuResult::Unavailable;
+        }
         select(Action::Move,{L"排序方式",L"修改时间"});
         expect(z.order==ZoneOrder{ZoneSort::Modified,true} && first()==1 && app.dirty_);
         select(Action::File,{L"所在分区",L"排序方式",L"升序（最早在前）"});
@@ -489,7 +534,7 @@ struct PanelTest {
         app.Save();
         expect(restored.Load(app.settings_) && restored.zones.at(3).merged &&
                restored.zones.at(id).files==m.zones.at(id).files);
-        select(Action::File,{L"所在分区",L"恢复自动分区",L"文档"});
+        select(Action::None,{L"恢复自动分区",L"文档"});
         expect(IsWindowVisible(app.zones_.at(3)->hwnd) && !m.zones.at(3).merged &&
                m.zones.at(3).files.size()==2 && !IsWindowVisible(app.zones_.at(id)->hwnd));
         app.Save();

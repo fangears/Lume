@@ -146,6 +146,7 @@ private:
         Action action{};
         std::uint64_t trayId{};
         CardTarget card;
+        std::wstring path;
     } rightPress_;
     bool trayDouble_{};
     unsigned trayClicks_{},trayDoubles_{},trayContexts_{},trayMisses_{},trayMenusPlaced_{};
@@ -201,8 +202,9 @@ private:
     unsigned names_{},shows_{},moves_{},focuses_{},cloaks_{};
     double hideMs_{},reservedMs_{};
     struct NameInput {
-        std::wstring text;
+        std::wstring text,file;
         std::atomic<HWND> dialog{};
+        std::atomic_bool finished{};
         std::atomic<bool> canceled{};
         std::thread worker;
         int id{};
@@ -359,6 +361,8 @@ private:
     void StackDownloads(bool show);
     void DownloadsReady();
     void ZoneName(int id=0);
+    void FileName(Surface&,const Button&);
+    bool FileMenu(Surface&,const Button&,POINT);
     void AcceptZoneName();
     static INT_PTR CALLBACK NameDialog(HWND,UINT,WPARAM,LPARAM);
     void Changed(bool layout=true);

@@ -2,6 +2,8 @@
 #include "TopPanels.h"
 #include "ContextMenu.h"
 #include "ZoneNameView.h"
+#include "Services/FileContextMenu.h"
+#include "FileRename.h"
 #include <commctrl.h>
 #include <shlobj.h>
 #include <shellapi.h>
@@ -210,9 +212,11 @@ void App::ZoneName(int id) {
         return;
     }
     if (id && !model_.zones.contains(id)) return;
+    input_.file.clear();
     input_.id=id;
     input_.aboveBoard=aboveBoard;
     input_.text=id?model_.zones.at(id).title:L"";
+    input_.finished=false;
     input_.canceled=false;
     const auto screen=MonitorFromWindow(GetActiveWindow(),MONITOR_DEFAULTTOPRIMARY);
     if (!StartWorker(input_.worker,[this,screen,dark=palette_.dark] {
@@ -223,12 +227,54 @@ void App::ZoneName(int id) {
         input_.dialog=nullptr;
         if (code!=IDOK) input_.text.clear();
         if (SUCCEEDED(hr)) OleUninitialize();
+        input_.finished=true;
         PostMessageW(board_.hwnd,WM_APP+11,0,0);
     })) NotifyProblem(L"暂时无法打开分区命名框，请稍后重试。");
 }
+void App::FileName(Surface& surface,const Button& b) {
+    if (closing_ || input_.worker.joinable() || surface.view!=View::Zone ||
+        b.action!=Action::File || size_t(b.index)>=model_.files.size()) return;
+    const auto owner=surface.hwnd;
+    const int dpi=surface.Scale(dpi_);
+    const auto& r=b.box;
+    auto label=Box{r.x+4,r.y+45,r.w-8,33}.pixels(dpi);
+    POINT origin{};
+    if (!ClientToScreen(owner,&origin)) return;
+    OffsetRect(&label,origin.x,origin.y);
+    input_.id=surface.layout.zone;
+    input_.file=model_.files[b.index].path;
+    input_.text.clear();
+    input_.finished=false;
+    input_.canceled=false;
+    if (!StartWorker(input_.worker,[this,owner,label,dpi] {
+        const auto hr=OleInitialize(nullptr);
+        input_.text=RenameZoneFile(owner,input_.file,label,dpi,input_.canceled);
+        if (SUCCEEDED(hr)) OleUninitialize();
+        input_.finished=true;
+        PostMessageW(board_.hwnd,WM_APP+11,0,0);
+    })) {
+        input_.file.clear();
+        NotifyProblem(L"暂时无法编辑文件名，请稍后重试。");
+    }
+}
+
 void App::AcceptZoneName() {
     if (!input_.worker.joinable() || input_.dialog) return;
     input_.worker.join();
+    if (!input_.file.empty()) {
+        const auto path=std::move(input_.file);
+        input_.file.clear();
+        if (!input_.text.empty() && !closing_) {
+            // 文件系统已经改名，手动指定的分区随同迁移。未指定的文件继续按类型归类。
+            if (auto entry=model_.assigned.extract(path); !entry.empty()) {
+                model_.assigned.insert_or_assign(input_.text,entry.mapped());
+                Changed(false);
+            }
+            if (model_.selectedFile==path) model_.selectedFile=input_.text;
+            if (watchingFiles_) ScanFiles();
+        }
+        return;
+    }
     if (input_.text.empty() || closing_) return;
     int id=input_.id;
     if (!id) id=model_.AddZone(input_.text);
@@ -334,6 +380,34 @@ void App::UseTray(int index,TrayGesture gesture,const Surface* source) {
     ScheduleTray();
 }
 
+bool App::FileMenu(Surface& s,const Button& b,POINT at) {
+    if (size_t(b.index)>=model_.files.size()) return true;
+    const auto path=model_.files[b.index].path;
+    const HWND host=s.hwnd;
+    const int zone=s.layout.zone;
+    const auto before=GetForegroundWindow();
+    menuOpen_=true;
+    SetHot(s,-1);
+    model_.selectedFile=path;
+    InvalidateRect(host,nullptr,FALSE);
+    SetForegroundWindow(host);
+    const auto result=ShowFileContextMenu(host,path,at);
+    menuOpen_=false;
+    if (closing_) return true;
+    if (filesWaiting_) {filesWaiting_=false;PostMessageW(board_.hwnd,filesReady,0,0);}
+    if (trayPending_) PostMessageW(board_.hwnd,trayChanged,0,0);
+    const auto current=zones_.find(zone);
+    if (current==zones_.end() || current->second->hwnd!=host || !IsWindow(host)) return true;
+    PostMessageW(host,WM_NULL,0,0);
+    if (result==FileMenuResult::Canceled && before && before!=host && GetForegroundWindow()==host &&
+        IsWindowVisible(before) && !IsIconic(before)) SetForegroundWindow(before);
+    if (result==FileMenuResult::Failed) NotifyProblem(L"无法对这个项目执行操作，请检查文件是否仍在原位置。");
+    if (result==FileMenuResult::Rename && size_t(b.index)<model_.files.size() &&
+        model_.files[b.index].path==path) FileName(*current->second,b);
+    QueueRefresh();
+    return result!=FileMenuResult::Unavailable;
+}
+
 void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const TaskbarDocument> documents) {
     if (menuOpen_ || drag_.source) return;
     using C=menu::Command;
@@ -352,6 +426,7 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         }
     }
     const auto& b=query.button;
+    if (source && source->view==View::Zone && b.action==Action::File && FileMenu(*source,b,at)) return;
     const auto& apps=model_.windows;
     const int zone=query.zone;
     const bool task=b.action==Action::Switch || b.action==Action::RestoreWindow || b.action==Action::Windows;

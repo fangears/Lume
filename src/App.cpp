@@ -1632,7 +1632,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_RBUTTONDOWN:case WM_RBUTTONDBLCLK: {
         taskMenu_.canceled=true;
         dockPreview_.Hide();
-        if (!TraySurface(s.view) && s.view!=View::Dock && s.view!=View::Rail) break;
+        if (!TraySurface(s.view) && s.view!=View::Dock && s.view!=View::Rail && s.view!=View::Zone) break;
         lastTrayId_=0;
         rightPress_={&s};
         const POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
@@ -1641,6 +1641,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             const auto& b=s.layout.buttons[i];
             rightPress_.action=b.action;
             if (s.view==View::Rail) rightPress_.card=PickCard(s,p);
+            if (s.view==View::Zone && b.action==Action::File && size_t(b.index)<model_.files.size())
+                rightPress_.path=model_.files[b.index].path;
             if (b.action==Action::Tray && b.index>=0 && size_t(b.index)<model_.trayItems.size())
                 rightPress_.trayId=model_.trayItems[b.index].id;
         }
@@ -1649,6 +1651,16 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_RBUTTONUP: {
         POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
         const int index=IndexAt(s,p);
+        if (s.view==View::Zone) {
+            const auto pressed=std::move(rightPress_);
+            rightPress_={};
+            const bool file=index>=0 && s.layout.buttons[index].action==Action::File;
+            if (file || pressed.action==Action::File) {
+                if (!file || pressed.surface!=&s || pressed.path.empty()) return 0;
+                const int target=s.layout.buttons[index].index;
+                if (size_t(target)>=model_.files.size() || model_.files[target].path!=pressed.path) return 0;
+            }
+        }
         if (s.view==View::Rail) {
             const auto pressed=rightPress_;
             rightPress_={};
@@ -1712,6 +1724,13 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             else if (drag_.source) EndDrag(true);
             else if (AnyRail()) Rail(false);
             else Board(false);
+        }
+        if (w==VK_F2 && (s.view==View::Board || s.view==View::Zone) && !model_.selectedFile.empty()) {
+            for (const auto& [id,zone]:zones_) if (IsWindowVisible(zone->hwnd)) {
+                for (const auto& b:zone->layout.buttons)
+                    if (b.action==Action::File && size_t(b.index)<model_.files.size() &&
+                        model_.files[b.index].path==model_.selectedFile) {FileName(*zone,b);return 0;}
+            }
         }
         if (w==VK_RETURN && (s.view==View::Board || s.view==View::Zone) && !model_.selectedFile.empty()) {
             for (int i=0;i<static_cast<int>(model_.files.size());++i)
@@ -1892,7 +1911,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             else SetTimer(board_.hwnd,ShellRefresh,100,nullptr);
         }
         return 0;
-    case WM_APP+11: AcceptZoneName(); return 0;
+    case WM_APP+11: if (input_.finished) AcceptZoneName(); return 0;
     case WM_APP+13: DownloadsReady(); return 0;
     case spaceChanged: SetTimer(board_.hwnd,DesktopChanged,24,nullptr); return 0;
     case filesChanged:
