@@ -117,10 +117,10 @@ struct Model {
     int width = 1280, height = 780;
     int dockBottom{};
     int barHeight{28};
-    bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{};
-    bool showDock{true},showMenuBar{true},autoZones{};
+    bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{true};
+    bool showDock{true},showMenuBar{true},autoZones{true};
     bool HideNativeTaskbar() const {return showDock && hideTaskbar;}
-    bool overlay{}, systemHidden{}, stageMode{};
+    bool overlay{}, systemHidden{}, stageMode{true};
     bool dockScreens{true},dockDesktops{true},dockMagnify{true};
     DockStyle dockStyle{DockStyle::Frosted};
     int dockZoom{defaultDockZoom}; // 指针在图标中心时的目标大小，按原始尺寸的百分比保存

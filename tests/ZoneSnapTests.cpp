@@ -275,6 +275,7 @@ void keepAdaptive() {
 void topInset() {
     for (const int width:{2560,1280,841,840,420,240}) for (const bool right:{false,true}) {
         Model m;
+        m.autoZones=false;
         m.width=width;
         m.height=900;
         m.stageMode=true;
@@ -310,6 +311,7 @@ void topInset() {
 }
 void manageZones() {
     Model m;
+    m.autoZones=false;
     m.width=1600;
     m.height=900;
     const int fixed=m.AddZone(L"自定"),moving=m.AddZone(L"移动"),automatic=m.AddZone(L"自动");
@@ -337,6 +339,7 @@ void manageZones() {
 }
 void manageStack() {
     Model m;
+    m.autoZones=false;
     const int last=m.AddZone(L"末行"),first=m.AddZone(L"首行"),second=m.AddZone(L"叠放");
     const int separate=m.AddZone(L"旁列");
     m.zones.at(first).placement={480,zoneGap,320,146};

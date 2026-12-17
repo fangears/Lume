@@ -1,8 +1,11 @@
 #include "Services/AutoStart.h"
+#include "Services/StartupSettings.h"
 #include "IsolatedProfile.h"
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <source_location>
 #include <stdexcept>
 #include <string>
@@ -24,6 +27,31 @@ void check() {
     HKEY& key=profile.key;
     require(AutoStart::Enabled()==false && AutoStart::Set(false));
     require(RegOpenKeyExW(profile.root,run,0,KEY_QUERY_VALUE,&key)==ERROR_FILE_NOT_FOUND);
+    // 文件和登录项同时隔离。仅在创建新配置时写入一次，不能重置用户关闭的功能。
+    using namespace lume;
+    namespace fs=std::filesystem;
+    const auto dir=fs::temp_directory_path()/(L"Lume.Startup."+std::to_wstring(GetCurrentProcessId())+
+                                             L"."+std::to_wstring(GetTickCount64()));
+    require(fs::create_directory(dir));
+    const auto path=(dir/L"desktop.layout").wstring();
+    Model fresh;
+    require(LoadStartupSettings(fresh,path,true)==StartupSettings::Loaded && !fs::exists(path));
+    require(AutoStart::Enabled()==false);
+    require(LoadStartupSettings(fresh,path)==StartupSettings::Created && AutoStart::Enabled()==true);
+    require(fresh.showZones && fresh.autoZones && fresh.stageMode && fresh.showMenuBar && fresh.showDock);
+    require(AutoStart::Set(false));
+    Model again;
+    require(LoadStartupSettings(again,path)==StartupSettings::Loaded && AutoStart::Enabled()==false);
+    again.showZones=again.autoZones=again.stageMode=again.showMenuBar=again.showDock=false;
+    require(again.Save(path));
+    Model disabled;
+    require(LoadStartupSettings(disabled,path)==StartupSettings::Loaded && AutoStart::Enabled()==false);
+    require(!disabled.showZones && !disabled.autoZones && !disabled.stageMode &&
+            !disabled.showMenuBar && !disabled.showDock);
+    require((std::ofstream(path)<<"broken").good());
+    require(LoadStartupSettings(disabled,path)==StartupSettings::ReadFailed && fs::file_size(path)==6 &&
+            AutoStart::Enabled()==false);
+    require(fs::remove(path) && fs::remove(dir));
     require(AutoStart::Set(true) && AutoStart::Set(true) && AutoStart::Enabled()==true);
     require(RegOpenKeyExW(profile.root,run,0,KEY_QUERY_VALUE|KEY_SET_VALUE,&key)==ERROR_SUCCESS);
     wchar_t file[261]{};
@@ -65,5 +93,5 @@ void check() {
 int main() {
     try {check();}
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
-    std::puts("已在隔离注册表验证默认关闭、开启与关闭、命令格式、同名冲突及其他启动项保护。");
+    std::puts("已在隔离注册表验证首次默认开启、重启保留偏好、命令格式、同名冲突及其他启动项保护。");
 }

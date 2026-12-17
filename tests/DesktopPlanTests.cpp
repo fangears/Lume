@@ -19,6 +19,7 @@ void check(bool condition,std::source_location loc=std::source_location::current
 
 Model sample() {
     Model m;
+    m.showZones=m.autoZones=false;
     m.files={{L"C:\\A\\周报.txt",L"周报.txt",L"文档"},
              {L"C:\\B\\周报.txt",L"周报.txt",L"文档"},
              {L"C:\\A\\资料",L"资料",L"文件夹"}};
@@ -28,7 +29,12 @@ Model sample() {
 
 void manual(const std::wstring& settings) {
     Model empty;
-    check(!empty.showZones && !empty.autoZones && empty.Zones().empty());
+    check(empty.showZones && empty.autoZones && empty.stageMode && empty.showDock && empty.showMenuBar);
+    check(empty.HideNativeTaskbar() && empty.dockMagnify && empty.dockScreens && empty.dockDesktops &&
+          empty.parkOnDesktop && empty.stageAnimations && empty.zoneCounts && empty.genieEffect &&
+          empty.missionMotion && empty.autoUpdate && empty.missionKeys[0].key && empty.missionKeys[1].key);
+    empty.showZones=empty.autoZones=false;
+    check(empty.Zones().empty());
     auto m=sample();
     check(m.Zones().size()==1 && m.Zones().front().zone==otherZone);
     check(m.ZoneTitle(otherZone)==L"未分区" && m.zones.at(otherZone).files.size()==3);

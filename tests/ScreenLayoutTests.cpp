@@ -56,6 +56,7 @@ void CheckPage(const Layout& page,int height) {
 
 void CheckStacks(HMONITOR a,HMONITOR b) {
     Model m;
+    m.stageMode=false;
     m.displays={a,b};
     auto one=Window(1,a,L"edit.exe"),two=Window(2,a,L"EDIT.exe"),three=Window(3,a,L"edit.exe");
     auto other=Window(4,a),remote=Window(5,b,L"Edit.exe");

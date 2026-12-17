@@ -1,6 +1,7 @@
 #include "App.h"
 #include "Services/Dpi.h"
 #include "Services/DesktopPlan.h"
+#include "Services/StartupSettings.h"
 #include "TopPanels.h"
 #include "ZoneMaterial.h"
 #include <windowsx.h>
@@ -73,12 +74,12 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     owner=this;
     logo_=LoadIconW(instance_,MAKEINTRESOURCEW(1));
     settings_=DesktopSettingsPath();
-    model_.Load(settings_);
     if (!Create(board_,mainClass,L"Lume · 桌面分区") ||
         !Create(dock_,L"Lume.Dock",L"Lume · 程序坞") ||
         !Create(bar_,L"Lume.MenuBar",L"Lume · 菜单栏") ||
         !Create(control_,L"Lume.Control",L"Lume · 控制中心") ||
         !Create(rail_,L"Lume.Rail",L"Lume · 台前调度")) return 3;
+    const auto preferences=LoadStartupSettings(model_,settings_,profile);
     tip_=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,TOOLTIPS_CLASSW,nullptr,
         WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,0,0,0,0,board_.hwnd,nullptr,instance_,nullptr);
     auto t=tooltip(board_.hwnd);
@@ -111,6 +112,10 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     // 启动只挂载桌面层，管理面板由用户显式召唤，不能覆盖已有应用或抢走焦点。
     preparing_=Preparing::Area;
     launch_=startup;
+    if (preferences==StartupSettings::AutoStartFailed)
+        NotifyProblem(L"未能登记登录启动项。请在“启动与更新”中检查。");
+    else if (preferences==StartupSettings::ReadFailed || preferences==StartupSettings::SaveFailed)
+        NotifyProblem(L"无法读取或创建桌面配置，未更改登录启动项。请检查配置目录。");
     SyncDesktop();
     palette_.ReadSettings();
     LoadPinIcons();

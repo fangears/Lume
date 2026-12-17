@@ -243,6 +243,7 @@ void TestContextMenus() {
     }
     check(View::Control,Action::SystemBar,0,0,{C::RefreshTray,C::NativeTray,C::TaskbarSettings});
     check(View::Rail,Action::None,0,0,{C::ToggleRail,C::ToggleStage});
+    model.stageMode=false;
     model.stageDisplays={{primary,23,L"主屏"},{side,25,L"屏幕 2"}};
     check(View::MenuBar,Action::None,0,0,{C::Settings});
     model.stageMode=true;

@@ -46,6 +46,7 @@ void oldTop(const std::filesystem::path& file) {
 void resizedLayout(const std::filesystem::path& file) {
     for (const bool overlay:{false,true}) {
         Model m;
+        m.autoZones=false;
         m.overlay=overlay;
         const int id=m.AddZone(L"已缩放");
         m.zones.at(id).placement={260,240,310,192};

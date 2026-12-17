@@ -594,7 +594,7 @@ struct PanelTest {
         // 独立桌面没有外壳，在所有占位关闭的情况下重放启动中断和收窗失败。
         app.settings_=settings.path.wstring();
         app.started_=Clock::now();
-        m.showMenuBar=m.showDock=m.showZones=m.hideTaskbar=false;
+        m.showMenuBar=m.showDock=m.showZones=m.hideTaskbar=m.stageMode=false;
         verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
         verify(app.Create(app.rail_,L"Lume.DockCheck.Rail",L""));
         verify(app.Create(dock,L"Lume.DockCheck.Dock",L""));
@@ -749,6 +749,7 @@ struct PanelTest {
         std::puts("settings: desktop/board order, single dock entry, minimize, restore, close and shutdown verified");
     }
     void setup(int dpi) {
+        m.showZones=m.stageMode=false;
         wchar_t path[2049]{};
         verify(GetModuleFileNameW(nullptr,path,2049)>0);
         self=path;
