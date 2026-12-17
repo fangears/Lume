@@ -9,6 +9,7 @@
 #include <vector>
 
 namespace lume {
+namespace window_icon { class Queue; }
 
 std::optional<RECT> RecoveryRect(const RECT& window, const RECT& work);
 
@@ -27,7 +28,7 @@ struct WindowItem {
     HWND handle{};
     DWORD processId{};
     std::wstring title, appName, exePath;
-    HICON icon{}; // 由服务持有，借用到下一次刷新。
+    HICON icon{}; // 快照保留图标所有权，供视图直接使用。
     bool isMinimized{}, isActive{};
     HMONITOR monitor{};
     bool stillOnStage{}; // 短暂失焦或收起未完成，屏幕上仍有这扇前台窗口。
@@ -37,6 +38,7 @@ struct WindowItem {
     int desktopIndex{}; // 其他虚拟桌面的实际序号从 1 开始，当前桌面为 0。
     bool stageParked{}; // 由台前调度收起或在启动时接入，运行期间手动最小化仍留给程序坞。
     bool isSettings{};
+    std::shared_ptr<HICON__> iconOwner;
     bool operator==(const WindowItem&) const = default;
 };
 
@@ -56,8 +58,10 @@ public:
     VirtualDesktopInfo CurrentDesktop() const;
     // 只通知变化，收到消息后重新读取。传空窗口停止订阅。
     bool WatchDesktops(HWND target, UINT message);
+    // 按窗口读取任务栏图标。完成时只发刷新消息，界面上使用的旧图标保持有效。
+    bool WatchIcons(HWND target,UINT message);
     bool EnsureCurrentDesktop(HWND ownWindow, const VirtualDesktopInfo& desktop);
-    // 返回当前桌面。可选输出只收录已确认属于其他虚拟桌面的窗口，图标借用期相同。
+    // 返回当前桌面。可选输出只收录已确认属于其他虚拟桌面的窗口，各快照持有其图标。
     std::vector<WindowItem> Snapshot(std::vector<WindowItem>* others=nullptr);
     bool Activate(HWND handle, bool toggle = false);
     // 仅由用户明确选中异桌面窗口时调用。成功表示系统已接受前台请求，切换可能异步完成。
@@ -73,17 +77,20 @@ private:
         DWORD processId{};
         std::wstring appName, exePath, appId, folderTitle;
         GUID desktopId{};
-        HICON icon{};
+        std::shared_ptr<HICON__> icon;
         bool seen{},genericIcon{};
+        bool wasActive{},wasMinimized{},customIcon{};
+        ULONGLONG iconTicket{},lastIconCheck{};
 
         Metadata() = default;
         Metadata(const Metadata&) = delete;
         Metadata& operator=(const Metadata&) = delete;
-        ~Metadata() { if (icon) DestroyIcon(icon); }
     };
 
     struct VirtualDesktops;
     std::unique_ptr<VirtualDesktops> desktops_;
+    std::unique_ptr<window_icon::Queue> icons_;
+    ULONGLONG nextIconTicket_{};
     std::unordered_map<HWND, Metadata> cache_;
     bool IsCurrent(HWND handle) const;
 };

@@ -210,7 +210,7 @@ int main() {
     allowed=false;
     Check(!service.ActivateOther(item) && focused==2 && requests==4);
     focused=0;
-    // 桌面切换后同一窗口改到当前列表，图标继续借用，旧的跨桌面点击失效。
+    // 桌面切换后同一窗口改到当前列表，图标继续复用，旧的跨桌面点击失效。
     activeDesktop=1;
     samples[2].cloak=0;
     const auto next=service.Snapshot(&others);
@@ -239,6 +239,11 @@ int main() {
     samples[5].visible=true;
     const auto reopened=folders.Snapshot();
     Check(reopened.size()==before.size() && reopened[1].title==L"文件资源管理器");
+    // 窗口从缓存移除、复用句柄后，旧模型在替换前仍可安全绘制原图标。
+    Check(before[1].icon && before[1].iconOwner.get()==before[1].icon && before[1].icon!=reopened[1].icon);
+    const auto copy=CopyIcon(before[1].icon);
+    Check(copy!=nullptr);
+    DestroyIcon(copy);
     samples[5].name=L"Sample";
     Check(folders.Snapshot().size()+1==before.size());
     samples[5].name=L"CabinetWClass";

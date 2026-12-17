@@ -1,5 +1,6 @@
 #include "WindowService.h"
 #include "SettingsWatch.h"
+#include "WindowIcon.h"
 
 #include <appmodel.h>
 #include <dwmapi.h>
@@ -304,6 +305,16 @@ WindowService::WindowService() : desktops_(std::make_unique<VirtualDesktops>()) 
 
 WindowService::~WindowService() = default;
 
+bool WindowService::WatchIcons(HWND target,UINT message) {
+    icons_.reset();
+    for (auto& [window,entry]:cache_) entry.iconTicket=entry.lastIconCheck=0;
+    if (!target) return !message;
+    auto queue=std::make_unique<window_icon::Queue>();
+    if (!queue->Start(target,message)) return false;
+    icons_=std::move(queue);
+    return true;
+}
+
 VirtualDesktopInfo WindowService::CurrentDesktop() const {
     auto info = ReadOrder().current;
     if (!info.index) return {};
@@ -357,6 +368,21 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
     state.items.reserve(cache_.size() + 4);
     EnumWindows(Collect, reinterpret_cast<LPARAM>(&state));
 
+    std::vector<window_icon::Request> checks;
+    const auto now=GetTickCount64();
+    if (icons_) for (auto& result:icons_->Take()) {
+        auto found=cache_.find(result.window);
+        if (found==cache_.end()) continue;
+        auto& entry=found->second;
+        if (entry.processId!=result.pid || entry.iconTicket!=result.ticket) continue;
+        entry.iconTicket=0;
+        DWORD pid{};
+        if (result.icon && GetWindowThreadProcessId(result.window,&pid)==result.thread && pid==result.pid) {
+            entry.icon=std::move(result.icon);
+            entry.genericIcon=false;
+            entry.customIcon=result.source!=window_icon::Source::Executable;
+        }
+    }
     for (auto& [handle, meta] : cache_) meta.seen = false;
     auto describe = [&](WindowItem& item) {
         auto it = cache_.find(item.handle);
@@ -381,10 +407,27 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
                 const auto dot = meta.appName.find_last_of(L'.');
                 if (dot != std::wstring::npos) meta.appName.resize(dot);
             }
-            meta.icon = ReadIcon(item.handle, meta.exePath, local);
-            meta.genericIcon=!meta.icon;
-            if (meta.genericIcon) meta.icon=CopyIcon(LoadIconW(nullptr, IDI_APPLICATION));
+            // 有异步图标服务时先显示窗口类的现成图标，避免在刷新时逐一读取程序文件。
+            auto icon=ReadIcon(item.handle,meta.exePath,local && !icons_);
+            meta.genericIcon=!icon;
+            if (!icon) icon=CopyIcon(LoadIconW(nullptr,IDI_APPLICATION));
+            if (icon) meta.icon.reset(icon,DestroyIcon);
         }
+        // 首次发现、进入最小化和重新聚焦时才复核，普通标题/位置通知不重复读盘。
+        if (icons_ && !item.isSettings && !meta.iconTicket &&
+            (!meta.lastIconCheck || (item.isMinimized && !meta.wasMinimized) ||
+             (item.isActive && !meta.wasActive && now-meta.lastIconCheck>=3000))) {
+            DWORD pid{};
+            const auto thread=GetWindowThreadProcessId(item.handle,&pid);
+            if (thread && pid==item.processId) {
+                meta.iconTicket=++nextIconTicket_;
+                checks.push_back({item.handle,pid,thread,meta.iconTicket,meta.exePath,meta.icon,
+                                  !meta.lastIconCheck || meta.genericIcon || meta.customIcon});
+                meta.lastIconCheck=now;
+            }
+        }
+        meta.wasActive=item.isActive;
+        meta.wasMinimized=item.isMinimized;
         if (!meta.folderTitle.empty()) {
             if (item.title.empty()) item.title=meta.folderTitle;
             else meta.folderTitle=item.title;
@@ -394,12 +437,14 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
         item.appName = meta.appName.empty() ? item.title : meta.appName;
         item.exePath = meta.exePath;
         item.appId = meta.appId;
-        item.icon = meta.icon;
+        item.iconOwner=meta.icon;
+        item.icon=item.iconOwner.get();
         item.genericIcon=meta.genericIcon;
     };
     std::ranges::for_each(state.items, describe);
     if (others) std::ranges::for_each(*others, describe);
     std::erase_if(cache_, [](const auto& entry) { return !entry.second.seen; });
+    if (!checks.empty()) icons_->Submit(std::move(checks));
     return std::move(state.items);
 }
 

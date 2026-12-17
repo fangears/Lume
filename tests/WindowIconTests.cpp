@@ -1,0 +1,185 @@
+#include "Services/WindowIcon.h"
+#include <shlobj.h>
+#include <shellapi.h>
+#include <propkey.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <array>
+#include <cstdio>
+#include <set>
+#include <source_location>
+#include <stdexcept>
+
+namespace {
+using namespace lume::window_icon;
+
+void require(bool ok,std::source_location at=std::source_location::current()) {
+    if (!ok) throw std::runtime_error("窗口图标测试失败，第 "+std::to_string(at.line())+" 行");
+}
+
+void paths() {
+    constexpr wchar_t image[]=LR"(C:\Program Files\Google\Chrome\Application\chrome.exe)";
+    constexpr wchar_t local[]=LR"(C:\Users\Test\AppData\Local)";
+    const auto folder=std::wstring(local)+LR"(\Google\Chrome\User Data\Profile 1\)";
+    const auto file=folder+L"Google Profile.ico";
+    const auto profile=Resolve(image,file+L",0",local);
+    require(profile && profile->path==file && !profile->index);
+    require(Resolve(image,L"\""+file+L"\",0",local).has_value());
+    const auto own=Resolve(image,std::wstring(image)+L",-123",local);
+    require(own && own->index==-123 && own->path==image);
+    require(!Resolve(image,std::wstring(image)+L",0",local));
+    require(!Resolve(L"C:\\Other\\editor.exe",file+L",0",local));
+    require(!Resolve(image,file+L",0",L"C:\\Other"));
+    for (const auto* tail:{L"Google Profile.ico",L"Google Profile.ico,1",L"Google Profile.dll,-1",
+            L"Google Profile.ico,0 --open",L"folder\\icon.ico,0",L"..\\icon.ico,0",L"item:icon.ico,0",
+            L"COM1.ico,0",L"aux.ico,0",L"icon.ico,65536"})
+        require(!Resolve(image,folder+tail,local));
+    for (const auto* path:{LR"(\\server\shared\item.ico,0)",LR"(\\?\C:\Items\item.ico,0)",
+            L"https://example.invalid/icon.ico,0",L"relative.ico,0",L"D:\\Other\\item.ico,0",
+            L"%LOCALAPPDATA%\\icon.ico,0",L"C:\\Windows\\System32\\shell32.dll,-42"})
+        require(!Resolve(image,path,local));
+}
+
+constexpr UINT ready=WM_APP+1;
+struct Host {
+    HWND handle=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,nullptr,nullptr);
+    Queue queue;
+    Host() {require(handle && !queue.Start(nullptr,0) && queue.Start(handle,ready));}
+    ~Host() {DestroyWindow(handle);}
+    std::vector<Result> wait(size_t expected,bool notify=true) {
+        std::vector<Result> results;
+        const auto end=GetTickCount64()+4000;
+        int count{};
+        do {
+            MSG msg{};
+            while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+                if (msg.hwnd==handle && msg.message==ready) ++count;
+                else DispatchMessageW(&msg);
+            }
+            if (count || !notify) {
+                auto batch=queue.Take();
+                results.insert(results.end(),batch.begin(),batch.end());
+            }
+            if (results.size()==expected) break;
+            MsgWaitForMultipleObjects(0,nullptr,FALSE,5,QS_ALLINPUT);
+        } while (GetTickCount64()<end);
+        require(results.size()==expected && count==int(notify));
+        return results;
+    }
+};
+
+// 只比较绘制结果，测试日志不输出源图像、标识或路径。
+std::vector<DWORD> pixels(HICON icon) {
+    BITMAPINFO info{};
+    info.bmiHeader={sizeof(BITMAPINFOHEADER),32,-32,1,32,BI_RGB};
+    void* data{};
+    const auto dc=CreateCompatibleDC(nullptr);
+    const auto surface=CreateDIBSection(dc,&info,DIB_RGB_COLORS,&data,nullptr,0);
+    require(icon && dc && surface && data);
+    const auto old=SelectObject(dc,surface);
+    std::memset(data,0,32*32*4);
+    require(DrawIconEx(dc,0,0,icon,32,32,0,nullptr,DI_NORMAL) && GdiFlush());
+    std::vector<DWORD> image(static_cast<DWORD*>(data),static_cast<DWORD*>(data)+32*32);
+    SelectObject(dc,old);
+    DeleteObject(surface);
+    DeleteDC(dc);
+    return image;
+}
+
+// 可选的本机只读核对，不读取窗口标题、用户资料或快捷方式参数。
+int probeChrome() {
+    std::vector<Request> requests;
+    EnumWindows([](HWND hwnd,LPARAM context)->BOOL {
+        wchar_t cls[80]{};
+        if (!IsWindowVisible(hwnd) || !GetClassNameW(hwnd,cls,80) || wcscmp(cls,L"Chrome_WidgetWin_1") ||
+            GetWindow(hwnd,GW_OWNER) || (GetWindowLongPtrW(hwnd,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE)))
+            return TRUE;
+        DWORD pid{};
+        const auto thread=GetWindowThreadProcessId(hwnd,&pid);
+        const auto process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+        if (!process) return TRUE;
+        wchar_t file[2048]{};
+        DWORD size=2048;
+        const bool ok=!!QueryFullProcessImageNameW(process,0,file,&size);
+        CloseHandle(process);
+        if (!ok || !wcsrchr(file,L'\\') || _wcsicmp(wcsrchr(file,L'\\'),L"\\chrome.exe")) return TRUE;
+        auto& jobs=*reinterpret_cast<std::vector<Request>*>(context);
+        jobs.push_back({hwnd,pid,thread,jobs.size()+1,file,{},true});
+        return TRUE;
+    },reinterpret_cast<LPARAM>(&requests));
+    if (requests.empty()) return 77;
+    Host host;
+    host.queue.Submit(requests);
+    auto results=host.wait(requests.size());
+    int resources{},different{};
+    std::set<std::vector<DWORD>> images;
+    for (const auto& result:results) {
+        if (result.icon) images.insert(pixels(result.icon.get()));
+        if (result.source!=Source::Taskbar || !result.icon) continue;
+        ++resources;
+        HICON plain{};
+        if (PrivateExtractIconsW(requests[result.ticket-1].image.c_str(),0,128,128,&plain,nullptr,1,0)==1 && plain) {
+            different+=pixels(plain)!=pixels(result.icon.get());
+            DestroyIcon(plain);
+        }
+    }
+    std::printf("浏览器窗口 %zu，官方任务栏资源 %d，与通用程序图标不同 %d，不同图案 %zu。\n",
+                requests.size(),resources,different,images.size());
+    return 0;
+}
+
+struct Window {
+    HWND handle=CreateWindowW(L"STATIC",L"窗口图标测试",WS_OVERLAPPEDWINDOW,
+                              0,0,320,240,nullptr,nullptr,nullptr,nullptr);
+    Window() {require(handle!=nullptr);ShowWindow(handle,SW_SHOWMINNOACTIVE);}
+    ~Window() {DestroyWindow(handle);}
+};
+
+void windows() {
+    Host host;
+    std::array<Window,5> windows;
+    std::vector<Request> jobs;
+    const wchar_t* ids[]{IDI_WARNING,IDI_ERROR,IDI_INFORMATION,IDI_QUESTION,IDI_SHIELD};
+    for (size_t i=0;i<windows.size();++i) {
+        auto window=windows[i].handle;
+        auto icon=LoadIconW(nullptr,ids[i]);
+        require(icon && IsIconic(window));
+        SendMessageW(window,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(icon));
+        jobs.push_back({window,GetCurrentProcessId(),GetCurrentThreadId(),i+1,L"",{},true});
+    }
+    host.queue.Submit(jobs);
+    auto results=host.wait(jobs.size());
+    std::set<std::vector<DWORD>> distinct;
+    for (size_t i=0;i<results.size();++i) {
+        const auto& item=results[i];
+        require(item.window==jobs[i].window && item.source==Source::Window && item.icon);
+        require(pixels(item.icon.get())==pixels(LoadIconW(nullptr,ids[i])));
+        distinct.insert(pixels(item.icon.get()));
+        jobs[i].previous=item.icon;
+    }
+    require(distinct.size()==5);
+    host.queue.Submit(jobs);
+    results=host.wait(jobs.size(),false);
+    for (size_t i=0;i<results.size();++i) require(results[i].icon==jobs[i].previous);
+    ++jobs[0].pid;
+    ++jobs[1].thread;
+    jobs.resize(2);
+    host.queue.Submit(jobs);
+    results=host.wait(2,false);
+    require(!results[0].icon && !results[1].icon);
+}
+} // namespace
+int main(int argc,char** argv) {
+    if (argc==2 && std::string_view(argv[1])=="--probe-chrome") return probeChrome();
+    const auto name=L"Lume.Test.Icons."+std::to_wstring(GetCurrentProcessId());
+    const auto previous=GetThreadDesktop(GetCurrentThreadId());
+    const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+    if (!desktop || !SetThreadDesktop(desktop)) return 77;
+    int code{};
+    try {paths();windows();}
+    catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
+    SetThreadDesktop(previous);
+    CloseDesktop(desktop);
+    if (!code) std::puts("窗口图标测试通过。");
+    return code;
+}
