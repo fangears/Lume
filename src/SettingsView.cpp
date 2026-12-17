@@ -126,7 +126,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         row(Option::Dock,L"显示底部程序坞",L"关闭后恢复系统任务栏。",m.showDock);
         row(Option::MenuBar,L"显示顶部状态栏",{},m.showMenuBar);
         row(Option::SystemBar,L"隐藏系统任务栏",{},m.HideNativeTaskbar(),m.showDock);
-        group(L"程序坞");
+        group(L"程序坞与状态栏");
         // 背景选项和放大倍率共用左右边界，倍率开关保留独立命中区。
         const int right=left+span-17;
         const int step=std::clamp((span-152)/int(dockZoomLevels.size()),44,68);
@@ -134,7 +134,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         Box segment{right-3*(controls/3),y+7,controls/3,32};
         for (auto style:{DockStyle::Transparent,DockStyle::Frosted,DockStyle::Opaque}) {
             const auto name=style==DockStyle::Transparent?L"全透明":style==DockStyle::Frosted?L"毛玻璃":L"不透明";
-            rows.push_back({segment,Option::DockBackground,int(style),name,{},style==m.dockStyle,m.showDock});
+            rows.push_back({segment,Option::DockBackground,int(style),name,{},style==m.dockStyle,m.showDock || m.showMenuBar});
             segment.x+=segment.w;
         }
         y+=dockSelectorHeight;
@@ -712,7 +712,8 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 if ((background || zoom) && first) {
                     const auto group=groups.back().area;
                     if (zoom) p.line(group.x+16,y-dockSelectorHeight/2,group.right()-16,y-dockSelectorHeight/2,separator);
-                    p.text({group.x+17,y-12,r.x-group.x-24,24},background?L"背景样式":L"悬停放大",14,m.showDock?ink:faint);
+                    p.text({group.x+17,y-12,r.x-group.x-24,24},background?L"两栏背景":L"悬停放大",14,
+                           (m.showDock || (background && m.showMenuBar))?ink:faint);
                 }
                 if (first) p.fill({r.x,r.y,(zoom?int(dockZoomLevels.size()):3)*r.w,r.h},8,dark?0xff1e1f23:0xffedeef2);
                 const Box segment{r.x+2,r.y+2,r.w-4,r.h-4};

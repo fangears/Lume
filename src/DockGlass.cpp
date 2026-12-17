@@ -102,13 +102,14 @@ bool PixelSurface::Buffer(int width,int height,int dpi,SIZE reserve) {
     return true;
 }
 
-bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette,DockStyle style) {
+bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette,DockStyle style,bool edgeToEdge) {
     const int height=rect.bottom-rect.top,width=rect.right-rect.left;
     if (style==DockStyle::Frosted && !palette.transparent) style=DockStyle::Opaque;
     // 纯色与全透明底板不依赖壁纸，后台取色完成时不必重新合成。
     const unsigned generation=style==DockStyle::Frosted?palette.revision:unsigned(palette.dark);
     if (style_==style && generation_==generation && scale_==dpi && rect.left==plateX_ && rect.top==plateY_ &&
-        width==plateW_ && height==plateH_) return false;
+        width==plateW_ && height==plateH_ && edgeToEdge_==edgeToEdge) return false;
+    edgeToEdge_=edgeToEdge;
     style_=style;
     generation_=generation;
     scale_=dpi;
@@ -133,8 +134,8 @@ bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette,DockStyle s
         const double dy=std::max(0.,radius-std::min(y+.5-s,height-2*s-y-.5));
         const double vertical=1.-ratio*2.;
         for (int x=0;x<width;++x) {
-            const double dx=std::max(0.,radius+2*s-std::min(x+.5,width-x-.5));
-            const double distance=std::sqrt(dx*dx+dy*dy)-radius;
+            const double dx=edgeToEdge?0.:std::max(0.,radius+2*s-std::min(x+.5,width-x-.5));
+            const double distance=edgeToEdge?-std::min(y+.5,height-y-.5):std::sqrt(dx*dx+dy*dy)-radius;
             const double inward=-distance/s;
             const double rim=std::clamp(1.-std::abs(inward-.63)/1.16,0.,1.);
             const double glow=std::clamp(1.-std::abs(inward-1.92)/1.53,0.,1.);

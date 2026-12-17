@@ -41,7 +41,8 @@ void App::Press(Surface& s,POINT p) {
     }
     if (index<0 || size_t(index)>=s.layout.buttons.size()) {s.pointer.pressed=-1;return;}
     const auto& b=s.layout.buttons[index];
-    InvalidateRect(s.hwnd,nullptr,FALSE);
+    if (s.view==View::MenuBar) RedrawButton(s,index);
+    else InvalidateRect(s.hwnd,nullptr,FALSE);
     const bool dock=s.view==View::Dock && b.dockSlot>=0;
     if (!dock && b.action!=Action::File && b.action!=Action::Move && b.action!=Action::Resize &&
         !(b.action==Action::Switch && s.view==View::Rail)) return;
@@ -260,7 +261,8 @@ void App::Release(Surface& s,POINT p) {
         EndDrag();
         if (moved) return;
     }
-    InvalidateRect(s.hwnd,nullptr,FALSE);
+    if (s.view==View::MenuBar) RedrawButton(s,pressed);
+    else InvalidateRect(s.hwnd,nullptr,FALSE);
     if (s.view==View::Rail && s.layout.collapsed) {ToggleRail(s);return;}
     if (i<0 || pressed!=i || i>=static_cast<int>(s.layout.buttons.size())) return;
     auto button=s.layout.buttons[i];

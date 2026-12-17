@@ -225,8 +225,9 @@ void App::ApplySetting(SettingsView::Row row) {
     case Opt::DockBackground:
         if (row.checked) return;
         m.dockStyle=static_cast<DockStyle>(row.index);
-        if (m.dockStyle==DockStyle::Frosted && palette_.bands.empty() && !glassWorker_.joinable()) RefreshGlass();
+        if (m.dockStyle!=DockStyle::Opaque && palette_.bands.empty() && !glassWorker_.joinable()) RefreshGlass();
         if (IsWindowVisible(dock_.hwnd)) PresentDock(dock_);
+        PresentStatus();
         break;
     case Opt::DockZoom:
     case Opt::Magnify:

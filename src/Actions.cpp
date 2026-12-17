@@ -303,10 +303,7 @@ void App::UpdateTray() {
     for (const auto& item:model_.trayItems) if (item.icon) fonts_.icons.erase(item.icon);
     model_.trayItems=std::move(next);
     if (trayPanel_.hwnd && IsWindowVisible(trayPanel_.hwnd)) TrayPanel(true,trayPanel_.layout.offset);
-    if (IsWindowVisible(bar_.hwnd)) {
-        Position(bar_,model_.MenuBar());
-        InvalidateRect(bar_.hwnd,nullptr,FALSE);
-    }
+    if (IsWindowVisible(bar_.hwnd)) Position(bar_,model_.MenuBar(),true);
 }
 
 void App::ShowNativeTray() {

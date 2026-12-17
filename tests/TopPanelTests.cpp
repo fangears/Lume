@@ -167,9 +167,14 @@ void preferences() {
     v.Arrange(m,824,610);
     for (const auto& r:v.rows) {
         if (r.option==Opt::SystemBar) verify(!r.checked && !r.enabled && m.hideTaskbar);
-        if (r.option==Opt::Magnify || r.option==Opt::DockBackground || r.option==Opt::DockZoom || r.option==Opt::TabPreviews)
+        if (r.option==Opt::DockBackground) verify(r.enabled==m.showMenuBar);
+        if (r.option==Opt::Magnify || r.option==Opt::DockZoom || r.option==Opt::TabPreviews)
             verify(!r.enabled && v.Hit({r.area.x+r.area.w/2,r.area.y+r.area.h/2})==-1);
     }
+    m.showMenuBar=false;
+    v.Arrange(m,824,610);
+    for (const auto& r:v.rows) if (r.option==Opt::DockBackground) verify(!r.enabled);
+    m.showMenuBar=true;
     m.showDock=true;
     // 系统未兑现已保存的预留时，分别提供重试和关闭，不能把失败画成成功的开关。
     v.page=Page::Stage;

@@ -36,9 +36,11 @@ void appearance(int dpi) {
     Model m;
     m.width=900;
     m.height=160;
-    DockGlass glass;
+    DockGlass glass,statusGlass;
     DockPalette palette;
     const auto layout=m.Dock();
+    const auto bar=m.MenuBar();
+    FontCache fonts;
     const int width=MulDiv(m.width,dpi,96);
     Host host(width,MulDiv(m.height,dpi,96));
     const auto draw=[&](const Layout& frame,Pixel color) {
@@ -50,6 +52,13 @@ void appearance(int dpi) {
         const auto x=MulDiv(layout.bounds.x+8,dpi,96),y=MulDiv(layout.bounds.y+30,dpi,96);
         return host.pixels[y*width+x]&0xffffff;
     };
+    auto status=[&](Pixel color) {
+        host.Clear(color);
+        if (!statusGlass.DrawStatusTo(host.dc,{},dpi,m,bar,{},nullptr,fonts,palette))
+            throw std::runtime_error("状态栏外观渲染失败");
+        GdiFlush();
+        return host.pixels[MulDiv(m.barHeight/2,dpi,96)*width+width/2]&0xffffff;
+    };
     // 复用同一个底板与图标缓存，比较黑白底图上的空白处，验证切换模式立即生效。
     for (bool dark:{false,true}) {
         palette.dark=dark;
@@ -60,6 +69,11 @@ void appearance(int dpi) {
             for (auto style:{DockStyle::Transparent,DockStyle::Frosted,DockStyle::Opaque}) {
                 m.dockStyle=style;
                 const auto a=draw(layout,0xff000000),b=draw(layout,0xffffffff);
+                const auto top=status(0xff000000),white=status(0xffffffff);
+                if (style==DockStyle::Frosted && effects) {
+                    if (!top || top==white || white==0xffffff || (white-top)!=(b-a))
+                        throw std::runtime_error("两栏毛玻璃应使用相同的透光率");
+                } else if (top!=a || white!=b) throw std::runtime_error("两栏背景不一致");
                 if (style==DockStyle::Transparent) {
                     if (a || b<0xfefefe) throw std::runtime_error("全透明模式不应残留底板");
                 } else if (style==DockStyle::Frosted && effects) {

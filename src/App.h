@@ -291,6 +291,8 @@ private:
     void SyncDesktop();
     void SetBarEnabled(bool dock,bool enabled);
     void Position(Surface&,Layout,bool force=false);
+    bool PresentStatus(const RECT* dirty=nullptr);
+    void RedrawButton(Surface&,int index);
     void Render(bool layoutBoard=true);
     void RenderZones(const Surface* adjusted=nullptr);
     void RefreshWindows(bool force=true,bool verifyFocus=false);

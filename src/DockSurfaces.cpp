@@ -125,7 +125,8 @@ void App::RefreshGlass() {
     if (glassWorker_.joinable()) {refreshGlass_=true; return;}
     if (!palette_.transparent || closing_) return;
     const bool withStage=model_.stageMode && model_.stageAnimations && animations_;
-    const bool withDock=model_.showDock && model_.dockStyle==DockStyle::Frosted;
+    const bool withDock=(model_.showDock && model_.dockStyle==DockStyle::Frosted) ||
+                        (model_.showMenuBar && model_.dockStyle!=DockStyle::Opaque);
     if (!withDock && !model_.showZones && !active_ && !withStage) {
         if (!palette_.bands.empty()) palette_.Replace({});
         return;

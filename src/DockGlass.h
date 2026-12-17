@@ -49,9 +49,14 @@ public:
     bool Present(HWND window, POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,int footer=0,
                  const DockThumbnails* previews=nullptr);
     bool DrawTo(HDC target,POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&);
+    bool PresentStatus(HWND window,RECT bounds,int dpi,const Model&,const Layout&,PointerState,
+                       HICON logo,FontCache&,const DockPalette&,const RECT* dirty=nullptr);
+    bool DrawStatusTo(HDC target,POINT screen,int dpi,const Model&,const Layout&,PointerState,
+                      HICON logo,FontCache&,const DockPalette&);
     size_t BufferBytes() const;
 private:
     friend struct PreviewSample;
+    friend struct PanelTest;
     struct Glyph {
         Box hit;
         Face icon;
@@ -67,11 +72,13 @@ private:
     int dragLine_{-1};
     unsigned generation_{};
     DockStyle style_{DockStyle::Frosted};
-    bool bright_{},submitted_{};
+    bool bright_{},submitted_{},edgeToEdge_{};
     HWND lastWindow_{};
     POINT lastAt_{};
     std::vector<Pixel> plate_;
-    bool Prepare(RECT plate,int dpi,const DockPalette& palette,DockStyle style);
+    bool Prepare(RECT plate,int dpi,const DockPalette& palette,DockStyle style,bool edgeToEdge=false);
+    bool ComposeStatus(RECT bounds,int dpi,const Model&,const Layout&,PointerState,HICON,FontCache&,
+                       const DockPalette&,const RECT* dirty);
     void RestorePlate(RECT plate);
     void DrawPreview(const Glyph& g,int dpi);
     bool Compose(POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,bool full,int footer=0,

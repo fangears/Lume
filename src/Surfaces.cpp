@@ -14,6 +14,22 @@ void zoneOpacity(HWND hwnd,ZoneStyle style,const DockPalette& palette) {
 }
 } // namespace
 
+// 逐像素透明窗口没有普通的重绘区域，首次显示和局部更新都必须主动提交。
+bool App::PresentStatus(const RECT* dirty) {
+    RECT r{};
+    if (!IsWindowVisible(bar_.hwnd) || !GetWindowRect(bar_.hwnd,&r) || IsRectEmpty(&r)) return false;
+    ++paints_;
+    return bar_.glass.PresentStatus(bar_.hwnd,r,bar_.Scale(dpi_),model_,bar_.layout,bar_.pointer,
+                                    logo_,fonts_,palette_,dirty);
+}
+
+void App::RedrawButton(Surface& s,int index) {
+    if (index<0 || size_t(index)>=s.layout.buttons.size()) return;
+    const auto r=s.layout.buttons[index].box.pixels(s.Scale(dpi_));
+    if (s.view==View::MenuBar) PresentStatus(&r);
+    else InvalidateRect(s.hwnd,&r,FALSE);
+}
+
 void App::Position(Surface& s,Layout layout,bool force) {
     int dpi=s.Scale(dpi_);
     RECT r=layout.bounds.pixels(dpi);
@@ -58,7 +74,10 @@ void App::Position(Surface& s,Layout layout,bool force) {
         if (IsIconic(s.hwnd)) ShowWindow(s.hwnd,SW_SHOWNOACTIVATE);
         SetWindowPos(s.hwnd,after,r.left,r.top,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
     }
-    if (!same || force || !visible) InvalidateRect(s.hwnd,nullptr,FALSE);
+    if (s.view==View::MenuBar) {
+        if ((!same || force || !visible || !EqualRect(&r,&old)) && !PresentStatus())
+            ShowWindow(s.hwnd,SW_HIDE);
+    } else if (!same || force || !visible) InvalidateRect(s.hwnd,nullptr,FALSE);
 }
 
 void App::SetZoneStyle(ZoneStyle style) {
@@ -152,14 +171,13 @@ void App::Render(bool layoutBoard) {
         ShowWindow(bar_.hwnd,SW_HIDE);
     } else {
         if (model_.showMenuBar && !IsRectEmpty(&menuBounds_)) {
-            Position(bar_,model_.MenuBar(),layoutBoard);
+            Position(bar_,model_.MenuBar(),layoutBoard || dockDirty_);
             if (!IsWindowVisible(bar_.hwnd)) {
                 SetBarRunning(false,false);
                 NotifyProblem(L"顶部菜单栏无法显示，已暂停。可在设置中重试。");
                 SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);
             }
         } else ShowWindow(bar_.hwnd,SW_HIDE);
-        InvalidateRect(bar_.hwnd,nullptr,FALSE);
         if (!model_.showDock || IsRectEmpty(&dockBounds_) || shell_.Peeking()) HideDock(dock_);
         else PlaceDock(dock_,model_.Dock(),layoutBoard || change);
     }

@@ -6,7 +6,7 @@ namespace lume {
 struct DockPalette;
 struct NativeImage {
     int w{},h{};
-    bool darkGlyph{};
+    bool darkGlyph{},lightGlyph{};
     std::vector<unsigned char> pixels;
     explicit NativeImage(HICON source);
 };
@@ -22,6 +22,7 @@ struct PointerState {
     bool drop{};
 };
 int Radius(View view, const Layout& layout);
+void PaintTray(HDC dc,int dpi,const Model&,const Layout&,PointerState,FontCache&);
 void PaintContent(HDC dc, int dpi, View view, const Model& model, const Layout& layout,
                   PointerState pointer, HICON logo, FontCache& fonts,
                   const DockPalette* palette=nullptr,POINT origin={});

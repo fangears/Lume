@@ -66,7 +66,8 @@ bool App::Create(Surface& s,LPCWSTR name,LPCWSTR title) {
     if (s.view==View::Rail) ex|=WS_EX_NOREDIRECTIONBITMAP;
     s.hwnd=CreateWindowExW(ex,name,title,WS_POPUP,0,0,1,1,nullptr,nullptr,instance_,&s);
     if (s.hwnd && s.view==View::DockEdge) SetLayeredWindowAttributes(s.hwnd,0,1,LWA_ALPHA);
-    else if (s.hwnd && glass && s.view!=View::Dock) SetLayeredWindowAttributes(s.hwnd,0,s.view==View::MenuBar?239:245,LWA_ALPHA);
+    else if (s.hwnd && glass && s.view!=View::Dock && s.view!=View::MenuBar)
+        SetLayeredWindowAttributes(s.hwnd,0,245,LWA_ALPHA);
     return s.hwnd!=nullptr;
 }
 
@@ -1001,8 +1002,7 @@ void App::SetHot(Surface& s,int index) {
         for (auto n:{previous,index}) if (n>=0 && size_t(n)<s.layout.buttons.size()) {
             const auto& button=s.layout.buttons[n];
             if (button.action==Action::Move || button.action==Action::Resize) continue;
-            auto rect=button.box.pixels(s.Scale(dpi_));
-            InvalidateRect(s.hwnd,&rect,FALSE);
+            RedrawButton(s,n);
         }
         return;
     }
@@ -1130,8 +1130,7 @@ void App::UpdateBattery(BatteryState next) {
     const auto item=std::ranges::find(buttons,Action::Battery,&Button::action);
     if (item==buttons.end()) return;
     item->tip=model_.BatteryTip();
-    const auto r=item->box.pixels(dpi_);
-    InvalidateRect(bar_.hwnd,&r,FALSE);
+    RedrawButton(bar_,int(item-buttons.begin()));
     if (bar_.pointer.hot==item-buttons.begin() && IsWindowVisible(tip_)) Timer(TipDelay);
 }
 
@@ -1141,8 +1140,7 @@ void App::ClockTick() {
     const auto& buttons=bar_.layout.buttons;
     const auto clock=std::ranges::find(buttons,Action::Clock,&Button::action);
     if (model_.showMenuBar && clock!=buttons.end()) {
-        const auto r=clock->box.pixels(dpi_);
-        InvalidateRect(bar_.hwnd,&r,FALSE);
+        RedrawButton(bar_,int(clock-buttons.begin()));
     }
     if (calendar_.hwnd && IsWindowVisible(calendar_.hwnd)) InvalidateRect(calendar_.hwnd,nullptr,FALSE);
     if (model_.showMenuBar || model_.autoUpdate)
@@ -1561,6 +1559,12 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             EndPaint(s.hwnd,&ps);
             return 0;
         }
+        if (s.view==View::MenuBar) {
+            PAINTSTRUCT ps{};
+            BeginPaint(s.hwnd,&ps);
+            EndPaint(s.hwnd,&ps);
+            return 0;
+        }
         if (s.view==View::Dock || s.view==View::Rail) {
             PAINTSTRUCT ps{};
             BeginPaint(s.hwnd,&ps);
@@ -1587,8 +1591,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             model_.zones.at(s.layout.zone).browse=-1;
             InvalidateRect(s.hwnd,nullptr,FALSE);
         }
-        SetHot(s,-1);
         s.pointer.pressed=-1;
+        SetHot(s,-1);
         if (rightPress_.surface==&s) rightPress_={};
         if (TraySurface(s.view)) {
             trayDouble_=false;
@@ -1890,6 +1894,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         glassWorker_.join();
         if (palette_.transparent) {
             palette_.Replace(std::move(pendingBands_));
+            PresentStatus();
             if (model_.zoneStyle==ZoneStyle::Frosted) {
                 if (IsWindowVisible(board_.hwnd)) InvalidateRect(board_.hwnd,nullptr,FALSE);
                 for (const auto& [id,zone]:zones_)

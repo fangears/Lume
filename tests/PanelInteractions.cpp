@@ -637,9 +637,9 @@ struct PanelTest {
             const auto r=button.box.pixels(app.dpi_);
             return MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2);
         };
-        auto clean=[&] {
-            UpdateWindow(bar.hwnd);
-            expect(!GetUpdateRect(bar.hwnd,nullptr,FALSE));
+        // 透明窗口直接提交，检查实际提交的横向范围，不依赖普通窗口的更新区域。
+        auto partial=[&](RECT dirty) {
+            expect(bar.glass.submitted_ && bar.glass.left_==dirty.left && bar.glass.right_==dirty.right);
         };
         const auto normal=bar.layout;
         app.UpdateBattery({74,true});
@@ -648,15 +648,14 @@ struct PanelTest {
         expect(b.tip.find(L"未充电")!=std::wstring::npos);
         const auto at=point(b);
         app.Dispatch(bar,WM_LBUTTONDOWN,MK_LBUTTON,at);
-        clean();
+        expect(bar.glass.submitted_);
         app.UpdateBattery({75,true,true});
         const auto dirty=b.box.pixels(app.dpi_);
-        RECT r{};
-        expect(GetUpdateRect(bar.hwnd,&r,FALSE) && EqualRect(&dirty,&r));
+        partial(dirty);
         expect(bar.pointer.pressed==index && b.tip.find(L"75%")!=std::wstring::npos);
-        clean();
+        const auto paints=app.paints_;
         app.UpdateBattery(m.battery);
-        expect(!GetUpdateRect(bar.hwnd,nullptr,FALSE));
+        expect(app.paints_==paints);
         launched.clear();
         app.Dispatch(bar,WM_LBUTTONUP,0,at);
         expect(launched==L"ms-settings:powersleep");
@@ -666,12 +665,11 @@ struct PanelTest {
         app.Dispatch(bar,WM_RBUTTONUP,0,at);
         expect(launched==L"ms-settings:powersleep" && popupLabels==choosePath);
         choosePath.clear();
-        clean();
         app.ClockTick();
         const auto clock=std::ranges::find(bar.layout.buttons,Action::Clock,&Button::action);
         expect(clock!=bar.layout.buttons.end());
         const auto clockBox=clock->box.pixels(app.dpi_);
-        expect(GetUpdateRect(bar.hwnd,&r,FALSE) && EqualRect(&clockBox,&r));
+        partial(clockBox);
         KillTimer(app.board_.hwnd,App::TimeChanged);
         // 右键尚未松开时移除电池，不能让托盘项目滑入原位置。
         app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,at);
