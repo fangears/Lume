@@ -8,7 +8,7 @@ namespace {
 using Option=SettingsView::Option;
 using Page=SettingsView::Page;
 constexpr const wchar_t* names[]={L"程序坞与顶栏",L"台前调度",L"桌面分区",L"调度中心",L"软件更新"};
-static_assert(std::size(names)==SettingsView::navCount);
+static_assert(std::size(names)==SettingsView::pageCount);
 constexpr int screenHeight=58;
 constexpr int appearanceHeight=56;
 constexpr int groupTitleHeight=26,plainRowHeight=48,detailRowHeight=59;
@@ -98,8 +98,9 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     }
     rows.clear();
     groups.clear();
-    for (int i=0;i<navCount;++i)
+    for (int i=0;i<pageCount;++i)
         rows.push_back({{10,92+i*45,sidebar-20,40},Option::Navigate,i,names[i],{},i==int(page)});
+    rows.push_back({{10,height-52,sidebar-20,40},Option::Project,0,sidebar<180?L"GitHub 收藏":L"在 GitHub 收藏"});
     int y=hero.bottom()+(hero.h?22:6);
     auto group=[&](std::wstring title) {
         if (!groups.empty()) y+=gap;
@@ -254,7 +255,7 @@ namespace lume {
 namespace {
 using namespace Gdiplus;
 constexpr DWORD accents[]={0xff087aff,0xff8261ee,0xff0da585,0xff2875a8,0xff617796};
-static_assert(std::size(accents)==SettingsView::navCount);
+static_assert(std::size(accents)==SettingsView::pageCount);
 struct Caption {
     Box box;
     std::wstring text;
@@ -320,6 +321,20 @@ struct Pencil {
         const int a=(r+1)/2;
         g.DrawLine(&pen,x-a,y-r-a,x,y-r);
         g.DrawLine(&pen,x-a,y-r+a,x,y-r);
+    }
+    void externalLink(int x,int y,DWORD ink) {
+        line(x-5,y+5,x+5,y-5,ink,1.6f);
+        line(x-3,y-5,x+5,y-5,ink,1.6f);
+        line(x+5,y+3,x+5,y-5,ink,1.6f);
+    }
+    void star(int x,int y) {
+        const Point points[]={{x,y-10},{x+3,y-4},{x+10,y-3},{x+5,y+2},{x+6,y+9},
+                              {x,y+6},{x-6,y+9},{x-5,y+2},{x-10,y-3},{x-3,y-4}};
+        LinearGradientBrush gold(Point(x,y-11),Point(x,y+10),Color(0xffffe489),Color(0xffffb52c));
+        Pen rim(Color(0xffd88a0d),1.2f);
+        rim.SetLineJoin(LineJoinRound);
+        g.FillPolygon(&gold,points,int(std::size(points)));
+        g.DrawPolygon(&rim,points,int(std::size(points)));
     }
     void symbol(int index,int x,int y) {
         const DWORD ink=0xffffffff;
@@ -528,7 +543,7 @@ struct Pencil {
 };
 } // namespace
 
-void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& fonts,DockPalette& palette,bool railKey) {
+void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& fonts,DockPalette& palette) {
     const auto px=[dpi](int n){return MulDiv(n,dpi,96);};
     const DWORD ink=dark?0xfff5f5f7:0xff1b1c22,muted=dark?0xffb1b2b7:0xff63666e;
     const DWORD faint=dark?0xff848589:0xff898c95,separator=dark?0xff44454a:0xffe6e7ea;
@@ -545,18 +560,6 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
         if (!compact) {
             p.text({66,24,sidebar-70,23},L"微光桌面",16,ink,true);
             p.text({66,46,sidebar-70,17},LUME_VERSION_TEXT,12,muted);
-            if ((m.shortcut || railKey) && height>=436) {
-                int y=height-(m.shortcut && railKey?99:70);
-                p.line(20,y-12,sidebar-20,y-12,separator);
-                p.text({20,y,sidebar-36,18},L"快捷键",12,muted,true);
-                auto shortcut=[&](const wchar_t* label,const wchar_t* keys) {
-                    y+=27;
-                    p.text({20,y,53,20},label,12,muted);
-                    p.text({73,y,sidebar-81,20},keys,12,muted,false,false,true);
-                };
-                if (m.shortcut) shortcut(L"桌面分区",L"Ctrl+Alt+D");
-                if (railKey) shortcut(L"最近应用",L"Ctrl+Alt+W");
-            }
         }
         const auto nav=static_cast<int>(page);
         p.text({hero.x,hero.y-56-scroll,hero.w,44},names[nav],23,ink,true);
@@ -596,7 +599,16 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
             const auto r=side?row.area:shifted(row.area);
             if (r.y>=height || r.bottom()<=0) continue;
             const int y=r.y+r.h/2;
-            if (side) {
+            if (row.option==Option::Project) {
+                p.fill(r,9,dark?0xff35373d:0xcfffffff);
+                p.edge(r,9,dark?0x21ffffff:0x140d1729);
+                if (over) p.fill(r,9,down?0x30ffab18:0x18ffb52c);
+                p.star(compact?sidebar/2:r.x+21,y);
+                if (!compact) {
+                    p.text({r.x+37,r.y,r.w-60,r.h},row.name,r.w<150?12:13,ink,r.w>=150);
+                    p.externalLink(r.right()-17,y,muted);
+                }
+            } else if (side) {
                 const int x=compact?sidebar/2:r.x+22;
                 if (row.checked) p.fill(r,9,blue);
                 if (over) p.fill(r,9,down?0x21000000:dark?0x19ffffff:0x0e0c1529);
@@ -700,11 +712,7 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 } else if (state==ReservationState::Checking) {
                     p.text(r,L"确认中",12,muted,false,false,true);
                 } else if (row.option==Option::ReleaseNotes) {
-                    const int x=r.right()-29;
-                    const auto color=row.enabled?muted:faint;
-                    p.line(x-4,y+5,x+6,y-5,color,1.8f);
-                    p.line(x-2,y-5,x+6,y-5,color,1.8f);
-                    p.line(x+6,y+3,x+6,y-5,color,1.8f);
+                    p.externalLink(r.right()-28,y,row.enabled?muted:faint);
                 } else if (action) {
                     const int x=r.right()-23;
                     p.line(x,y-4,x+4,y,row.enabled?muted:faint,1.8f);

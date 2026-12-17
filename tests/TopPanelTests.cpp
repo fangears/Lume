@@ -110,6 +110,11 @@ void preferences() {
                 v.Arrange(m,width,height);
                 verify(v.groups.size()==2 && v.groups[0].area.bottom()<v.groups[1].area.y);
                 verify(v.rows[static_cast<int>(page)].checked);
+                const auto& project=v.rows[SettingsView::pageCount];
+                verify(project.option==Opt::Project && project.enabled && !project.checked);
+                verify(project.area.y>v.rows[int(Page::Updates)].area.bottom() && project.area.bottom()==height-12);
+                const POINT star{project.area.x+21,project.area.y+20};
+                verify(v.Hit(star)==SettingsView::pageCount);
                 verify(v.Hit({-1,0})==-1 && v.Hit({width,0})==-1 && v.Hit({width/2,height})==-1);
                 if (height>=590 || (page==Page::Zones && height>=540)) verify(!v.limit && v.Scrollbar()==Box{});
                 if (page==Page::Mission)
@@ -133,10 +138,11 @@ void preferences() {
                         row.option==Opt::DesktopTap || row.option==Opt::Counts) verify(row.enabled==enabled);
                     if (!row.enabled) continue;
                     verify(v.Focus(i) && v.focus==i);
-                    const int y=area.y-(row.option==Opt::Navigate?0:v.scroll);
+                    const int y=area.y-(i<SettingsView::navCount?0:v.scroll);
                     verify(y>=0 && y+area.h<=height);
                     verify(v.Hit({area.x+area.w/2,y+area.h/2})==i);
                     verify(v.Hit({area.right()-18,y+area.h/2})==i);
+                    verify(v.Hit(star)==SettingsView::pageCount);
                 }
             }
         }

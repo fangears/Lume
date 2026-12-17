@@ -186,6 +186,11 @@ void App::ApplySetting(SettingsView::Row row) {
         v.Navigate(static_cast<SettingsView::Page>(row.index));
         RefreshSettings();
         return;
+    case Opt::Project:
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(settingsWindow_,L"open",L"https://github.com/fangears/Lume",
+                                                     nullptr,nullptr,SW_SHOWNORMAL))<=32)
+            NotifyProblem(L"无法打开项目主页，请检查默认浏览器设置。");
+        return;
     case Opt::Dock: SetBarEnabled(true,!m.showDock);return;
     case Opt::MenuBar: SetBarEnabled(false,!m.showMenuBar);return;
     case Opt::AutoZones:
@@ -324,7 +329,7 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
             HDC buffer=CreateCompatibleDC(dc);
             HBITMAP bitmap=buffer?CreateCompatibleBitmap(dc,r.right,r.bottom):nullptr;
             auto old=bitmap?SelectObject(buffer,bitmap):nullptr;
-            v.Draw(old?buffer:dc,dpi,model_,logo_,fonts_,palette_,railKey_);
+            v.Draw(old?buffer:dc,dpi,model_,logo_,fonts_,palette_);
             if (old) {
                 BitBlt(dc,0,0,r.right,r.bottom,buffer,0,0,SRCCOPY);
                 SelectObject(buffer,old);

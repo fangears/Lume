@@ -28,7 +28,7 @@ bool save(std::filesystem::path path,const Model& m,SettingsView::Page page,int 
     auto bitmap=CreateDIBSection(dc,&bi,DIB_RGB_COLORS,&pixels,nullptr,0);
     if (!bitmap) {DeleteDC(dc);return false;}
     auto previous=SelectObject(dc,bitmap);
-    v.Draw(dc,dpi,m,LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1)),fonts,palette,true);
+    v.Draw(dc,dpi,m,LoadIconW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1)),fonts,palette);
     GdiFlush();
     bool ok;
     {

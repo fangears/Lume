@@ -7,9 +7,10 @@ namespace lume {
 // 设置页仅在打开时构造。绘制与命中共用逻辑坐标，更新进度来自服务的状态快照。
 struct SettingsView {
     enum class Page { Dock,Stage,Zones,Mission,Updates };
-    static constexpr int navCount=static_cast<int>(Page::Updates)+1;
+    static constexpr int pageCount=static_cast<int>(Page::Updates)+1;
+    static constexpr int navCount=pageCount+1; // 页面与固定在侧栏底部的项目链接
     enum class Option {
-        Navigate, Dock, MenuBar, AutoZones, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
+        Navigate, Project, Dock, MenuBar, AutoZones, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
         Zones, Appearance, Counts, Manage, NewZone, Genie, MissionKey, MissionMotion, TryMission,
         AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes
     };
@@ -46,7 +47,7 @@ struct SettingsView {
     bool Scroll(int amount);
     Box Scrollbar() const;
     bool Focus(int next);
-    void Draw(HDC dc,int dpi,const Model&,HICON logo,FontCache&,DockPalette&,bool railKey);
+    void Draw(HDC dc,int dpi,const Model&,HICON logo,FontCache&,DockPalette&);
 private:
     UpdatePhase lastPhase_{};
     int logoSize_{};
