@@ -70,7 +70,7 @@ private:
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
         TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
-        StartupWindowCheck,StartupSideCheck,TrayFocusCheck
+        StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};

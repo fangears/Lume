@@ -1,4 +1,6 @@
 #include "StageManager.h"
+#include "Dpi.h"
+#include "SnapLayout.h"
 
 #include <shobjidl.h>
 #include <wrl/client.h>
@@ -216,6 +218,17 @@ struct StageManager::State {
     struct TrayOrigin { HWND window; DWORD pid,thread; Scope scope; };
     std::vector<TrayOrigin> trayOrigins;
     ULONGLONG trayUntil{};
+    struct Snapped {
+        Scope scope;
+        DWORD pid,thread;
+        ULONGLONG group;
+        RECT frame;
+    };
+    std::unordered_map<HWND,Snapped> snapped;
+    ULONGLONG serial{};
+    std::vector<HWND> awaitingPartner;
+    HWND snapTarget{};
+    ULONGLONG snapUntil{},lastGroup{};
 
     State() {
         CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
@@ -244,6 +257,98 @@ struct StageManager::State {
             return ThreadOf(window, record.pid) != record.thread || !IsWindowVisible(window) ||
                    record.Released(IsIconic(window) != FALSE);
         });
+    }
+
+    void TrackSnaps(std::span<WindowItem> items,const GUID& desktop) {
+        awaitingPartner.clear();
+        std::unordered_map<HMONITOR,std::vector<snap::Pane>> screens;
+        std::erase_if(snapped,[&](const auto& pair) {
+            const auto& [h,old]=pair;
+            if (ThreadOf(h,old.pid)!=old.thread || !IsWindowVisible(h)) return true;
+            const auto it=std::ranges::find(items,h,&WindowItem::handle);
+            if (old.scope.desktop!=desktop) return it!=items.end();
+            return it==items.end() || it->processId!=old.pid || it->monitor!=old.scope.monitor ||
+                   (it->isMinimized && !it->stageParked);
+        });
+        for (auto& item:items) {
+            item.snapGroup=0;
+            item.snapBounds={};
+            if (item.isMinimized || item.stageParked || !item.monitor || desktop==GUID{}) continue;
+            const Scope expected{item.monitor,desktop};
+            const auto h=item.handle;
+            const auto old=snapped.find(h);
+            const bool known=old!=snapped.end() && old->second.scope==expected;
+            auto pane=snap::Read(h,known);
+            if (!pane || !ThreadOf(h,item.processId) || !Ordinary(h) || !InScope(h,expected,true)) {
+                if (known && !IsIconic(h) && (IsZoomed(h) || !InScope(h,expected))) snapped.erase(h);
+                continue;
+            }
+            if (known && !pane->arranged && !pane->legacy) {
+                // 系统还原后可能暂时未标记贴靠。仅当仍在原位时沿用该扇窗口的归属。
+                const auto& r=pane->frame;
+                const auto& before=old->second.frame;
+                const auto delta=std::max({std::abs(r.left-before.left),std::abs(r.top-before.top),
+                                           std::abs(r.right-before.right),std::abs(r.bottom-before.bottom)});
+                if (delta>MulDiv(6,dpi::Window(h),96)) {snapped.erase(h);continue;}
+                pane->arranged=true;
+            }
+            auto& panes=screens[item.monitor];
+            if (item.isActive) panes.insert(panes.begin(),*pane);
+            else panes.push_back(*pane);
+        }
+        for (auto& [screen,panes]:screens) {
+            MONITORINFO info{sizeof(info)};
+            if (!GetMonitorInfoW(screen,&info)) continue;
+            const auto scale=dpi::Window(panes.front().window);
+            while (!panes.empty()) {
+                const auto first=panes.front();
+                const auto group=snap::Group(panes,first.window,info.rcWork,scale);
+                if (group.empty()) {
+                    // 同组的另一扇若还在还原队列中，保留原有分屏。两者已经可见但不再
+                    // 相邻则解除旧组合，避免把重新贴靠在同一位置的窗口当成分屏。
+                    const auto old=snapped.find(first.window);
+                    if (old!=snapped.end() && std::ranges::any_of(panes,[&](const auto& p) {
+                        const auto peer=snapped.find(p.window);
+                        return peer!=snapped.end() && peer!=old && peer->second.group==old->second.group;
+                    })) snapped.erase(old);
+                    if (first.arranged && !snapped.contains(first.window)) awaitingPartner.push_back(first.window);
+                    panes.erase(panes.begin());
+                    continue;
+                }
+                if (!snap::Complete(group,info.rcWork,scale)) awaitingPartner.push_back(first.window);
+                // 同一组缩放或切换焦点不改变标识。只有新组合才分配新编号。
+                const auto prior=snapped.find(first.window);
+                auto id=prior==snapped.end()?0:prior->second.group;
+                if (!id || std::ranges::any_of(group,[&](const auto& p) {
+                    const auto it=snapped.find(p.window);
+                    return it==snapped.end() || it->second.group!=id;
+                }) || std::ranges::any_of(panes,[&](const auto& p) {
+                    const auto it=snapped.find(p.window);
+                    return it!=snapped.end() && it->second.group==id &&
+                           std::ranges::find(group,p.window,&snap::Pane::window)==group.end();
+                })) id=++serial;
+                for (const auto& pane:group) {
+                    const auto item=std::ranges::find(items,pane.window,&WindowItem::handle);
+                    const auto thread=ThreadOf(pane.window,item->processId);
+                    if (!thread) continue;
+                    snapped[pane.window]={{screen,desktop},item->processId,thread,id,pane.frame};
+                }
+                std::erase_if(panes,[&](const auto& p){
+                    return std::ranges::find(group,p.window,&snap::Pane::window)!=group.end();
+                });
+            }
+        }
+        std::unordered_map<ULONGLONG,unsigned> counts;
+        for (const auto& [h,old]:snapped) ++counts[old.group];
+        std::erase_if(snapped,[&](const auto& pair){return counts[pair.second.group]<2;});
+        for (auto& item:items) {
+            const auto it=snapped.find(item.handle);
+            if (it==snapped.end() || it->second.scope!=Scope{item.monitor,desktop} ||
+                it->second.pid!=item.processId) continue;
+            const auto& r=it->second.frame;
+            item.snapGroup=it->second.group;
+            item.snapBounds={r.left,r.top,r.right,r.bottom};
+        }
     }
 
     bool Park(const WindowItem& item, const Scope& expected, HWND target,
@@ -299,11 +404,12 @@ void StageManager::SetEnabled(bool enabled) {
     else state_.reset();
 }
 
-bool StageManager::Prepare(std::span<const WindowItem> items,const GUID& desktop,HWND foreground,
+bool StageManager::Prepare(std::span<WindowItem> items,const GUID& desktop,HWND foreground,
                            DesktopResults& results) {
     if (!state_ || !state_->manager || desktop==GUID{} || !foreground ||
         foreground!=GetForegroundWindow()) return false;
     auto& state=*state_;
+    MarkParked(items,desktop);
     std::unordered_map<HMONITOR,const WindowItem*> leads;
     for (const auto& item:items) {
         if (item.isMinimized && item.monitor && item.handle!=foreground) {
@@ -350,6 +456,7 @@ void StageManager::MarkParked(std::span<WindowItem> items,const GUID& desktop) {
             held->second.scope==Scope{item.monitor,desktop} &&
             (item.isMinimized || held->second.phase==Parked::Minimizing);
     }
+    state_->TrackSnaps(items,desktop);
 }
 
 void StageManager::Select(const WindowItem& target,std::span<const WindowItem> items,
@@ -358,6 +465,7 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
     auto& state=*state_;
     const Scope scope{target.monitor,desktop};
     if (!state.InScope(target.handle,scope,true)) return;
+    if (target.snapGroup) single=false;
     state.single=single?target.handle:nullptr;
     state.singlePid=single?target.processId:0;
     state.last=nullptr;
@@ -366,7 +474,7 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
     state.Prune();
     // 后排窗口先还原，主窗口由调用方最后激活。已列在程序坞的最小化窗口不跟随。
     for (const auto& item:items) {
-        if (item.handle==target.handle || item.monitor!=target.monitor || !SameApp(target,item) ||
+        if (item.handle==target.handle || item.monitor!=target.monitor || !SameStageCard(target,item) ||
             !ThreadOf(item.handle,item.processId)) continue;
         const auto held=state.parked.find(item.handle);
         if (held!=state.parked.end() && held->second.pid==item.processId && held->second.scope==scope) {
@@ -411,6 +519,11 @@ bool StageManager::CancelPendingMinimize(const WindowItem& item,const GUID& desk
 
 bool StageManager::Together(const WindowItem& a, const WindowItem& b, const GUID& desktop) const {
     if (!a.monitor || a.monitor != b.monitor) return false;
+    if (state_ && (a.snapGroup || b.snapGroup)) {
+        const auto group=state_->snapped.find(a.handle);
+        return SameStageCard(a,b) && group!=state_->snapped.end() && group->second.scope.desktop==desktop &&
+               group->second.group==a.snapGroup;
+    }
     if (SameApp(a, b)) return true;
     if (!state_) return false;
     const auto group = state_->Find(a, desktop);
@@ -418,7 +531,7 @@ bool StageManager::Together(const WindowItem& a, const WindowItem& b, const GUID
 }
 
 void StageManager::Join(const WindowItem& lead, const WindowItem& other, const GUID& desktop) {
-    if (!state_ || desktop == GUID{} || !lead.monitor || lead.monitor != other.monitor ||
+    if (!state_ || desktop == GUID{} || !lead.monitor || lead.monitor != other.monitor || lead.snapGroup || other.snapGroup ||
         (!lead.processId && lead.exePath.empty()) || (!other.processId && other.exePath.empty()) ||
         Together(lead, other, desktop)) return;
     auto& groups = state_->groups;
@@ -523,11 +636,21 @@ void StageManager::BeginTraySwitch(std::span<const WindowItem> current,const GUI
     if (!state_ || desktop==GUID{}) return;
     auto& state=*state_;
     for (const auto& w:current) {
-        if ((!w.isActive && !w.stillOnStage) || w.isMinimized || !w.monitor) continue;
+        if (w.isMinimized || !w.monitor) continue;
+        const bool paired=w.snapGroup && std::ranges::any_of(current,[&](const auto& other) {
+            return SameStageCard(w,other) && (other.isActive || other.stillOnStage) && !other.isMinimized;
+        });
+        if (!w.isActive && !w.stillOnStage && !paired) continue;
         if (const auto thread=ThreadOf(w.handle,w.processId))
             state.trayOrigins.push_back({w.handle,w.processId,thread,{w.monitor,desktop}});
     }
     state.trayUntil=GetTickCount64()+1500;
+}
+
+UINT StageManager::SnapDelay() const {
+    if (!state_ || !state_->snapTarget) return 0;
+    const auto now=GetTickCount64();
+    return state_->snapUntil>now?static_cast<UINT>(state_->snapUntil-now):0;
 }
 
 void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, const GUID& desktop,
@@ -541,7 +664,21 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
         !Ordinary(target,tray)) return;
     const Scope scope{lead->monitor, desktop};
     if (!state.InScope(target, scope, true)) return;
-    const bool switched=state.last!=target || state.scope!=scope;
+    const bool switched=state.last!=target || state.scope!=scope || state.lastGroup!=lead->snapGroup;
+    // 贴靠助手可能先激活新应用，随后才把它安排到余下的空间。只等尚未填满的
+    // 贴靠窗口，普通应用切换及明确的托盘启动不受影响，同一目标不会连续推迟。
+    const auto now=GetTickCount64();
+    if (switched && !tray && !lead->snapGroup &&
+        std::ranges::any_of(state.awaitingPartner,[&](HWND h){
+            return h!=target && MonitorFromWindow(h,MONITOR_DEFAULTTONULL)==scope.monitor;
+        })) {
+        if (state.snapTarget!=target) {
+            state.snapTarget=target;
+            state.snapUntil=now+280;
+        }
+        if (now<state.snapUntil) return;
+    }
+    state.snapTarget=nullptr;
     state.scope=scope;
     state.Prune();
 
@@ -587,6 +724,7 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
     }
     if (foreground()==target) {
         state.last=target;
+        state.lastGroup=lead->snapGroup;
         state.single=nullptr;
     }
 }

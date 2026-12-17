@@ -5,6 +5,10 @@
 namespace lume {
 
 bool SameApp(const WindowItem& a, const WindowItem& b);
+// 分屏按具体窗口组合，避免唤回同应用在其他分屏或独立卡片中的窗口。
+inline bool SameStageCard(const WindowItem& a,const WindowItem& b) {
+    return a.snapGroup || b.snapGroup ? a.snapGroup==b.snapGroup && a.monitor==b.monitor : SameApp(a,b);
+}
 
 // 每个桌面单独保存本次收起的普通窗口。仅记录身份，绝不复制应用内容。
 enum class DesktopAction { Show, Restore, RestoreAll, Zones };
@@ -43,11 +47,12 @@ public:
     ~StageManager();
     void SetEnabled(bool enabled);
     // 首次接管保留每屏前台，已最小化的普通窗口优先由侧栏展示，退出时不自动展开。
-    bool Prepare(std::span<const WindowItem> items,const GUID& desktop,HWND foreground,DesktopResults& results);
+    bool Prepare(std::span<WindowItem> items,const GUID& desktop,HWND foreground,DesktopResults& results);
     bool Enabled() const;
     // 托盘操作可能先显示临时窗口，再异步激活主窗口。只记住操作前各屏的前台。
     void BeginTraySwitch(std::span<const WindowItem> current,const GUID& desktop);
     void EndTraySwitch();
+    UINT SnapDelay() const;
     using ReadFocus = HWND (WINAPI*)();
     void Focus(const std::vector<WindowItem>& current, HWND target, const GUID& desktop,
                ReadFocus foreground=GetForegroundWindow);

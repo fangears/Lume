@@ -160,7 +160,7 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
             }
         } else for (int i=0;i<static_cast<int>(m.windows.size());++i) {
             const auto& w=m.windows[i];
-            if (SameApp(w,app) && m.OnScreen(w,app.monitor))
+            if ((s.view==View::Rail?SameStageCard(w,app):SameApp(w,app)) && m.OnScreen(w,app.monitor))
                 add(Window,w.title.empty()?w.appName:w.title,i,w.isActive);
         }
         const bool minimize=!app.isMinimized && size_t(index)<m.windows.size();

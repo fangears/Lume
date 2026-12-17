@@ -7,7 +7,7 @@ add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX STRICT WIN
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc:__cplusplus;/MP>")
 
 add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/DesktopService.cpp Services/WindowService.cpp Services/WindowIcon.cpp Services/DockTarget.cpp
-  Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
+  Services/StageManager.cpp Services/SnapLayout.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp Services/AutoStart.cpp
   Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   src/Model.cpp src/MissionKey.cpp src/MissionLayout.cpp src/MissionView.cpp src/MissionControl.cpp src/Zones.cpp src/Motion.cpp src/Genie.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/DockPreview.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
@@ -87,9 +87,14 @@ if(BUILD_TESTING)
   target_include_directories(LumeBarSimulation PRIVATE .)
   target_link_libraries(LumeBarSimulation PRIVATE user32 dwmapi shcore)
   add_test(NAME startup-space COMMAND LumeBarSimulation)
-  add_executable(LumeStageLifecycle tests/StageLifecycle.cpp)
+  add_executable(LumeSnapLayoutTests tests/SnapLayoutTests.cpp Services/SnapLayout.cpp)
+  target_include_directories(LumeSnapLayoutTests PRIVATE .)
+  target_link_libraries(LumeSnapLayoutTests PRIVATE user32 dwmapi)
+  add_test(NAME snap-layout COMMAND LumeSnapLayoutTests)
+  set_tests_properties(snap-layout PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
+  add_executable(LumeStageLifecycle tests/StageLifecycle.cpp Services/SnapLayout.cpp)
   target_include_directories(LumeStageLifecycle PRIVATE .)
-  target_link_libraries(LumeStageLifecycle PRIVATE user32 ole32 uuid)
+  target_link_libraries(LumeStageLifecycle PRIVATE user32 ole32 uuid dwmapi shcore gdi32)
   add_test(NAME stage-lifecycle COMMAND LumeStageLifecycle)
   set_tests_properties(stage-lifecycle PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 15)
   add_test(NAME shell-recovery COMMAND LumeBarCheck --recovery)

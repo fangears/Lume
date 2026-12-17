@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <array>
 #include <memory>
 #include <optional>
 #include <span>
@@ -39,6 +40,9 @@ struct WindowItem {
     bool stageParked{}; // 由台前调度收起或在启动时接入，运行期间手动最小化仍留给程序坞。
     bool isSettings{};
     std::shared_ptr<HICON__> iconOwner;
+    // 台前调度只在本次运行内维护分屏。边界按物理像素记录左、上、右、下。
+    unsigned long long snapGroup{};
+    std::array<int,4> snapBounds{};
     bool operator==(const WindowItem&) const = default;
 };
 

@@ -351,7 +351,7 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         const auto active=std::ranges::find_if(apps,[&](const auto& w) {
             return w.isActive && !w.isMinimized && w.monitor==candidate.monitor && !SameApp(w,candidate);
         });
-        if (active!=apps.end()) {
+        if (active!=apps.end() && !active->snapGroup && !candidate.snapGroup) {
             query.canGroup=true;
             query.together=stage_.Together(*active,candidate,space_.id);
         }
@@ -618,6 +618,7 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
     const auto& apps=model_.windows;
     auto item=apps[index];
     const auto active=std::find_if(apps.begin(),apps.end(),[](auto& a){return a.isActive;});
+    if (item.snapGroup || (active!=apps.end() && active->snapGroup)) join=false;
     if (join && stage_.Enabled() && active!=apps.end()) {
         if (active->monitor!=item.monitor || switchingSpace_ || space_.id==GUID{}) return;
         stage_.Join(*active,item,space_.id);

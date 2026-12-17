@@ -19,5 +19,7 @@ std::optional<Pane> Read(HWND window,bool includeFloating=false);
 
 // 调用方按前后顺序提供同一屏幕、同一桌面上的候选窗口。返回顺序保持不变。
 std::vector<Pane> Group(std::span<const Pane> candidates,HWND lead,RECT work,int dpi);
+// 已经能组合的前两扇窗口，仍可能只占三栏或四格的一部分。
+bool Complete(std::span<const Pane> panes,RECT work,int dpi);
 
 } // namespace lume::snap

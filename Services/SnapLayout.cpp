@@ -88,6 +88,12 @@ struct Layout {
 };
 } // namespace
 
+bool Complete(std::span<const Pane> panes,RECT work,int dpi) {
+    if (panes.empty() || IsRectEmpty(&work) || dpi<=0) return false;
+    const Layout layout{work,std::max(1,MulDiv(8,dpi,96)),std::max(1,MulDiv(3,dpi,96))};
+    return layout.Filled(panes);
+}
+
 std::vector<Pane> Group(std::span<const Pane> candidates,HWND lead,RECT work,int dpi) {
     if (!lead || candidates.size()<2 || IsRectEmpty(&work) || dpi<=0) return {};
     const auto active=std::ranges::find(candidates,lead,&Pane::window);

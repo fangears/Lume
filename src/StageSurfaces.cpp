@@ -296,7 +296,7 @@ RECT App::CardFor(const WindowItem& item,HWND target) {
     auto layout=model_.Rail(true,band.screen,bandHeight(*s),s->strip.offset,target);
     const Button* found=nullptr;
     for (const auto& b:layout.buttons) {
-        if (SameApp(model_.windows[b.index],item)) {found=&b;break;}
+        if (SameStageCard(model_.windows[b.index],item)) {found=&b;break;}
     }
     if (!found && !layout.buttons.empty()) found=&layout.buttons.front();
     if (!found) layout.bounds={0,(bandHeight(*s)-110)/2,180,110};
@@ -333,6 +333,8 @@ void App::TransitionTo(const WindowItem* old,RECT from,const WindowItem* next,RE
     const auto monitor=entering?next->monitor:leaving?old->monitor:nullptr;
     auto* rail=RailFor(monitor);
     if (!rail || !monitor || (monitor==fullScreenMonitor_ && !fullScreenFitted_)) return;
+    // 分屏由系统保持多扇窗口的相对位置，单窗动效会在交接时遮住其余成员。
+    if ((old && old->snapGroup) || (next && next->snapGroup)) {StopTransition(monitor);return;}
     auto& effect=rail->strip.transition;
     const bool continuing=effect.Active();
     const GlassBand* background=nullptr;

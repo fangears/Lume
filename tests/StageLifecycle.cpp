@@ -1,6 +1,7 @@
 // 只在未切换到前台的私有桌面运行。用真实窗口验证收起、还原、位置和异步确认。
 // 该桌面没有虚拟桌面服务，测试提供归属、前台和外部应用的身份信息。
 #include "Services/StageManager.h"
+#include "Services/SnapLayout.h"
 #include <shobjidl.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -10,6 +11,7 @@
 
 namespace fixture {
 constexpr GUID desktop{22};
+std::unordered_map<HWND,lume::snap::Pane> panes;
 HWND focus{},remote{};
 HWND WINAPI foreground() {return focus;}
 BOOL WINAPI activate(HWND window) {focus=window;return TRUE;}
@@ -50,6 +52,18 @@ HRESULT manager(REFCLSID cls,IUnknown*,DWORD,REFIID iid,void** out) {
 }
 }
 
+// 私有桌面没有贴靠助手，只替换它提供的状态和边界。分组计算与所有收起、还原操作走产品代码。
+namespace lume::fixture_snap {
+using snap::Pane;
+using snap::Group;
+using snap::Complete;
+std::optional<Pane> Read(HWND h,bool includeFloating) {
+    const auto it=fixture::panes.find(h);
+    if (it!=fixture::panes.end() && (includeFloating || it->second.arranged)) return it->second;
+    return {};
+}
+}
+#define snap fixture_snap
 #define GetCurrentProcessId fixture::controller
 #define GetForegroundWindow fixture::foreground
 #define SetForegroundWindow fixture::activate
@@ -57,6 +71,7 @@ HRESULT manager(REFCLSID cls,IUnknown*,DWORD,REFIID iid,void** out) {
 #define ShowWindowAsync fixture::post
 #define GetTickCount64 fixture::ticks
 #include "Services/StageManager.cpp"
+#undef snap
 #undef GetTickCount64
 #undef ShowWindowAsync
 #undef CoCreateInstance
@@ -325,6 +340,158 @@ void traySwitch() {
     testTime=0;
 }
 
+void snapGroups() {
+    testTime=10000;
+    Windows windows;
+    const auto left=windows.add(L"editor.exe",40,90);
+    const auto right=windows.add(L"chat.exe",480,90);
+    windows.add(L"editor.exe",130,150);
+    const auto third=windows.add(L"other.exe",200,90);
+    auto& items=windows.items;
+    MONITORINFO info{sizeof(info)};
+    require(GetMonitorInfoW(items[0].monitor,&info)!=FALSE);
+    const auto work=info.rcWork;
+    const LONG split=work.left+(work.right-work.left)*3/7;
+    panes[left]={left,{work.left,work.top,split,work.bottom},true};
+    panes[right]={right,{split,work.top,work.right,work.bottom},true};
+    std::array<RECT,2> original{};
+    for (int i=0;i<2;++i) {
+        const auto h=items[i].handle;
+        const auto& r=panes[h].frame;
+        require(SetWindowPos(h,nullptr,r.left,r.top,r.right-r.left,r.bottom-r.top,
+                             SWP_NOZORDER|SWP_NOACTIVATE) && GetWindowRect(h,&original[i]));
+    }
+    StageManager stage;
+    stage.SetEnabled(true);
+    focus=left;
+    windows.refresh(stage);
+    StageManager::DesktopResults startup;
+    require(stage.Prepare(items,desktop,focus,startup) && startup.submitted==2);
+    windows.check(0b0011);
+    const auto group=items[0].snapGroup;
+    require(group && group==items[1].snapGroup && !items[2].snapGroup && !items[3].snapGroup);
+    require(items[0].snapBounds[2]==split && items[1].snapBounds[0]==split);
+    require(stage.Together(items[0],items[1],desktop) && !stage.Together(items[0],items[1],GUID{23}) &&
+            !stage.Together(items[0],items[2],desktop));
+    auto activate=[&](HWND target) {
+        focus=target;
+        ShowWindow(target,SW_SHOWNOACTIVATE);
+        windows.refresh(stage);
+        stage.Focus(items,focus,desktop,foreground);
+        windows.refresh(stage);
+        testTime+=400;
+    };
+    for (int n=0;n<20;++n) {
+        activate(n%2?left:right);
+        windows.check(0b0011);
+        if (n%2) stage.BeginTraySwitch(items,desktop);
+        activate(third);
+        windows.check(0b1000);
+        stage.EndTraySwitch();
+        require(items[0].stageParked && items[1].stageParked && items[0].snapGroup==group &&
+                items[1].snapGroup==group && !items[2].snapGroup);
+        if (n%2) stage.Select(items[n%2],items,desktop,false);
+        activate(n%2?right:left);
+        windows.check(0b0011);
+        windows.refresh(stage);
+        for (int i=0;i<2;++i) {
+            RECT actual{};
+            require(GetWindowRect(items[i].handle,&actual) && EqualRect(&actual,&original[i]));
+            require(items[i].snapGroup==group && !items[i].stageParked);
+        }
+    }
+    panes[right].arranged=false;
+    windows.refresh(stage);
+    require(items[1].snapGroup==group);
+    // 手动离开原位或最小化只退出分屏，不改变同程序其他窗口的手动状态。
+    panes[right].frame.left+=120;
+    windows.refresh(stage);
+    require(!items[0].snapGroup && !items[1].snapGroup);
+    panes[right].frame.left=split;
+    panes[right].arranged=true;
+    windows.refresh(stage);
+    require(items[0].snapGroup && items[1].snapGroup);
+    ShowWindow(right,SW_SHOWMINNOACTIVE);
+    windows.refresh(stage);
+    require(!items[0].snapGroup && !items[1].snapGroup && !items[1].stageParked);
+    remote=right;
+    ShowWindow(right,SW_SHOWNOACTIVATE);
+    windows.refresh(stage);
+    require(!items[0].snapGroup && !items[1].snapGroup);
+    remote=nullptr;
+    stage.SetEnabled(false);
+    windows.check(0b1111);
+    panes.clear();
+    testTime=0;
+}
+
+void pendingSnap() {
+    Windows windows;
+    auto& items=windows.items;
+    const auto one=windows.add(L"one.exe",90,80);
+    const auto two=windows.add(L"two.exe",480,80);
+    MONITORINFO info{sizeof(info)};
+    require(GetMonitorInfoW(items[0].monitor,&info)!=FALSE);
+    const auto r=info.rcWork;
+    const LONG split=(r.left+r.right)/2;
+    for (bool finish:{true,false}) {
+        StageManager stage;
+        stage.SetEnabled(true);
+        testTime=12000;
+        ShowWindow(one,SW_SHOWNOACTIVATE);
+        ShowWindow(two,SW_SHOWNOACTIVATE);
+        focus=two;
+        panes[one]={one,{r.left,r.top,split,r.bottom},true};
+        panes[two]={two,{split,r.top,r.right,r.bottom},false};
+        auto observe=[&] {
+            windows.refresh(stage);
+            stage.Focus(items,focus,desktop,foreground);
+        };
+        observe();
+        windows.check(3);
+        require(stage.SnapDelay()==280);
+        testTime+=120;
+        observe();
+        require(stage.SnapDelay()==160);
+        windows.check(3);
+        panes[two].arranged=finish;
+        if (!finish) testTime+=200;
+        observe();
+        require(!stage.SnapDelay());
+        windows.check(finish?3:2);
+        require(!!items[1].snapGroup==finish);
+        stage.SetEnabled(false);
+        windows.check(3);
+    }
+    {
+        const auto three=windows.add(L"three.exe",340,90);
+        StageManager stage;
+        stage.SetEnabled(true);
+        const auto first=r.left+(r.right-r.left)/3,second=r.right-(r.right-r.left)/3;
+        panes[one]={one,{r.left,r.top,first,r.bottom},true};
+        panes[two]={two,{first,r.top,second,r.bottom},true};
+        focus=three;
+        windows.refresh(stage);
+        require(items[0].snapGroup && items[0].snapGroup==items[1].snapGroup && !items[2].snapGroup);
+        stage.Focus(items,focus,desktop,foreground);
+        require(stage.SnapDelay()==280);
+        windows.check(7);
+        testTime+=94;
+        panes[three]={three,{second,r.top,r.right,r.bottom},true};
+        windows.refresh(stage);
+        stage.Focus(items,focus,desktop,foreground);
+        require(!stage.SnapDelay() && items[0].snapGroup==items[1].snapGroup &&
+                items[0].snapGroup==items[2].snapGroup && items[0].snapGroup);
+        windows.check(7);
+        // 将第三扇改贴在另一扇上面，原有三栏不再有效。
+        panes[three].frame=panes[one].frame;
+        windows.refresh(stage);
+        require(items[2].snapGroup && items[2].snapGroup==items[1].snapGroup && !items[0].snapGroup);
+    }
+    panes.clear();
+    testTime=0;
+}
+
 void rapidFolders() {
     remote=nullptr;
     testTime=100;
@@ -542,10 +709,13 @@ int main(int argc,char** argv) {
     const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
-    try {fixture::run();fixture::startupMinimized();fixture::traySwitch();fixture::rapidFolders();fixture::settingsLifecycle(name);}
+    try {
+        fixture::run();fixture::startupMinimized();fixture::traySwitch();fixture::rapidFolders();
+        fixture::snapGroups();fixture::pendingSnap();fixture::settingsLifecycle(name);
+    }
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetThreadDesktop(previous);
     CloseDesktop(desktop);
-    if (!code) std::puts("已验证多文件夹快速切换、整组还原、单选、手动最小化、虚拟桌面隔离、设置跨进程切换及退出撤销。");
+    if (!code) std::puts("已验证多文件夹切换、分屏识别与整组还原、单选、手动最小化、虚拟桌面隔离、设置跨进程切换及退出撤销。");
     return code;
 }

@@ -702,6 +702,7 @@ void App::ChangeSpace() {
     if (next==space_) return;
     if (next.id!=space_.id) {
         KillTimer(board_.hwnd,TrayFocusCheck);
+        KillTimer(board_.hwnd,SnapSettled);
         dockPreview_.Hide();
         dockThumbnails_.Clear();
         dockDirty_=true;
@@ -826,9 +827,14 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     const bool remoteChanged=model_.otherWindows!=others;
     const bool canFocus=stage_.Enabled() && !switchingSpace_ && (!screen || fitted) && !active_ &&
                         !nowDesktop && !parkResults_.Pending() && focus!=next.end() && focus->handle==fg;
+    auto applyFocus=[&](const std::vector<WindowItem>& items) {
+        stage_.Focus(items,fg,space_.id);
+        if (const auto delay=stage_.SnapDelay()) SetTimer(board_.hwnd,SnapSettled,delay,nullptr);
+        else KillTimer(board_.hwnd,SnapSettled);
+    };
     if (!force && !dockDirty_ && !surfaceChange && !clicked && !localChanged && !remoteChanged) {
         // 可调度状态（如暂时置顶、禁用或弹窗关闭）不一定会改变窗口列表。
-        if (verifyFocus && canFocus) stage_.Focus(next,fg,space_.id);
+        if (verifyFocus && canFocus) applyFocus(next);
         return;
     }
     if (remoteChanged) dockDirty_=true;
@@ -886,7 +892,7 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
                 SetTimer(board_.hwnd,StageLayout,240,nullptr);
             }
         }
-        if (canFocus) stage_.Focus(model_.windows,fg,space_.id);
+        if (canFocus) applyFocus(model_.windows);
         if (shrinking<0 && (previous || wasMinimized)) AnimateStageChange(previous,previousFrame,arrival,wasMinimized);
     }
     Render(force || surfaceChange);
@@ -1170,6 +1176,9 @@ void App::Timer(UINT_PTR timer) {
     KillTimer(board_.hwnd,timer);
     switch (timer) {
     case FullscreenSettled: RefreshWindows(false);break;
+    case SnapSettled:
+        if (stage_.Enabled() && !switchingSpace_) RefreshWindows(false,true);
+        break;
     case DesktopSettled:
         // 极慢应用可能延后最小化。缺少窗口事件时再核对一次，不重发收窗命令。
         if (parkResults_.Pending()) RefreshWindows(false);
@@ -1364,7 +1373,7 @@ void App::Benchmark(bool status) {
                     if (b.index<0 || size_t(b.index)>=model_.windows.size()) continue;
                     if (std::ranges::any_of(model_.windows,[&](const auto& app){
                         return (app.isActive || app.stillOnStage) && !app.isMinimized && app.monitor==s.band.screen &&
-                               SameApp(app,model_.windows[b.index]);
+                               SameStageCard(app,model_.windows[b.index]);
                     })) ++activeCards;
                 }
                 if (pos<32) mask|=1u<<pos;
