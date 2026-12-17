@@ -5,6 +5,28 @@
 
 namespace lume {
 struct StageViewTest {
+    static bool Rounded(const StageView& view,HWND window) {
+        for (const auto& card:view.cards_) for (const auto& p:card.Panes()) {
+            if (p.source!=window) continue;
+            const auto& r=p.frame;
+            if (p.edges.empty() || p.edges.size()>14 || p.edges.size()%2 ||
+                p.middle.left!=r.left || p.middle.right!=r.right || IsRectEmpty(&p.crop)) return false;
+            LONG top=r.top,bottom=r.bottom,pad=r.right-r.left;
+            for (size_t i=0;i<p.edges.size();i+=2) {
+                const auto& a=p.edges[i];
+                const auto& b=p.edges[i+1];
+                if (!a.thumb || !b.thumb || IsRectEmpty(&a.from) || IsRectEmpty(&b.from) ||
+                    top!=a.to.top || bottom!=b.to.bottom || a.to.left<=r.left || a.to.right>=r.right ||
+                    a.to.left!=b.to.left || a.to.right!=b.to.right || a.to.left-r.left>pad ||
+                    r.right-a.to.right!=a.to.left-r.left) return false;
+                top=a.to.bottom;
+                bottom=b.to.top;
+                pad=a.to.left-r.left;
+            }
+            return top==p.middle.top && bottom==p.middle.bottom;
+        }
+        return false;
+    }
     static bool BoundTo(const StageView& view,HWND window) {
         // 给每扇测试窗口不同的物理尺寸，直接询问系统实际登记的预览源。
         RECT rect{};
@@ -88,6 +110,7 @@ void CycleGroups(StageView& stage,HWND host,DockPalette& palette,Model model,
             }
             ++registered;
             CheckCard(!IsRectEmpty(&r) && StageViewTest::BoundTo(stage,w.handle));
+            CheckCard(StageViewTest::Rounded(stage,w.handle));
             if (interrupt) continue;
             const POINT center{(r.left+r.right)/2-at.x,(r.top+r.bottom)/2-at.y};
             const int row=stage.Hit(center),index=stage.Target(center,model);
@@ -161,6 +184,7 @@ void ExerciseSplit(int dpi,bool right) {
             const auto r=rect(i);
             CheckCard(!IsRectEmpty(&r) && hit(r)==0 && stage.Visibility(sources[i].window)==255);
             CheckCard(StageViewTest::BoundTo(stage,sources[i].window));
+            CheckCard(StageViewTest::Rounded(stage,sources[i].window));
             CheckCard(stage.Target(center(r),model)==i);
             CheckCard(r.left>=area.left && r.top>=area.top && r.right<=area.right && r.bottom<=area.bottom);
             for (int j=0;j<i;++j) {

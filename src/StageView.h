@@ -50,6 +50,7 @@ private:
     struct Unregister {
         void operator()(HTHUMBNAIL thumb) const {DwmUnregisterThumbnail(thumb);}
     };
+    using Thumbnail=std::unique_ptr<std::remove_pointer_t<HTHUMBNAIL>,Unregister>;
     struct Pane {
         HWND source{};
         DWORD pid{},thread{};
@@ -58,7 +59,12 @@ private:
         bool explorer{},wasIconic{};
         std::array<int,4> bounds{};
         RECT frame{},badge{};
-        std::unique_ptr<std::remove_pointer_t<HTHUMBNAIL>,Unregister> thumb;
+        Thumbnail thumb;
+        struct Strip { Thumbnail thumb; RECT from{},to{}; };
+        std::vector<Strip> edges;
+        RECT middle{},crop{};
+        void Round(HWND host,int radius);
+        void Present(int shift,BYTE alpha);
     };
     struct Card {
         // 普通窗口各自独立，分屏组共享一套运动和命中区域。

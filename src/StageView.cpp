@@ -8,6 +8,17 @@
 namespace lume {
 namespace {
 using namespace Gdiplus;
+constexpr int corner=9;
+int radiusOf(const RECT& r,int dpi) {
+    return std::min({MulDiv(corner,dpi,96),int(r.right-r.left)/2,int(r.bottom-r.top)/2});
+}
+bool inside(RECT r,POINT p,int dpi) {
+    if (!PtInRect(&r,p)) return false;
+    const int radius=radiusOf(r,dpi);
+    const double x=std::max(0.,radius-.5-std::min(p.x-r.left,r.right-1-p.x));
+    const double y=std::max(0.,radius-.5-std::min(p.y-r.top,r.bottom-1-p.y));
+    return x*x+y*y<=double(radius)*radius;
+}
 
 void roundRect(GraphicsPath& p,RECT r,float margin,float radius) {
     REAL x=r.left+margin,y=r.top+margin,w=r.right-r.left-2*margin,h=r.bottom-r.top-2*margin;
@@ -45,6 +56,89 @@ void include(HRGN mask,RECT r,int d) {
 
 bool StageView::Pane::Valid() const {
     return WindowIdentity{source,pid,thread}.Live();
+}
+
+// 系统的预览层与绘制边线的透明层分别合成。直接裁剪上下两端的源画面，
+// 即使合成器按矩形绘制，四角也不会露出窗口底色。补位和重排复用同一批注册。
+void StageView::Pane::Round(HWND host,int radius) {
+    SIZE size{};
+    if (!thumb || radius<2 || FAILED(DwmQueryThumbnailSourceSize(thumb.get(),&size)) ||
+        size.cx<2 || size.cy<2) {edges.clear();return;}
+    const int w=frame.right-frame.left,h=frame.bottom-frame.top;
+    RECT src{0,0,size.cx,size.cy},window{},client{};
+    if (!IsIconic(source) && GetWindowRect(source,&window) && GetClientRect(source,&client)) {
+        POINT at{};
+        if (ClientToScreen(source,&at)) {
+            OffsetRect(&client,at.x-window.left,at.y-window.top);
+            RECT visible{};
+            if (IntersectRect(&visible,&src,&client)) src=visible;
+        }
+    }
+    if (src.right-src.left<w || src.bottom-src.top<h) {edges.clear();return;}
+    auto map=[&](RECT r) {
+        auto x=[&](LONG v) {return src.left+MulDiv(v-frame.left,src.right-src.left,w);};
+        auto y=[&](LONG v) {return src.top+MulDiv(v-frame.top,src.bottom-src.top,h);};
+        return RECT{x(r.left),y(r.top),x(r.right),y(r.bottom)};
+    };
+    size_t n=0;
+    auto add=[&](RECT dest) {
+        if (n==edges.size()) {
+            HTHUMBNAIL extra{};
+            if (FAILED(DwmRegisterThumbnail(host,source,&extra)) || !extra) return false;
+            edges.push_back({Thumbnail(extra)});
+        }
+        auto& part=edges[n++];
+        part.to=dest;
+        part.from=map(dest);
+        return true;
+    };
+    // 相同缩进的扫描行合并。高缩放下每端至多七段，限制驻留开销。
+    const int step=std::max(1,(radius+6)/7);
+    auto inset=[&](int y) {
+        const double d=std::max(0.,radius-y-step*.5);
+        return static_cast<int>(std::lround(radius-std::sqrt(radius*radius-d*d)));
+    };
+    int y=0;
+    while (y<radius) {
+        const auto pad=inset(y);
+        if (!pad) break;
+        int end=y+step;
+        while (end<radius && inset(end)==pad) end+=step;
+        end=std::min(end,radius);
+        if (!add({frame.left+pad,frame.top+y,frame.right-pad,frame.top+end}) ||
+            !add({frame.left+pad,frame.bottom-end,frame.right-pad,frame.bottom-y})) {
+            edges.clear();
+            return;
+        }
+        y=end;
+    }
+    edges.resize(n);
+    middle={frame.left,frame.top+y,frame.right,frame.bottom-y};
+    crop=map(middle);
+}
+
+void StageView::Pane::Present(int shift,BYTE alpha) {
+    auto draw=[&](HTHUMBNAIL id,RECT dest,const RECT* src) {
+        DWM_THUMBNAIL_PROPERTIES p{};
+        p.dwFlags=DWM_TNP_RECTDESTINATION|DWM_TNP_VISIBLE|DWM_TNP_OPACITY|DWM_TNP_SOURCECLIENTAREAONLY;
+        p.opacity=alpha;
+        p.fVisible=!!alpha;
+        p.fSourceClientAreaOnly=!src;
+        if (src) {p.dwFlags|=DWM_TNP_RECTSOURCE;p.rcSource=*src;}
+        p.rcDestination=dest;
+        OffsetRect(&p.rcDestination,0,shift);
+        return SUCCEEDED(DwmUpdateThumbnailProperties(id,&p));
+    };
+    for (auto& strip:edges) if (!draw(strip.thumb.get(),strip.to,&strip.from)) {
+        edges.clear();
+        break;
+    }
+    if (edges.empty()) {
+        if (!draw(thumb.get(),frame,nullptr)) thumb.reset();
+    } else if (!draw(thumb.get(),middle,&crop)) {
+        edges.clear();
+        thumb.reset();
+    }
 }
 
 StageView::Card::Card(const Model& model,const Button& button,int buttonRow):buttonIndex(buttonRow) {
@@ -211,6 +305,7 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
             for (auto& p:c.Panes()) for (auto& prior:cache.Panes()) {
                 if (prior.source!=p.source || prior.pid!=p.pid || prior.thread!=p.thread) continue;
                 p.thumb=std::move(prior.thumb);
+                p.edges=std::move(prior.edges);
                 shared=true;
             }
             if (animate && shared && c.group==cache.group) {
@@ -230,6 +325,7 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
             if (SUCCEEDED(DwmRegisterThumbnail(host,p.source,&thumb))) p.thumb.reset(thumb);
         }
         c.Arrange(b.box,dpi,right_);
+        for (auto& pane:c.Panes()) pane.Round(host,radiusOf(pane.frame,dpi));
         Update(c);
     }
     if (motion) flow_.Begin(0.,1.,218);
@@ -302,16 +398,7 @@ void StageView::AlignCards() {
 void StageView::Update(Card& c) {
     const auto alpha=Opacity(c);
     if (c.submittedAlpha==alpha && (!alpha || c.submittedShift==c.shift)) return;
-    DWM_THUMBNAIL_PROPERTIES p{};
-    p.dwFlags=DWM_TNP_RECTDESTINATION|DWM_TNP_VISIBLE|DWM_TNP_OPACITY|DWM_TNP_SOURCECLIENTAREAONLY;
-    p.opacity=alpha;
-    p.fVisible=!!p.opacity;
-    p.fSourceClientAreaOnly=TRUE;
-    for (auto& pane:c.Panes()) if (pane.thumb) {
-        p.rcDestination=pane.frame;
-        OffsetRect(&p.rcDestination,0,c.shift);
-        if (FAILED(DwmUpdateThumbnailProperties(pane.thumb.get(),&p))) pane.thumb.reset();
-    }
+    for (auto& pane:c.Panes()) if (pane.thumb) pane.Present(c.shift,alpha);
     c.submittedAlpha=alpha;
     c.submittedShift=c.shift;
 }
@@ -336,14 +423,14 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
                 g.DrawPath(&shade,&path);
             }
             GraphicsPath edge;
-            roundRect(edge,r,.25f*s,9*s);
+            roundRect(edge,r,.25f*s,corner*s);
             if (!sample) for (const auto& pane:c.Panes()) if (!pane.thumb) {
                 // 不可预览的窗口保留应用图标和切换入口。
                 LinearGradientBrush fill(Point(r.left,r.top),Point(r.left,r.bottom),Color(255,66,78,100),Color(255,29,36,53));
                 if (c.Panes().size()==1) g.FillPath(&fill,&edge);
                 else {
                     GraphicsPath missing;
-                    roundRect(missing,pane.frame,0,4*s);
+                    roundRect(missing,pane.frame,0,corner*s);
                     g.FillPath(&fill,&missing);
                 }
             }
@@ -490,7 +577,7 @@ const StageView::Card* StageView::Pick(POINT client) const {
         const auto& c=*it;
         const POINT p{client.x,client.y-c.shift};
         if (Opacity(c)<=36) continue;
-        if (PtInRect(&c.frame,p)) return &c;
+        if (inside(c.frame,p,dpi_)) return &c;
         for (const auto& pane:c.Panes()) if (PtInRect(&pane.badge,p)) return &c;
     }
     return nullptr;
@@ -551,7 +638,7 @@ void StageView::Mask(HWND host,int skip) {
             if (!Opacity(c)) continue;
             auto frame=c.frame;
             OffsetRect(&frame,0,c.shift);
-            include(all,frame,MulDiv(18,dpi_,96));
+            include(all,frame,2*radiusOf(frame,dpi_));
             for (const auto& pane:c.Panes()) {
                 auto badge=pane.badge;
                 if (IsRectEmpty(&badge)) continue;
