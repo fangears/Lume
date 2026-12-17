@@ -114,6 +114,7 @@ bool AgentRuntime::Committed(const Model& before) {
         app.preferences_->autoStartError=false;
     }
     app.RefreshSettings();
+    if (zones) app.agentZonesPending_=m.showZones && app.watchingFiles_ && !m.desktopReady;
     if (dock!=m.showDock || menu!=m.showMenuBar || hide!=m.hideTaskbar || show!=m.showZones) {
         // 系统拒绝占位后，避免下次载入时再次尝试已回退的设置。
         app.Changed(false);
@@ -122,11 +123,20 @@ bool AgentRuntime::Committed(const Model& before) {
     return !app.dirty_;
 }
 
+void App::FinishAgentZones() {
+    // 启用分区会异步补读图标。仅需处理刚由命令开启、但在首次呈现前回退的配置。
+    if (!std::exchange(agentZonesPending_,false) || model_.showZones) return;
+    Changed(false);
+    Save();
+}
+
 JsonObject AgentRuntime::Inspect() const {
     const auto& m=app.model_;
     JsonObject state;
     state.SetNamedValue(L"settingsPage",Text(app.preferences_?pages[int(app.preferences_->page)]:L""));
     state.SetNamedValue(L"zonesOpen",Boolean(app.active_));
+    const bool loading=!m.desktopReady || app.worker_.joinable() || app.desktopDirty_;
+    state.SetNamedValue(L"zoneDisplay",Text(!app.active_ && !m.showZones?L"hidden":loading?L"loading":L"ready"));
     state.SetNamedValue(L"controlOpen",Boolean(visible(app.control_.hwnd)));
     state.SetNamedValue(L"mission",Text(!app.mission_.Active()?L"":app.mission_.Scope()==MissionScope::All?L"all":L"current"));
     state.SetNamedValue(L"trayOpen",Boolean(visible(app.trayPanel_.hwnd)));

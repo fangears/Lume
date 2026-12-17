@@ -208,6 +208,8 @@ private:
     bool watchingFiles_{},scanAgain_{},inLayout_{},closing_{},switchingSpace_{};
     bool agentBusy_{};
     bool agentInstall_{};
+    bool agentZonesPending_{};
+    void FinishAgentZones();
     std::optional<WindowItem> agentEndTask_;
     struct AgentLookup {
         std::atomic_bool canceled{},ready{};

@@ -21,6 +21,7 @@ void PanelTest::agentInteraction() {
     expect(app.preferences_ && app.preferences_->page==SettingsView::Page::Agent);
     const auto view=client.call(L"--agent-list runtime").GetNamedObject(L"runtime");
     expect(view.GetNamedString(L"settingsPage")==L"agent" && view.HasKey(L"windows"));
+    expect(view.GetNamedString(L"zoneDisplay")==L"hidden");
     expect(view.HasKey(L"desktopAction") && !view.GetNamedBoolean(L"stageEnabled") && !view.GetNamedBoolean(L"trayCanExpand"));
     client.call(L"--agent-action",R"({"version":1,"action":"tray.native"})",4);
     client.call(L"--agent-action",R"({"version":1,"action":"tray.expand"})",4);
@@ -95,11 +96,16 @@ void PanelTest::agentInteraction() {
     read();
     // 手动放到离屏管理画布上，不接管系统桌面或启用真实目录监视。
     app.active_=true;
+    model.desktopReady=false;
+    expect(client.call(L"--agent-list runtime").GetNamedObject(L"runtime").GetNamedString(L"zoneDisplay")==L"loading");
+    model.desktopReady=true;
     auto& stack=model.zones.at(otherZone);
     stack.folded=true;
     app.RenderZones();
     auto visibleZone=[&] {
-        auto list=client.call(L"--agent-list runtime").GetNamedObject(L"runtime").GetNamedArray(L"visibleZones");
+        auto state=client.call(L"--agent-list runtime").GetNamedObject(L"runtime");
+        expect(state.GetNamedString(L"zoneDisplay")==L"ready");
+        auto list=state.GetNamedArray(L"visibleZones");
         for (unsigned i=0;i<list.Size();++i)
             if (list.GetObjectAt(i).GetNamedNumber(L"zone")==otherZone) return list.GetObjectAt(i);
         throw std::runtime_error("missing folded zone");
@@ -141,6 +147,13 @@ void PanelTest::agentInteraction() {
     client.call(L"--agent-action",winrt::to_string(rename.Stringify()),3);
     Model saved;
     expect(saved.Load(app.settings_) && saved.assigned.at(target.wstring())==firstCustom && saved.dockZoom==150);
+    saved.showZones=true;
+    expect(saved.Save(app.settings_));
+    app.agentZonesPending_=true;
+    app.FinishAgentZones();
+    Model corrected;
+    expect(!app.agentZonesPending_ && !app.dirty_ && corrected.Load(app.settings_) && !corrected.showZones);
+    expect(corrected.assigned.at(target.wstring())==firstCustom);
     std::string bytes;
     expect(bool(std::ifstream(target)>>bytes) && bytes=="original");
     expect(bool(std::ifstream(other)>>bytes) && bytes=="keep");

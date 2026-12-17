@@ -50,7 +50,7 @@ Result Help() {
         },
         "runtime": "每次只提交一项，包含 version、action 以及 actions 中对应的所有参数。window、tray 使用运行清单给出的字符串 id，zone 用分区数字 id，path 必须为对应清单原路径。常驻应用的 name 使用清单中的唯一名称。运行清单不在磁盘保存。",
         "lookup": "文档和标签仅在明确请求时读取。window.documents、dock.documents、window.tabs 这三种查询若返回 pending 为真，可间隔 250 毫秒重复相同查询，最多等待 10 秒。读取结束后从 documents 取 path、从 tabs 取 id，30 秒内使用，切换查询目标后失效。其余操作不可因 pending 自动重试。标签仅支持可识别的普通 Chrome（谷歌浏览器）或 Edge（微软浏览器）窗口。",
-        "verification": "apply 返回 adjusted 为真时，系统只接受了部分配置。请按返回的实际状态和 revision 重新核对。即时操作的 accepted 表示已受理，请读取 runtime 核对结果。结束任务和安装更新需要用户在本机确认。",
+        "verification": "apply 返回 adjusted 为真时，系统只接受了部分配置。请按返回的实际状态和 revision 重新核对。分区显示可能异步完成，运行状态的 zoneDisplay 为 loading 时等待读取，ready 表示就绪，hidden 表示隐藏。即时操作的 accepted 表示已受理，请读取 runtime 核对结果。结束任务和安装更新需要用户在本机确认。",
         "examples": {
             "settings": {"version":1,"settings":{"showDock":true,"showMenuBar":false,"dockStyle":"frosted","dockZoom":150}},
             "desktop": {"version":1,"desktop":{"showZones":true,"zones":[{"name":"本周工作","sort":"modified","descending":true}]}},

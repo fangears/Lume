@@ -969,6 +969,7 @@ void App::DesktopScanFailed() {
     for (auto& [id,zone]:zones_) ShowWindow(zone->hwnd,SW_HIDE);
     ShowWindow(board_.hwnd,SW_HIDE);
     NotifyProblem(L"无法完整读取个人或公共桌面，已保留系统图标和原布局。可在设置中重试。");
+    FinishAgentZones();
     RefreshSettings();
 }
 
@@ -2090,6 +2091,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             readyMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
 
         } else Render();
+        FinishAgentZones();
         Benchmark();
         if (scanAgain_) {scanAgain_=false;ScanFiles();}
         return 0;
