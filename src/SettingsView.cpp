@@ -190,8 +190,8 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi) {
         row(Option::Screens,L"显示其他屏幕上的应用",{},m.dockScreens,m.showDock);
         row(Option::Desktops,L"显示其他虚拟桌面上的应用",{},m.dockDesktops,m.showDock);
         row(Option::Genie,L"最小化时使用神奇效果",{},m.genieEffect,m.showDock);
-        row(Option::TabPreviews,L"浏览器标签页预览",span<450?L"看过的页面仅在内存中保留。":
-            L"仅在内存中保留看过的页面小图，关闭此项或退出即清空。",m.tabPreviews,m.showDock);
+        row(Option::TabPreviews,L"浏览器标签页预览",span<450?L"点窗口预览中的“标签”切换。":
+            L"点预览标题旁的“标签”切换页面。看过的小图仅留在内存中。",m.tabPreviews,m.showDock);
     } else if (page==Page::Mission) {
         group(L"快捷键");
         row(Option::MissionKey,L"摊开所有应用",span<450?L"包含最小化窗口。":L"查看当前桌面的全部应用窗口。",false,true,0);

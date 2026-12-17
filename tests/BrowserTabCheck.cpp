@@ -78,15 +78,24 @@ void exercise(Browser& s,bool incognito,const fs::path& exe) {
         return list;
     };
     auto click=[&](const List& list,int index) {
-        require(panel.Show(host,w,{490,700},{0,0,1024,768},96,false,fonts));
+        Model model;
+        model.SetWindows({w});
+        require(panel.Show(host,model,0,{490,700},{0,0,1024,768},96,false,fonts));
         const auto token=panel.Token();
+        RECT original{};
+        require(GetWindowRect(panel.Window(),&original));
         panel.SetTabs(token,list);
         RECT area{};
-        require(GetClientRect(panel.Window(),&area) && area.right>=660);
-        const auto pt=MAKELPARAM((2*index+1)*area.right/6,area.bottom/2);
-        SendMessageW(panel.Window(),WM_MOUSEMOVE,0,pt);
-        SendMessageW(panel.Window(),WM_LBUTTONDOWN,MK_LBUTTON,pt);
-        SendMessageW(panel.Window(),WM_LBUTTONUP,0,pt);
+        require(GetWindowRect(panel.Window(),&area) && EqualRect(&area,&original) && panel.Count()==1);
+        const auto tap=[&](int x,int y) {
+            const auto pt=MAKELPARAM(x,y);
+            SendMessageW(panel.Window(),WM_MOUSEMOVE,0,pt);
+            SendMessageW(panel.Window(),WM_LBUTTONDOWN,MK_LBUTTON,pt);
+            SendMessageW(panel.Window(),WM_LBUTTONUP,0,pt);
+        };
+        tap(area.right-area.left-50,22);
+        require(GetClientRect(panel.Window(),&area) && area.right>=500 && panel.Count()==1);
+        tap(area.right-112,56+34*index);
         MSG msg{};
         require(PeekMessageW(&msg,host,previewPicked,previewPicked,PM_REMOVE) && msg.wParam==token);
         WindowIdentity picked;

@@ -93,8 +93,8 @@ void exercise(Browser& s) {
             require(std::ranges::find(seen,item->handle)==seen.end());
             seen.push_back(item->handle);
             if (!hover) continue;
-            require(panel.Show(host,*item,{dock.bounds.x+b.icon.x,720},{0,0,1440,768},96,false,fonts));
-            require(panel.Source()==item->Identity());
+            require(panel.Show(host,model,b.index,{dock.bounds.x+b.icon.x,720},{0,0,1920,768},96,false,fonts));
+            require(panel.Source()==item->Identity() && panel.Count()==s.handles.size() && panel.Valid());
             require(!!IsIconic(item->handle)==item->isMinimized);
             panel.Hide();
         }

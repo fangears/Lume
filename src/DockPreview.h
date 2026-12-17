@@ -2,6 +2,7 @@
 #include "Paint.h"
 #include "Services/BrowserTabs.h"
 #include <dwmapi.h>
+#include <type_traits>
 
 namespace lume {
 class DockArt;
@@ -46,14 +47,16 @@ private:
 };
 
 inline constexpr UINT previewPicked=WM_APP+27;
-// 悬停时先给出系统窗口画面，随后用同一扇窗口的标签列表扩展面板。
+// 窗口卡片与系统缩略图一一对应。标签页由用户主动展开，不会替换同应用的其他窗口。
 class DockPreview {
 public:
     DockPreview()=default;
     ~DockPreview() {Hide();}
     DockPreview(const DockPreview&)=delete;
     DockPreview& operator=(const DockPreview&)=delete;
-    bool Show(HWND owner,const WindowItem&,POINT anchor,RECT work,int dpi,bool dark,FontCache&);
+    bool Show(HWND owner,const Model&,int index,POINT anchor,RECT work,int dpi,bool dark,FontCache&);
+    void Refresh(const Model&);
+    bool Valid() const;
     void SetTabs(UINT_PTR token,tabs::List);
     bool Pick(UINT_PTR token,WindowIdentity&,tabs::Key&);
     bool Contains(POINT screen) const;
@@ -62,23 +65,38 @@ public:
     bool Scroll(int delta);
     void Hide();
     HWND Window() const {return host_;}
+    size_t Count() const {return visible_.size();}
 private:
     friend struct PanelTest;
     friend struct PreviewSample;
-    struct Cell {RECT area,picture,label;int index;};
+    using Thumbnail=std::unique_ptr<std::remove_pointer_t<HTHUMBNAIL>,decltype(&DwmUnregisterThumbnail)>;
+    struct Cell {
+        RECT area,picture,label;
+        int index;
+        Thumbnail thumb{nullptr,DwmUnregisterThumbnail};
+    };
+    struct Row {RECT area;int index;};
     HWND host_{},owner_{};
     WindowIdentity source_;
     UINT_PTR token_{};
     POINT anchor_{};
-    RECT work_{},back_{},forward_{},bounds_{};
-    SIZE sourceSize_{};
+    RECT work_{},back_{},forward_{},bounds_{},toggle_{};
+    std::vector<WindowItem> windows_;
     std::vector<Cell> visible_;
     std::vector<tabs::Tab> tabs_;
-    int dpi_{},perPage_{1},page_{},hot_{-1},pressed_{-1},pending_{-1},wheel_{};
-    HTHUMBNAIL thumbnail_{};
+    std::vector<Row> rows_;
+    int dpi_{},sourceIndex_{},perPage_{1},page_{},hot_{-1},pressed_{-1},pending_{-1},wheel_{};
+    int tabCenter_{},tabHeight_{};
     HFONT font_{};
-    bool dark_{};
+    bool dark_{},inTabs_{};
+    int Total() const {return int(inTabs_?tabs_.size():windows_.size());}
+    int Selected() const;
+    int Cached() const;
+    void Hover(int index);
+    bool Collect(const Model&,int index);
+    void TabButton();
     bool Arrange(bool locate);
+    int Present();
     void Paint(HWND window);
     void Draw(HDC dc,RECT area) const;
     int Hit(POINT) const;

@@ -929,6 +929,7 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
         else if (app.Identity()==priorWindow) shrinkFrame=priorRect;
     }
     model_.SetWindows(std::move(next),std::move(others));
+    if (localChanged) dockPreview_.Refresh(model_);
     if (shrinking>=0) model_.RevealMinimized(shrinking);
     if (dockDirty_) palette_.art.Retain(model_);
     model_.desktopAction=reveal_.Next(model_.windows,space_.id,stage_.Enabled());
@@ -1422,7 +1423,7 @@ void App::Timer(UINT_PTR timer) {
                 size_t(b.index)<model_.windows.size() && s.pointer.pressed<0) {
                 const auto* item=model_.DockItem(b.index);
                 POINT anchor{pt.x+(pos.right-pos.left)/2,std::min(pt.y,dockBounds_.top)};
-                if (item && dockPreview_.Show(s.hwnd,*item,anchor,work_,s.Scale(dpi_),palette_.dark,fonts_)) {
+                if (item && dockPreview_.Show(s.hwnd,model_,b.index,anchor,work_,s.Scale(dpi_),palette_.dark,fonts_)) {
                     if (model_.tabPreviews && tabs::Supported(*item))
                         tabs_.Inspect(item->Identity(),dockPreview_.Token());
                     previewLeaveAt_=0;

@@ -49,10 +49,20 @@ struct PreviewSample:private PixelSurface {
         panel.font_=fonts.Get(panel.Px(13),false,false,false);
         panel.work_={0,0,panel.Px(model.width),panel.Px(model.height+96)};
         panel.anchor_={origin.x+panel.Px(b.icon.x+b.icon.w/2),origin.y+panel.Px(b.icon.y)};
-        panel.sourceSize_={1600,960};
+        const auto& item=model.windows.at(b.index);
+        panel.windows_={item,item,item};
+        panel.sourceIndex_=1;
+        panel.windows_[0].title=L"项目笔记";
+        panel.windows_[1].title=L"本月概览";
+        panel.windows_[2].title=L"旅行相册";
         panel.tabs_={{{1},L"本月概览",true,Picture(0)},{{2},L"项目笔记",false,Picture(1)},
                      {{3},L"旅行相册",false,Picture(2)},{{4},L"新项目 · 待办清单"}};
+        if (panel.dark_) {
+            panel.inTabs_=true;
+            panel.tabCenter_=panel.anchor_.x;
+        }
         if (!panel.Arrange(true)) return false;
+        if (panel.inTabs_) panel.hot_=1;
         auto area=panel.bounds_;
         const int width=area.right-area.left,height=area.bottom-area.top;
         if (area.top<panel.Px(28) || area.bottom>origin.y+panel.Px(dock.viewport.y) ||
@@ -64,6 +74,14 @@ struct PreviewSample:private PixelSurface {
         SelectClipRgn(target,clip);
         DeleteObject(clip);
         panel.Draw(target,{0,0,width,height});
+        for (const auto& slot:panel.visible_) {
+            if (panel.Cached()>=0) continue;
+            auto r=slot.picture;
+            int h=(r.right-r.left)*3/5;
+            r.top+=(r.bottom-r.top-h)/2;
+            r.bottom=r.top+h;
+            sample::Miniature(target,r,slot.index==0?1:slot.index==1?0:2,false);
+        }
         RestoreDC(target,state);
         return true;
     }

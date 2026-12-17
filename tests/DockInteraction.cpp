@@ -1167,6 +1167,105 @@ struct PanelTest {
         verify(!tiles.Window() && !tiles.Count());
         for (const auto& w:windows) if (IsWindow(w.handle)) DestroyWindow(w.handle);
     }
+    void groupedPreview() {
+        setup(96);
+        m.width=454;
+        app.animations_=false;
+        std::vector<WindowItem> all;
+        for (int i=0;i<11;++i) {
+            auto& item=all.emplace_back();
+            item.exePath=i==8?L"C:\\Demo\\other.exe":self;
+            item.title=i<2?L"同名窗口":L"面板测试 "+std::to_wstring(i);
+            item.handle=CreateWindowExW(0,L"STATIC",item.title.c_str(),WS_OVERLAPPEDWINDOW,24,35,
+                i%2?300:640,i%2?500:360,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            item.threadId=GetWindowThreadProcessId(item.handle,&item.processId);
+            verify(item.handle && item.threadId);
+            item.isMinimized=i==3 || i==7;
+            item.stageParked=i==3;
+            ShowWindow(item.handle,item.isMinimized?SW_SHOWMINNOACTIVE:SW_SHOWNOACTIVATE);
+        }
+        ShowWindow(all[9].handle,SW_HIDE);
+        const auto away=all.back();
+        all.pop_back();
+        m.SetWindows(all,{away});
+        app.PlaceDock(dock,m.Dock(),true);
+        auto& p=app.dockPreview_;
+        auto show=[&](int i,int dpi,int width) {
+            verify(p.Show(dock.hwnd,m,i,{51,690},{0,0,width,720},dpi,false,app.fonts_));
+            verify(p.Source()==all[i].Identity() && p.Valid());
+        };
+        const auto fg=GetForegroundWindow();
+        for (int scale:{96,120,144,192}) {
+            show(7,scale,1520);
+            verify(p.windows_.size()==8 && p.Count()<=6 && p.page_>0);
+            verify(p.visible_.back().index==7 && p.windows_[7].handle==all[7].handle);
+            std::vector<HWND> sources;
+            do {
+                std::vector<HTHUMBNAIL> thumbs;
+                for (const auto& tile:p.visible_) {
+                    const auto& item=p.windows_[tile.index];
+                    SIZE actual{};
+                    verify(tile.thumb && SUCCEEDED(DwmQueryThumbnailSourceSize(tile.thumb.get(),&actual)));
+                    verify(actual.cx>0 && actual.cy>0 && item.title==all[tile.index].title);
+                    verify(!IsRectEmpty(&tile.label) && !IsRectEmpty(&tile.picture) && tile.label.bottom<=tile.picture.top);
+                    verify(std::ranges::find(sources,item.handle)==sources.end());
+                    verify(std::ranges::find(thumbs,tile.thumb.get())==thumbs.end());
+                    sources.push_back(item.handle);
+                    thumbs.push_back(tile.thumb.get());
+                }
+                if (!p.page_) break;
+                verify(p.Scroll(-WHEEL_DELTA));
+            } while (true);
+            verify(sources.size()==8 && GetForegroundWindow()==fg && IsIconic(all[3].handle) && IsIconic(all[7].handle));
+            p.Hide();
+        }
+        auto click=[&](RECT r) {
+            auto pos=MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2);
+            SendMessageW(p.Window(),WM_LBUTTONDOWN,MK_LBUTTON,pos);
+            SendMessageW(p.Window(),WM_LBUTTONUP,0,pos);
+        };
+        show(5,96,1920);
+        const auto original=p.bounds_;
+        const auto first=p.visible_[0].thumb.get();
+        tabs::List labels{p.Source(),{{{1},L"当前标签",true},{{2},L"未打开的标签"}}};
+        p.SetTabs(p.Token(),labels);
+        verify(!IsRectEmpty(&p.toggle_) && p.Count()==6 && p.visible_[0].thumb.get()==first);
+        const POINT point{original.left+(p.toggle_.left+p.toggle_.right)/2,original.top+(p.toggle_.top+p.toggle_.bottom)/2};
+        click(p.toggle_);
+        verify(p.Contains(point) && p.rows_.size()==2 && p.Count()==1 && p.inTabs_);
+        click(p.toggle_);
+        verify(!p.inTabs_ && p.Count()==6 && EqualRect(&original,&p.bounds_));
+        const auto current=p.visible_[0].thumb.get();
+        verify(SetWindowTextW(all[1].handle,L"修改标题")!=FALSE);
+        p.Refresh(m);
+        verify(p.windows_[1].title==L"修改标题" && p.visible_[0].thumb.get()==current);
+        if (SetWindowDisplayAffinity(all[2].handle,WDA_MONITOR)) {
+            verify(!p.Valid());
+            p.Refresh(m);
+            verify(p.Valid() && p.windows_.size()==7);
+            verify(std::ranges::find(p.windows_,all[2].handle,&WindowItem::handle)==p.windows_.end());
+            SetWindowDisplayAffinity(all[2].handle,WDA_NONE);
+        }
+        // 在图标页外选择最小化的同应用窗口，不能错误激活悬停来源。
+        show(0,96,1520);
+        verify(std::ranges::none_of(dock.layout.buttons,[](const auto& b){
+            return b.action==Action::RestoreWindow && b.index==7;
+        }));
+        verify(p.Scroll(WHEEL_DELTA) && p.visible_.back().index==7);
+        click(p.visible_.back().picture);
+        MSG msg{};
+        verify(PeekMessageW(&msg,dock.hwnd,previewPicked,previewPicked,PM_REMOVE));
+        DispatchMessageW(&msg);
+        verify(!p.Window() && app.restoring_==all[7].Identity() && IsIconic(all[3].handle));
+        show(1,96,1520);
+        click(p.visible_.front().label);
+        DestroyWindow(all[0].handle);
+        WindowIdentity target{};
+        tabs::Key key;
+        verify(!p.Pick(p.Token(),target,key) && !p.Window());
+        for (const auto& item:all) if (IsWindow(item.handle)) DestroyWindow(item.handle);
+        DestroyWindow(away.handle);
+    }
     void minimizedPreview() {
         setup(144);
         WindowItem src;
@@ -1200,7 +1299,7 @@ struct PanelTest {
         for (int scale:{96,120,144,192}) {
             for (int x:{0,640,1280}) {
                 const auto fg=GetForegroundWindow();
-                verify(p.Show(dock.hwnd,src,{x,675},{0,0,1280,720},scale,x==0,app.fonts_));
+                verify(p.Show(dock.hwnd,m,1,{x,675},{0,0,1280,720},scale,x==0,app.fonts_));
                 RECT r{};
                 verify(GetWindowRect(p.Window(),&r) && IsWindowVisible(p.Window()) &&
                        r.left>=0 && r.right<=1280 && r.top>=0 && r.bottom<675 && r.right>r.left);
@@ -1210,56 +1309,70 @@ struct PanelTest {
                 verify(!p.Window() && !IsWindow(old));
             }
         }
-        ++src.processId;
-        verify(!p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
-        --src.processId;
-        src.stageParked=true;
-        verify(p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        ++m.windows[1].processId;
+        verify(!p.Show(dock.hwnd,m,1,{50,700},app.work_,96,false,app.fonts_));
+        --m.windows[1].processId;
+        m.windows[1].stageParked=true;
+        verify(p.Show(dock.hwnd,m,1,{50,700},app.work_,96,false,app.fonts_));
         const auto stale=p.Token();
         p.Hide();
-        src.stageParked=false;
+        m.windows[1].stageParked=false;
         ShowWindow(src.handle,SW_SHOWNOACTIVATE);
-        src.isMinimized=false;
+        m.windows[1].isMinimized=false;
         for (int dpi:{96,120,144,192}) {
             const auto foreground=GetForegroundWindow();
-            verify(p.Show(dock.hwnd,src,{50,700},{0,0,1240,720},dpi,false,app.fonts_));
+            verify(p.Show(dock.hwnd,m,1,{50,700},{0,0,1240,720},dpi,false,app.fonts_));
             const auto token=p.Token();
             tabs::List list{src.Identity()};
             auto image=std::make_shared<tabs::Image>();
             image->width=80;image->height=40;image->pixels.resize(80*40,0x22aa66);
             for (int i=0;i<17;++i) list.items.push_back({{77,i},L"同名页面",i==9,i==1?image:nullptr});
-            p.SetTabs(stale,list);
-            verify(p.tabs_.size()==1 && p.visible_.size()==1);
-            p.SetTabs(token,list);
-            verify(p.visible_.size()>1 && p.tabs_.size()==17 && p.page_==9/p.perPage_);
-            verify(std::ranges::any_of(p.visible_,[](const auto& cell){return cell.index==9;}));
-            while (p.page_>0) SendMessageW(p.Window(),WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),0);
-            verify(p.visible_.front().index==0);
-            UpdateWindow(p.Window());
-            RECT r{};
-            verify(GetWindowRect(p.Window(),&r) && p.Contains({r.left+45,r.top+60}));
-            verify(GetForegroundWindow()==foreground && !IsIconic(src.handle));
             auto click=[&](RECT area){
                 const auto pos=MAKELPARAM((area.left+area.right)/2,(area.top+area.bottom)/2);
                 SendMessageW(p.Window(),WM_LBUTTONDOWN,MK_LBUTTON,pos);
                 SendMessageW(p.Window(),WM_LBUTTONUP,0,pos);
             };
+            const auto handle=p.visible_.front().thumb.get();
+            const auto original=p.bounds_;
+            p.SetTabs(stale,list);
+            verify(p.tabs_.empty() && p.visible_.size()==1 && IsRectEmpty(&p.toggle_));
+            p.SetTabs(token,list);
+            verify(p.visible_.size()==1 && p.tabs_.size()==17 && !p.inTabs_ && p.rows_.empty());
+            verify(!IsRectEmpty(&p.toggle_) && EqualRect(&p.bounds_,&original) && handle &&
+                   p.visible_.front().thumb.get()==handle);
+            click(p.toggle_);
+            verify(p.inTabs_ && p.rows_.size()>1 && p.page_==9/p.perPage_);
+            verify(std::ranges::any_of(p.rows_,[](const auto& row){return row.index==9;}));
+            while (p.page_>0) SendMessageW(p.Window(),WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),0);
+            verify(p.rows_.front().index==0);
+            UpdateWindow(p.Window());
+            RECT r{};
+            verify(GetWindowRect(p.Window(),&r) && p.Contains({r.left+45,r.top+60}));
+            verify(GetForegroundWindow()==foreground && !IsIconic(src.handle));
             click(p.forward_);
             verify(p.page_==1);
             click(p.back_);
             verify(!p.page_ && p.pending_<0);
-            const auto pick=p.visible_[1].picture;
-            click(pick);
+            p.Hover(1);
+            verify(p.Cached()==1);
+            UpdateWindow(p.Window());
+            p.Hover(0);
+            verify(p.Cached()==-1 && p.visible_.front().thumb);
+            click(p.toggle_);
+            verify(!p.inTabs_ && p.visible_.size()==1 && p.rows_.empty());
+            click(p.toggle_);
+            while (p.page_>0) click(p.back_);
+            click(p.rows_[1].area);
             WindowIdentity target;
             tabs::Key tab;
             verify(!p.Pick(stale,target,tab));
             verify(p.Pick(token,target,tab) && target==src.Identity() && tab==list.items[1].key && !p.Window());
         }
-        src.isMinimized=true;
+        m.windows[1].isMinimized=true;
         ShowWindow(src.handle,SW_SHOWMINNOACTIVE);
         app.animations_=false;
         app.PlaceDock(dock,m.Dock(),true);
-        verify(p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        verify(p.Show(dock.hwnd,m,1,{50,700},app.work_,96,false,app.fonts_));
         const auto slot=std::ranges::find_if(dock.layout.buttons,[](const auto& b){
             return b.action==Action::RestoreWindow && b.index==1;
         });
@@ -1478,6 +1591,7 @@ int wmain(int argc,wchar_t** argv) {
             PanelTest{}.startupScan();
             PanelTest{}.startupChecks();
             PanelTest{}.appMenu();
+            PanelTest{}.groupedPreview();
             PanelTest{}.minimizedPreview();
             for (int dpi:{96,120,144,192}) PanelTest{}.minimizedTiles(dpi);
             std::puts("dock: five minimized windows, zoom, hit testing, clipping, paging and cleanup at four scales");

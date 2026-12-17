@@ -31,10 +31,8 @@ void App::CheckPreview() {
     if (!dockPreview_.Window()) return;
     const auto source=dockPreview_.Source();
     POINT screen{};
-    DWORD affinity{};
     if (closing_ || switchingSpace_ || menuOpen_ || mission_.Active() || drag_.source ||
-        !IsWindowVisible(dock_.hwnd) || !source.Live() || !IsWindowVisible(source.handle) ||
-        (GetWindowDisplayAffinity(source.handle,&affinity) && affinity!=WDA_NONE) ||
+        !IsWindowVisible(dock_.hwnd) || !dockPreview_.Valid() ||
         !GetCursorPos(&screen)) {dockPreview_.Hide();return;}
     bool over=dockPreview_.Contains(screen);
     POINT client=screen;
@@ -60,19 +58,24 @@ void App::CheckPreview() {
 void App::PickPreview(UINT_PTR token) {
     WindowIdentity selected;
     tabs::Key key;
+    const auto anchor=dockPreview_.Source();
     if (closing_ || switchingSpace_ || menuOpen_ || mission_.Active() || drag_.source ||
         !dockPreview_.Pick(token,selected,key)) return;
     const auto it=std::ranges::find_if(model_.windows,[&](const auto& w){return w.Identity()==selected;});
     if (it==model_.windows.end()) return;
     const auto index=int(it-model_.windows.begin());
-    const auto source=std::ranges::find_if(dock_.layout.buttons,[&](const auto& b){
-        return (b.action==Action::Switch || b.action==Action::RestoreWindow) && b.index==index;
-    });
-    if (source==dock_.layout.buttons.end()) return;
+    // 点到同应用的兄弟窗口时，它自己的图标可能在另一页。只借用悬停图标的动画起点。
+    Box origin{};
+    for (const auto& b:dock_.layout.buttons) {
+        if ((b.action!=Action::Switch && b.action!=Action::RestoreWindow) ||
+            size_t(b.index)>=model_.windows.size()) continue;
+        if (b.index==index) {origin=b.box;break;}
+        if (model_.windows[b.index].Identity()==anchor && SameApp(*it,model_.windows[b.index])) origin=b.box;
+    }
+    if (!origin.w) return;
     KillTimer(board_.hwnd,PreviewLeave);
     SetHot(dock_,-1);
-    SwitchTo(dock_,index,source->box,false,true);
-    if (model_.tabPreviews && !key.empty()) {
+    if (SwitchTo(dock_,index,origin,false,true) && model_.tabPreviews && !key.empty()) {
         tabs_.Select(selected,std::move(key));
         SetTimer(board_.hwnd,RecordTab,480,nullptr);
     }
