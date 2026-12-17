@@ -4,7 +4,9 @@
 
 Launch apps from a native dock on your primary monitor. Switch windows from live previews on each display and organize desktop files into collapsible zones without moving the originals.
 
-**Source version 0.17.0** · [Dock status, sidebar scrolling and window restoration in Chinese](docs/desktop-0.17.md) · [Tab previews, file menus and gestures](docs/desktop-0.16.md) · [Split layouts](docs/desktop-0.15.md) · [Overview demo](docs/mission-0.14.mp4)
+**Source version 0.18.0** · [Dock status, sidebar scrolling and window restoration in Chinese](docs/desktop-0.17.md) · [Tab previews, file menus and gestures](docs/desktop-0.16.md) · [Split layouts](docs/desktop-0.15.md) · [Overview demo](docs/mission-0.14.mp4)
+
+**Use a local agent.** Open **设置 → [智能体](docs/agent-0.18.png)** (Settings → Agent), then choose **复制提示词** (Copy prompt). Paste it into a trusted agent that can run commands on this computer and describe what you want it to do. The prompt includes the executable’s current path and the offline help command. Agents can preview plans for preferences, displays, pinned apps and desktop zones. Immediate actions such as activating a window take effect without a preview. See the [agent guide in Chinese](docs/desktop-agent.md).
 
 **Keep just the dock.** Under [程序坞与顶栏](docs/dock-0.17.png) (Dock and Top Bar), enable **显示底部程序坞** (Show dock) and **隐藏系统任务栏** (Hide Windows taskbar), then turn off **显示顶部状态栏** (Show top bar). Bluetooth, network, volume, battery level when available, and the clock appear at the bottom right. Click a device icon for its Windows settings, the clock for the calendar, or the up arrow for tray apps and Control Center. If you keep the Windows taskbar visible, it handles these indicators.
 
@@ -18,7 +20,7 @@ Click the dock icon next to Start to see every window on the current desktop, in
 
 Click the Lume icon in the top bar on the desktop to open Settings. The window participates in the dock and Stage Manager until you close it. Lume checks each display’s reserved space after an update. [Two snapped layouts and two independent windows](docs/stage-cards-0.16.png) · [Retry a failed reservation](docs/reserve-0.13.1.png)
 
-A fresh 0.17.0 profile enables all modules and starts Lume at sign-in for the current user. Existing profiles keep their preferences. **两栏背景** (Background for both bars) applies a transparent, frosted or solid background to the dock and status bar together. Change sign-in behavior under [启动与更新](docs/startup-0.15.png). Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [desktop automation guide](docs/desktop-agent.md) in Chinese.
+A fresh 0.18.0 profile enables all modules and starts Lume at sign-in for the current user. Existing profiles keep their preferences. **两栏背景** (Background for both bars) applies a transparent, frosted or solid background to the dock and status bar together. Change sign-in behavior under [启动与更新](docs/startup-0.15.png). Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [agent guide](docs/desktop-agent.md) in Chinese.
 
 The downloads and quick start below cover the published 0.14.0 release for Windows 11.
 

@@ -2,7 +2,9 @@
 
 面向 `Windows 10/11`（微软桌面操作系统）64 位版的原生桌面工具。用主屏程序坞打开应用，在每块屏幕的侧栏切换窗口，按分区整理桌面文件并保留原路径。
 
-**当前源码 0.17.0**　[底部状态区、侧栏滚动和窗口还原](docs/desktop-0.17.md) · [标签页预览、文件菜单和四指手势](docs/desktop-0.16.md) · [分屏与启动设置](docs/desktop-0.15.md) · [桌面恢复](docs/desktop-0.13.md) · [智能体整理桌面](docs/desktop-agent.md) · [English guide](README.en.md)
+**当前源码 0.18.0**　[智能体操作指南](docs/desktop-agent.md) · [底部状态区、侧栏滚动和窗口还原](docs/desktop-0.17.md) · [标签页预览、文件菜单和四指手势](docs/desktop-0.16.md) · [分屏与启动设置](docs/desktop-0.15.md) · [桌面恢复](docs/desktop-0.13.md) · [English guide](README.en.md)
+
+**让智能体操作微光**　在「设置 → [智能体](docs/agent-0.18.png)」点「复制提示词」，粘贴给能在本机执行命令的可信智能体，再写下需求。例如“把程序坞悬停放大调成 150%，把桌面上名称含‘周报’的文档归入‘本周交付’分区，按修改时间倒序。先预览，等我确认。”提示词包含当前程序路径和本机帮助命令。微光支持按范围读取、预览与应用计划，也能直接操作窗口、侧栏和托盘。详见[使用示例与授权范围](docs/desktop-agent.md)。
 
 **只显示底部程序坞**　在「设置 → [程序坞与顶栏](docs/dock-0.17.png)」打开「显示底部程序坞」和「隐藏系统任务栏」，关闭「显示顶部状态栏」。主屏右下角会显示蓝牙、网络、音量和日期时间。系统能读取电量时还会显示电池。点上箭头可查看后台应用和控制中心。顶栏和程序坞共用「两栏背景」设置。
 
@@ -18,7 +20,7 @@
 
 回到桌面后，点顶栏左端的微光图标打开设置。顶栏已关闭时，可从控制中心进入设置。设置窗口也可从程序坞和台前调度切换。更新后会逐屏复核侧栏预留。[两组分屏和两个单窗的侧栏示例](docs/stage-cards-0.16.png) · [预留失败时重试](docs/reserve-0.13.1.png)
 
-0.17.0 全新配置默认开启各模块和当前账户的登录启动，已有配置保留原开关。可在「[启动与更新](docs/startup-0.15.png)」调整登录启动。Windows 10 兼容性仍需实机核对。下面的下载与快速上手对应已发布的 0.14.0。
+0.18.0 全新配置默认开启各模块和当前账户的登录启动，已有配置保留原开关。可在「[启动与更新](docs/startup-0.15.png)」调整登录启动。Windows 10 兼容性仍需实机核对。下面的下载与快速上手对应已发布的 0.14.0。
 
 **[0.14.0 快捷版 · 下载即用](https://github.com/fangears/Lume/releases/download/v0.14.0/Lume-0.14.0-Portable-x64.exe)**　·　[安装版](https://github.com/fangears/Lume/releases/download/v0.14.0/Lume-0.14.0-Setup-x64.exe)　·　[文件校验清单](https://github.com/fangears/Lume/releases/download/v0.14.0/SHA256SUMS.txt)　·　[版本记录](https://github.com/fangears/Lume/releases)
 
