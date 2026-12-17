@@ -34,7 +34,10 @@ void App::RedrawButton(Surface&,int) {}
 void App::RenderZones(const Surface*){}
 void App::Changed(bool) {++moves;}
 void App::Position(Surface& s,Layout l,bool){s.layout=std::move(l);}
-void App::SwitchTo(Surface&,int index,Box,bool join,bool,bool){if (join) {++joins;selected=index;}}
+bool App::SwitchTo(Surface&,int index,Box,bool join,bool,bool) {
+    if (join) {++joins;selected=index;}
+    return true;
+}
 void App::QueueRefresh(bool){}
 void App::Fire(Surface&,Button b){if (b.action==Action::Switch) selected=b.index;}
 void App::ToggleRail(Surface&){}
