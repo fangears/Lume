@@ -98,6 +98,52 @@ void CheckStacks(HMONITOR a,HMONITOR b) {
     CheckScreen(m.Rail(true,b,650).count==1);
 }
 
+void CheckSnapGroups(HMONITOR a,HMONITOR b) {
+    Model m;
+    m.displays={a,b};
+    auto left=Window(1,a,L"edit.exe"),right=Window(2,a,L"chat.exe");
+    auto ordinary=Window(3,a,L"EDIT.exe"),sibling=Window(4,a,L"edit.exe");
+    auto remote=Window(5,b,L"chat.exe"),other=Window(6,a,L"web.exe");
+    left.snapGroup=right.snapGroup=remote.snapGroup=7;
+    left.stageParked=right.stageParked=left.isMinimized=right.isMinimized=true;
+    other.isActive=true;
+    m.SetWindows({left,right,ordinary,sibling,remote,other});
+    const auto rail=m.Rail(true,a,650);
+    CheckScreen(Switches(rail)==std::vector<int>{0,2});
+    CheckScreen(rail.buttons[0].stackSize==1 && rail.buttons[1].stackSize==2);
+    CheckScreen(m.Rail(false,a,650).count==2 && m.Rail(true,b,650).count==1);
+    CheckScreen(m.Rail(true,a,650,0,nullptr,right.handle)==rail);
+    CheckScreen(Switches(m.Rail(true,a,650,0,nullptr,ordinary.handle))==std::vector<int>{2,3});
+    CheckScreen(m.Rail(true,a,650,0,left.handle)==m.Rail(true,a,650,0,right.handle));
+    CheckScreen(Switches(m.Rail(true,a,650,0,right.handle))==std::vector<int>{5,2});
+    // 未贴靠的同应用独立进出侧栏。切换到组内任一成员时，即使另一侧仍在恢复也不能重复列出。
+    other.isActive=false;
+    ordinary.isActive=true;
+    m.SetWindows({left,right,ordinary,sibling,remote,other});
+    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{5,0});
+    ordinary.isActive=false;
+    right.isActive=true;
+    right.isMinimized=right.stageParked=false;
+    m.SetWindows({left,right,ordinary,sibling,remote,other});
+    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{2,5});
+    right.isActive=false;
+    right.stillOnStage=true;
+    m.recent.insert(m.recent.begin(),left.handle);
+    m.SetWindows({left,right,ordinary,sibling,remote,other});
+    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{2,5});
+    CheckScreen(Switches(m.Rail(true,b,650))==std::vector<int>{4});
+    // 同屏不同组可以包含相同应用，拆组后恢复普通的应用堆叠。
+    right.stillOnStage=false;
+    ordinary.snapGroup=sibling.snapGroup=9;
+    m.SetWindows({left,right,ordinary,sibling,remote,other});
+    const auto groups=m.Rail(true,a,650);
+    CheckScreen(Switches(groups)==std::vector<int>{0,2,5});
+    CheckScreen(groups.buttons[0].stackSize==1 && groups.buttons[1].stackSize==1);
+    left.snapGroup=right.snapGroup=ordinary.snapGroup=sibling.snapGroup=0;
+    m.SetWindows({left,right,ordinary,sibling,remote,other});
+    CheckScreen(m.Rail(true,a,650).buttons.front().stackSize==3);
+}
+
 void CheckMinimizedLanding(HMONITOR a,HMONITOR b) {
     for (int width:{350,480,640,800,1366,2560}) {
         Model m;
@@ -281,6 +327,7 @@ void TestScreenLayout() {
     CheckSides(first,second,third);
     CheckMinimizedLanding(first,second);
     CheckStacks(first,second);
+    CheckSnapGroups(first,second);
     for (bool automatic:{false,true}) CheckLocalFront(first,second,third,automatic);
     Model m;
     m.stageMode=true;

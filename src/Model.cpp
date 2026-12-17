@@ -113,12 +113,12 @@ std::vector<int> Model::Applications(HMONITOR screen,HWND stack) const {
         const auto& item=windows[index];
         if (!OnScreen(item,screen) || MinimizedInDock(item)) return;
         if (selected!=windows.end()) {
-            if (SameApp(item,*selected) && std::ranges::find(apps,index)==apps.end()) apps.push_back(index);
+            if (SameStageCard(item,*selected) && std::ranges::find(apps,index)==apps.end()) apps.push_back(index);
             return;
         }
-        const auto previous=std::ranges::find_if(apps,[&](int i){return SameApp(item,windows[i]);});
+        const auto previous=std::ranges::find_if(apps,[&](int i){return SameStageCard(item,windows[i]);});
         if (previous==apps.end()) apps.push_back(index);
-        else {
+        else if (!item.snapGroup) {
             const auto& prior=windows[*previous];
             // 同一应用在前台时，仍须用一张卡片代表没有程序坞入口的已收起窗口。
             if ((item.stageParked && !prior.stageParked) ||
@@ -342,7 +342,7 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
     const auto index=static_cast<size_t>(display-stageDisplays.begin());
     out.rightRail=StageOnRight(index);
     if (stack && std::ranges::none_of(windows,[&](const auto& w) {
-        return w.handle==stack && OnScreen(w,screen) && !MinimizedInDock(w);
+        return w.handle==stack && !w.snapGroup && OnScreen(w,screen) && !MinimizedInDock(w);
     })) stack=nullptr;
     auto apps=Applications(screen,stack);
     out.membersOnly=stack!=nullptr;
@@ -359,10 +359,10 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
             return item.isActive && !item.isMinimized && OnScreen(item,screen);
         });
     }
-    // 单独挑选后仍被收起的兄弟窗口要继续有入口。预测整体切换时整组退出侧栏。
+    // 分屏中任一成员在台前时整组退出侧栏。普通应用单独挑选后仍被收起的兄弟窗口要继续有入口。
     auto covered=[&](int i,const WindowItem& front) {
         const auto& w=windows[i];
-        return SameApp(w,front) && (foregroundOverride || (!w.stageParked && !w.isMinimized));
+        return SameStageCard(w,front) && (w.snapGroup || foregroundOverride || (!w.stageParked && !w.isMinimized));
     };
     if (foreground!=windows.end() && OnScreen(*foreground,screen))
         std::erase_if(apps,[&](int i){return covered(i,*foreground);});
@@ -396,9 +396,9 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
         const auto app=apps[out.offset+row];
         const auto& item=windows[app];
         out.buttons.push_back({card,Action::Switch,app,stack?item.title:std::wstring{}});
-        if (!stack) {
+        if (!stack && !item.snapGroup) {
             const int members=static_cast<int>(std::ranges::count_if(windows,[&](const auto& w) {
-                return OnScreen(w,screen) && SameApp(w,item) && !MinimizedInDock(w) &&
+                return OnScreen(w,screen) && SameStageCard(w,item) && !MinimizedInDock(w) &&
                        !((w.isActive || w.stillOnStage) && !w.isMinimized && !foregroundOverride);
             }));
             out.buttons.back().stackSize=std::max(1,members);

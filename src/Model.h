@@ -175,6 +175,7 @@ struct Model {
     void PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked,bool reset=false) const;
     const WindowItem* FrontOn(HMONITOR screen) const;
     bool OnScreen(const WindowItem& item,HMONITOR screen) const;
+    bool MinimizedInDock(const WindowItem& item) const;
     bool ApplicationsChanged(const std::vector<WindowItem>& next) const;
     Box BoardBounds() const;
     Layout Board() const;
@@ -226,7 +227,6 @@ private:
     void UpdatePrimaryDock();
     bool dockScreensApplied_{true},dockDesktopsApplied_{true};
     bool DockIncludes(int index) const;
-    bool MinimizedInDock(const WindowItem& item) const;
     std::vector<int> Applications(HMONITOR screen,HWND stack) const;
     std::wstring AppTip(int index) const;
 };
