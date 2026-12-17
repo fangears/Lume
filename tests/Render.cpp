@@ -5,6 +5,7 @@
 #include "src/StageView.h"
 #include "src/ZoneSnap.h"
 #include "SampleScene.h"
+#include "PreviewSample.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <shellapi.h>
@@ -50,6 +51,7 @@ std::vector<TrayItem> currentIcons() {
 }
 int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     const bool control=panel==1;
+    const bool previewPanel=panel==13 || panel==14;
     constexpr BatteryState power[]={{74},{48,true,true},{100,true},{62,false,false,true},{8}};
     const bool batteries=panel==11,barOnly=batteries || panel==6;
     Model m;
@@ -97,6 +99,17 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     app(L"备忘录",notes,main);
     app(L"照片",picture,main);
     app(L"音乐",player,side);
+    if (previewPanel) {
+        m.width=narrow?824:1080;
+        m.height=286;
+        m.dockBottom=m.height+68;
+        apps.pop_back();
+        app(L"概览",chart,main);
+        apps[3].isActive=true;
+        apps[0].isMinimized=apps[1].isMinimized=true;
+        apps[0].previewSize={1600,960};
+        apps[1].previewSize={1024,768};
+    }
     if (panel==12) {
         // 同一应用的六扇窗口。两组左右分屏各占一张，另两扇独立显示。
         m.stageMode=m.showZones=true;
@@ -174,7 +187,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     DockGlass glass;
     StageView stage;
     DockPalette palette;
-    palette.dark=panel==9;
+    palette.dark=panel==9 || panel==14;
     const int step=MulDiv(7,dpi,96),rows=barOnly?0:(h+step-1)/step,columns=(w+step-1)/step;
     std::vector<Pixel> colors;
     for (int y=0;y<rows;++y) for(int x=0;x<columns;++x) {
@@ -227,7 +240,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         }
     } else draw(View::MenuBar,m.MenuBar());
     if (m.overlay) draw(View::Board,m.Board());
-    if (!barOnly) {
+    if (!barOnly && !previewPanel) {
         for (auto& zone:m.Zones()) draw(View::Zone,zone);
         draw(View::Rail,m.Rail(panel!=10 || !narrow,main,m.height));
     }
@@ -235,7 +248,14 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     const auto downloads=std::ranges::find(dock.buttons,Action::Downloads,&Button::action);
     const int target=panel==2?static_cast<int>(downloads-dock.buttons.begin()):3;
     const bool hover=m.overlay || panel==2;
-    if (!barOnly) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
+    if (previewPanel) {
+        const auto appButton=std::ranges::find(dock.buttons,3,&Button::index);
+        if (appButton==dock.buttons.end()) return 10;
+        const int index=int(appButton-dock.buttons.begin());
+        const auto zoom=m.Dock(1.,index);
+        const auto r=zoom.bounds.pixels(dpi);
+        if (!PreviewSample{}.Draw(dc,{r.left,r.top+MulDiv(28,dpi,96)},dpi,m,zoom,index,palette,fonts)) return 11;
+    } else if (!barOnly) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
     if (control) draw(View::Control,m.Control());
     if (panel==4) draw(View::Calendar,CalendarPanel(m));
     if (panel==2) {

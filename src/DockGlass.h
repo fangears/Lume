@@ -51,6 +51,7 @@ public:
     bool DrawTo(HDC target,POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&);
     size_t BufferBytes() const;
 private:
+    friend struct PreviewSample;
     struct Glyph {
         Box hit;
         Face icon;

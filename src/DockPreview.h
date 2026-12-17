@@ -27,6 +27,7 @@ public:
     size_t Count() const {return cards_.size();}
     unsigned Registrations() const {return registrations_;}
 private:
+    friend struct PreviewSample;
     struct Card {
         WindowIdentity source{};
         HICON icon{};
@@ -63,12 +64,13 @@ public:
     HWND Window() const {return host_;}
 private:
     friend struct PanelTest;
+    friend struct PreviewSample;
     struct Cell {RECT area,picture,label;int index;};
     HWND host_{},owner_{};
     WindowIdentity source_;
     UINT_PTR token_{};
     POINT anchor_{};
-    RECT work_{},back_{},forward_{};
+    RECT work_{},back_{},forward_{},bounds_{};
     SIZE sourceSize_{};
     std::vector<Cell> visible_;
     std::vector<tabs::Tab> tabs_;
@@ -78,6 +80,7 @@ private:
     bool dark_{};
     bool Arrange(bool locate);
     void Paint(HWND window);
+    void Draw(HDC dc,RECT area) const;
     int Hit(POINT) const;
     int Px(int n) const {return MulDiv(n,dpi_,96);}
     static LRESULT CALLBACK Procedure(HWND,UINT,WPARAM,LPARAM);

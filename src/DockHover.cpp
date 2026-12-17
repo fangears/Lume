@@ -99,6 +99,8 @@ bool DockPreview::Arrange(bool locate) {
         back_={margin,h-footer-margin,w/3,h-margin};
         forward_={w-w/3,h-footer-margin,w-margin,h-margin};
     }
+    bounds_={x,y,x+w,y+h};
+    if (!host_) return true;
     const int radius=Px(24);
     auto region=CreateRoundRectRgn(0,0,w+1,h+1,radius,radius);
     if (region && !SetWindowRgn(host_,region,FALSE)) DeleteObject(region);
@@ -123,6 +125,17 @@ void DockPreview::Paint(HWND window) {
     const auto buffer=back?CreateCompatibleBitmap(target,all.right,all.bottom):nullptr;
     const auto oldBitmap=buffer?SelectObject(back,buffer):nullptr;
     const auto dc=oldBitmap?back:target;
+    Draw(dc,all);
+    if (oldBitmap) {
+        BitBlt(target,0,0,all.right,all.bottom,dc,0,0,SRCCOPY);
+        SelectObject(back,oldBitmap);
+    }
+    if (buffer) DeleteObject(buffer);
+    if (back) DeleteDC(back);
+    EndPaint(window,&ps);
+}
+
+void DockPreview::Draw(HDC dc,RECT all) const {
     const COLORREF base=dark_?RGB(35,36,40):RGB(247,248,251);
     const COLORREF ink=dark_?RGB(246,247,249):RGB(28,32,39);
     const COLORREF focus=dark_?RGB(62,79,104):RGB(215,232,254);
@@ -155,7 +168,7 @@ void DockPreview::Paint(HWND window) {
                 r.left+=Px(13);
             }
             text(tab.title,r,ink,DT_VCENTER|DT_SINGLELINE|DT_LEFT);
-            if (!tab.selected && tab.image) {
+            if ((!tab.selected || !host_) && tab.image) {
                 const auto& img=*tab.image;
                 const auto dest=fitPicture(slot.picture,img.width,img.height);
                 BITMAPINFO info{};
@@ -186,13 +199,6 @@ void DockPreview::Paint(HWND window) {
     SelectObject(dc,font);
     SelectObject(dc,pen);
     SelectObject(dc,brush);
-    if (oldBitmap) {
-        BitBlt(target,0,0,all.right,all.bottom,dc,0,0,SRCCOPY);
-        SelectObject(back,oldBitmap);
-    }
-    if (buffer) DeleteObject(buffer);
-    if (back) DeleteDC(back);
-    EndPaint(window,&ps);
 }
 
 int DockPreview::Hit(POINT p) const {

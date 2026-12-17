@@ -155,7 +155,7 @@ void DockThumbnails::Show() {
     if (!IsWindowVisible(overlay_)) ShowWindow(overlay_,SW_SHOWNOACTIVATE);
 }
 void DockThumbnails::Clear() {
-    for (const auto& card:cards_) DwmUnregisterThumbnail(card.thumb);
+    for (const auto& card:cards_) if (card.thumb) DwmUnregisterThumbnail(card.thumb);
     cards_.clear();
     if (overlay_ && IsWindow(overlay_)) DestroyWindow(overlay_);
     overlay_=nullptr;
