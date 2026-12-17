@@ -40,6 +40,143 @@ struct PrivateWindow {
     }
 };
 
+void ExerciseSplit(int dpi,bool right) {
+    PrivateWindow sources[]{PrivateWindow(0),PrivateWindow(1),PrivateWindow(2),
+                            PrivateWindow(3),PrivateWindow(4),PrivateWindow(5)};
+    PrivateWindow host;
+    DockPalette palette;
+    StageView stage;
+    Model model;
+    const auto screen=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
+    model.displays={screen};
+    model.stageDisplays={{screen,37,L"测试屏幕"}};
+    if (right) CheckCard(model.SetStagePosition(0,StageSide::Right));
+    std::vector<WindowItem> group;
+    for (auto& source:sources) {
+        const auto key=std::to_wstring(group.size());
+        auto& item=group.emplace_back();
+        item.handle=source.window;
+        item.processId=GetCurrentProcessId();
+        item.exePath=key+L".exe";
+        item.icon=source.icon;
+        item.monitor=screen;
+        item.snapGroup=27;
+        item.isMinimized=item.stageParked=true;
+    }
+    const POINT at{GetSystemMetrics(SM_XVIRTUALSCREEN)-1700,0};
+    auto update=[&](int n,bool open=true,int height=600) {
+        model.SetWindows({group.begin(),group.begin()+n});
+        const auto layout=model.Rail(open,screen,height);
+        stage.Sync(host.window,layout,model,dpi,{},palette,at,true);
+        stage.Place(host.window,at,0);
+        stage.Tick(host.window,Clock::now()+240ms);
+        return layout;
+    };
+    auto rect=[&](int i) {
+        auto r=stage.Origin(sources[i].window);
+        OffsetRect(&r,-at.x,-at.y);
+        return r;
+    };
+    auto hit=[&](RECT r){return stage.Hit({(r.left+r.right)/2,(r.top+r.bottom)/2});};
+    auto check=[&](int n) {
+        const auto layout=update(n);
+        CheckCard(layout.buttons.size()==1 && layout.buttons[0].stackSize==1);
+        CheckCard(stage.Count()==static_cast<unsigned>(n) && !stage.Moving());
+        const auto box=layout.buttons[0].box;
+        const auto area=PreviewArea(box,right).pixels(dpi);
+        for (int i=0;i<n;++i) {
+            const auto r=rect(i);
+            CheckCard(!IsRectEmpty(&r) && hit(r)==0 && stage.Visibility(sources[i].window)==255);
+            CheckCard(r.left>=area.left && r.top>=area.top && r.right<=area.right && r.bottom<=area.bottom);
+            for (int j=0;j<i;++j) {
+                RECT overlap{},other=rect(j);
+                CheckCard(!IntersectRect(&overlap,&other,&r));
+            }
+        }
+        // 角标下沿在预览主体之外，各成员都要有能点击的区域。
+        const auto badge=BadgeArea(box,right).pixels(dpi);
+        const int size=MulDiv(24,dpi,96),step=size+MulDiv(1,dpi,96);
+        const LONG y=rect(0).top-area.top;
+        const auto canvas=CreateCompatibleDC(nullptr);
+        const auto image=CreateBitmap(area.right+size,box.pixels(dpi).bottom,1,32,nullptr);
+        const auto old=SelectObject(canvas,image);
+        SetViewportOrgEx(canvas,-at.x,-at.y,nullptr);
+        bool painted=stage.CopyOverlay(canvas);
+        SetViewportOrgEx(canvas,0,0,nullptr);
+        for (int i=0;i<n;++i) {
+            const LONG x=right?badge.right-i*step-size/2:badge.left+i*step+size/2;
+            const POINT point{x,badge.bottom-y-MulDiv(5,dpi,96)};
+            const auto color=GetPixel(canvas,point.x,point.y);
+            painted&=stage.Hit(point)==0 && color!=CLR_INVALID &&
+                      std::max({GetRValue(color),GetGValue(color),GetBValue(color)})>96;
+        }
+        SelectObject(canvas,old);
+        DeleteObject(image);
+        DeleteDC(canvas);
+        CheckCard(painted);
+    };
+    // 负坐标屏的不等宽左右分屏。新窗口成为组内代表不应颠倒图像。
+    group[0].snapBounds={-1920,-1080,-1280,0};
+    group[1].snapBounds={-1280,-1080,0,0};
+    check(2);
+    const auto left=rect(0),wide=rect(1);
+    CheckCard(left.right<wide.left && left.top==wide.top && left.bottom==wide.bottom);
+    CheckCard(std::abs(2*(left.right-left.left)-(wide.right-wide.left))<=5);
+    model.recent={group[1].handle};
+    check(2);
+    auto same=rect(0);
+    CheckCard(EqualRect(&left,&same));
+    stage.Handoff(group[1].handle,255);
+    CheckCard(!stage.Visibility(group[0].handle) && hit(left)==-1 && hit(wide)==-1 && stage.Count()==2);
+    stage.Handoff();
+    // 面积和代表不变时也要重新读取其余窗格的新位置。
+    group[1].snapBounds[3]=-540;
+    group[2].snapBounds={-1280,-540,0,0};
+    check(3);
+    CheckCard(rect(1).bottom<rect(2).top && rect(2).bottom==rect(0).bottom);
+    group[0].snapBounds[3]=-540;
+    group[3].snapBounds={-1920,-540,-1280,0};
+    check(4);
+    CheckCard(rect(0).bottom<rect(3).top && rect(0).top==rect(1).top);
+    std::swap(group[2].snapBounds,group[3].snapBounds);
+    check(4);
+    CheckCard(rect(2).right<rect(3).left);
+    // 三列两行和边界缺失的回退布局，均应保留六个独立来源。
+    for (int i=0;i<6;++i) {
+        const int x=-1920+i%3*640,y=-1080+i/3*540;
+        group[i].snapBounds={x,y,x+640,y+540};
+    }
+    check(6);
+    CheckCard(rect(0).right<rect(1).left && rect(1).right<rect(2).left && rect(0).bottom<rect(3).top);
+    group[1].snapBounds={};
+    check(6);
+    update(6,true,1);
+    for (int i=0;i<6;++i) {
+        const auto r=rect(i);
+        CheckCard(!IsRectEmpty(&r) && r.top>=0 && r.bottom<=MulDiv(1,dpi,96));
+    }
+    // 关闭、手动最小化、激活和折叠均不能留下旧注册或命中区域。
+    update(4);
+    CheckCard(stage.Count()==4 && !stage.Visibility(group[5].handle));
+    group[3].stageParked=false;
+    update(4);
+    CheckCard(stage.Count()==3 && !stage.Visibility(group[3].handle));
+    group[2].isMinimized=group[2].stageParked=false;
+    group[2].isActive=true;
+    CheckCard(update(4).buttons.empty() && !stage.Count() && !stage.Overlay());
+    group[2].isActive=false;
+    group[2].isMinimized=group[2].stageParked=true;
+    update(3);
+    CheckCard(stage.Count()==3);
+    update(3,false);
+    CheckCard(!stage.Count() && stage.Overlay() && !stage.Visibility(group[0].handle));
+    // 从采样到注册之间窗口已销毁时，另外两扇仍有各自的实时预览。
+    CheckCard(DestroyWindow(sources[2].window));
+    sources[2].window=nullptr;
+    update(3);
+    CheckCard(stage.Count()==2 && hit(rect(0))==0 && hit(rect(1))==0);
+}
+
 void Exercise(int dpi,bool right) {
     PrivateWindow sources[]{PrivateWindow(0),PrivateWindow(1),PrivateWindow(2),PrivateWindow(3)};
     PrivateWindow host;
@@ -222,5 +359,8 @@ void TestStageView() {
     BOOL composition{};
     if (FAILED(DwmIsCompositionEnabled(&composition)) || !composition) return;
     GdiScope gdi;
-    for (const int dpi:{96,120,144,192}) for (const bool right:{false,true}) Exercise(dpi,right);
+    for (const int dpi:{96,120,144,192}) for (const bool right:{false,true}) {
+        Exercise(dpi,right);
+        ExerciseSplit(dpi,right);
+    }
 }

@@ -2,6 +2,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <climits>
 #include <cmath>
 
 namespace lume {
@@ -42,6 +43,112 @@ void include(HRGN mask,RECT r,int d) {
 }
 } // namespace
 
+StageView::Card::Card(const Model& model,const Button& button) {
+    const auto& lead=model.windows[button.index];
+    group=lead.snapGroup;
+    active=lead.isActive;
+    members=group?1:button.stackSize;
+    layers=button.box.h>=48?std::clamp(members-1,0,3):0;
+    if (group) split.reserve(4);
+    auto add=[&](int index) {
+        const auto& w=model.windows[index];
+        auto& p=group?split.emplace_back():single;
+        p.source=w.handle;
+        p.pid=w.processId;
+        p.icon=w.icon;
+        p.explorer=index==model.explorer;
+        p.wasIconic=w.isMinimized;
+        p.bounds=w.snapBounds;
+    };
+    add(button.index);
+    if (!group) return;
+    for (int i=0;i<static_cast<int>(model.windows.size());++i) {
+        const auto& w=model.windows[i];
+        if (w.handle!=lead.handle && SameStageCard(w,lead) && !model.MinimizedInDock(w)) add(i);
+    }
+    // 切换组内焦点时，预览和下沿图标仍保持屏幕上的排列。
+    std::ranges::sort(Panes(),{},&Pane::bounds);
+}
+
+bool StageView::Card::Unchanged(const Card& next,bool moving) const {
+    if (group!=next.group || members!=next.members || active!=next.active) return false;
+    return std::ranges::equal(Panes(),next.Panes(),[&](const Pane& a,const Pane& b) {
+        return a.thumb && a.source==b.source && a.pid==b.pid && a.icon==b.icon && a.explorer==b.explorer &&
+               a.bounds==b.bounds && (moving || split.size()>1 || (a.wasIconic && b.wasIconic));
+    });
+}
+
+void StageView::Card::Arrange(Box box,int dpi,bool right) {
+    const auto area=PreviewArea(box,right).pixels(dpi);
+    auto badge=BadgeArea(box,right).pixels(dpi);
+    frame=area;
+    const int count=static_cast<int>(Panes().size());
+    if (count==1) {
+        auto& p=Panes().front();
+        if (p.thumb) {
+            SIZE size{};
+            RECT client{};
+            if (!IsIconic(p.source) && GetClientRect(p.source,&client) && client.right>0 && client.bottom>0)
+                size={client.right,client.bottom};
+            else DwmQueryThumbnailSourceSize(p.thumb.get(),&size);
+            frame=scaled(area,size,right);
+        }
+        OffsetRect(&badge,0,frame.bottom-area.bottom);
+        p.frame=frame;
+        p.badge=badge;
+        return;
+    }
+
+    // 以共同的物理坐标系缩放，保留非等分比例、负坐标屏及跨行窗格。
+    RECT all{};
+    bool valid=true;
+    for (auto& p:Panes()) {
+        const auto& b=p.bounds;
+        p.frame={b[0],b[1],b[2],b[3]};
+        valid&=!IsRectEmpty(&p.frame);
+        UnionRect(&all,&all,&p.frame);
+    }
+    if (!valid || static_cast<long long>(all.right)-all.left>INT_MAX ||
+        static_cast<long long>(all.bottom)-all.top>INT_MAX) {
+        // 收起途中若缺失边界，仍为每个窗口保留独立区域。
+        all={0,0,1600,1000};
+        const int cols=static_cast<int>(std::ceil(std::sqrt(count))),rows=(count+cols-1)/cols;
+        for (int i=0;i<count;++i) {
+            const int col=i%cols,row=i/cols,n=std::min(cols,count-row*cols);
+            split[i].frame={MulDiv(col,all.right,n),MulDiv(row,all.bottom,rows),
+                            MulDiv(col+1,all.right,n),MulDiv(row+1,all.bottom,rows)};
+        }
+    }
+    const SIZE extent{all.right-all.left,all.bottom-all.top};
+    frame=scaled(area,extent,right);
+    const auto x=[&](LONG v){return frame.left+MulDiv(v-all.left,frame.right-frame.left,extent.cx);};
+    const auto y=[&](LONG v){return frame.top+MulDiv(v-all.top,frame.bottom-frame.top,extent.cy);};
+    const int gap=std::max(1,MulDiv(1,dpi,96));
+    const auto slot=box.pixels(dpi);
+    const int width=std::max<int>(1,slot.right-slot.left-gap*2);
+    const int shown=std::clamp((width+gap)/(MulDiv(12,dpi,96)+gap),1,count);
+    const int available=(width+gap)/shown-gap;
+    const int size=std::max(1,std::min({int(badge.right-badge.left),MulDiv(24,dpi,96),available}));
+    const int step=size+gap;
+    int start=right?badge.right-step*shown+gap:badge.left;
+    const int badgeBottom=std::max(slot.top+size,badge.bottom+frame.bottom-area.bottom);
+    for (int i=0;i<count;++i) {
+        auto& p=split[i];
+        const auto src=p.frame;
+        const auto l=std::min(frame.right-1,x(src.left)),t=std::min(frame.bottom-1,y(src.top));
+        const auto r=x(src.right),b=y(src.bottom);
+        p.frame={l,t,std::max(l+1,r-(r<frame.right?gap:0)),std::max(t+1,b-(b<frame.bottom?gap:0))};
+        if (i<shown) p.badge={start,badgeBottom-size,start+size,badgeBottom};
+        start+=step;
+    }
+}
+
+BYTE StageView::Card::Opacity(const Transition::Blend& transfer) const {
+    BYTE covered{};
+    for (const auto& p:Panes()) covered=std::max(covered,transfer.Opacity(p.source));
+    return static_cast<BYTE>(((255-covered)*alpha+127)/255);
+}
+
 RECT StageView::Card::Layer(int index,int dpi) const {
     auto result=frame;
     const int delta=MulDiv(index*3,dpi,96);
@@ -51,7 +158,6 @@ RECT StageView::Card::Layer(int index,int dpi) const {
 
 StageView::~StageView() { Clear(); }
 void StageView::Clear() {
-    for (const auto& c:cards_) if (c.thumb) DwmUnregisterThumbnail(c.thumb);
     cards_.clear();
     flow_.duration=0;
     transfer_={};
@@ -67,7 +173,8 @@ void StageView::Clear() {
 
 void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,bool animate) {
     // 细条与卡片的长宽比不同。换形时释放上个缓冲，避免留下一整列空白像素。
-    if (l.collapsed!=collapsed_) Clear();
+    if (l.collapsed!=collapsed_ || (host_ && host!=host_)) Clear();
+    host_=host;
     dpi_=dpi;
     skip_=-1;
     collapsed_=l.collapsed;
@@ -83,21 +190,11 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
     bool motion=false;
     flow_.duration=0;
     cards_.clear();
+    cards_.reserve(l.buttons.size());
     for (const auto& b:l.buttons) {
         if (b.action!=Action::Switch || b.index<0 || size_t(b.index)>=m.windows.size()) continue;
-        const auto& item=m.windows[b.index];
-        auto& c=cards_.emplace_back();
-        c.source=item.handle;
-        c.pid=item.processId;
-        c.icon=item.icon;
-        c.explorer=b.index==m.explorer;
-        c.active=item.isActive;
-        c.wasIconic=item.isMinimized;
-        c.frame=PreviewArea(b.box,right_).pixels(dpi);
-        c.badge=BadgeArea(b.box,right_).pixels(dpi);
-        c.members=b.stackSize;
-        c.layers=b.box.h>=48?std::clamp(c.members-1,0,3):0;
-        if (!host) continue;
+        auto& c=cards_.emplace_back(m,b);
+        if (!host) {c.Arrange(b.box,dpi,right_);continue;}
         const auto slot=b.box.pixels(dpi);
         c.top=slot.top-MulDiv(3,dpi,96);
         c.bottom=std::min(bounds.bottom-bounds.top,slot.bottom+MulDiv(3,dpi,96));
@@ -105,35 +202,35 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
             c.shift=-MulDiv(10,dpi,96);
             c.alpha=0;
         }
-        for (auto& cache:old) if (cache.source==c.source && cache.pid==c.pid) {
-            c.thumb=cache.thumb;
-            cache.thumb=nullptr;
-            if (animate) {
+        for (auto& cache:old) {
+            // 合组、拆组和更换代表时均按窗口和进程转交缩略图，剩余注册由旧卡片释放。
+            bool shared=false;
+            for (auto& p:c.Panes()) for (auto& prior:cache.Panes()) {
+                if (prior.source!=p.source || prior.pid!=p.pid) continue;
+                p.thumb=std::move(prior.thumb);
+                shared=true;
+            }
+            if (animate && shared && c.group==cache.group) {
                 const int travel=MulDiv(348,dpi,96);
                 c.initialVelocity=c.velocity=cache.velocity;
                 c.alpha=cache.alpha;
                 // 缓存帧可能因宽高比而在槽内垂直居中。补位时以槽顶为准。
                 c.shift=std::clamp<int>(cache.top+cache.shift+position_.y-c.top-newY,-travel,travel);
             }
-            break;
+            if (shared && c.Panes().size()==1) break;
         }
         c.firstShift=c.shift;
         c.firstAlpha=c.alpha;
         motion|=(c.shift || c.alpha!=255 || std::abs(c.initialVelocity)>.001);
-        if (!c.thumb && FAILED(DwmRegisterThumbnail(host,c.source,&c.thumb))) continue;
-        SIZE size{};
-        RECT client{};
-        if (!IsIconic(c.source) && GetClientRect(c.source,&client) && client.right>0 && client.bottom>0)
-            size={client.right,client.bottom};
-        else DwmQueryThumbnailSourceSize(c.thumb,&size);
-        const auto frame=scaled(c.frame,size,right_);
-        const auto dy=frame.bottom-c.frame.bottom;
-        OffsetRect(&c.badge,0,dy);
-        c.frame=frame;
+        for (auto& p:c.Panes()) if (!p.thumb) {
+            HTHUMBNAIL thumb{};
+            if (SUCCEEDED(DwmRegisterThumbnail(host,p.source,&thumb))) p.thumb.reset(thumb);
+        }
+        c.Arrange(b.box,dpi,right_);
         Update(c);
     }
     if (motion) flow_.Begin(0.,1.,218);
-    for (const auto& c:old) if (c.thumb) DwmUnregisterThumbnail(c.thumb);
+    old.clear();
     if (!Buffer(bounds.right-bounds.left,bounds.bottom-bounds.top,dpi)) {Clear();return;}
     if (host && !overlay_) {
         overlay_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_LAYERED|WS_EX_TOPMOST,
@@ -180,11 +277,11 @@ bool StageView::Mix(const Transition::Blend& next,bool& shape) {
     const auto previous=transfer_;
     transfer_=next;
     bool changed=false;
-    for (auto& c:cards_) if (previous.Opacity(c.source)!=next.Opacity(c.source)) {
+    for (auto& c:cards_) {
         if (!c.alpha) continue;
-        const auto prior=((255-previous.Opacity(c.source))*c.alpha+127)/255;
-        if (prior==Opacity(c)) continue;
-        shape|=!!prior!=!!Opacity(c);
+        const auto prior=c.Opacity(previous),current=Opacity(c);
+        if (prior==current) continue;
+        shape|=!!prior!=!!current;
         changed=true;
         Update(c);
     }
@@ -192,28 +289,28 @@ bool StageView::Mix(const Transition::Blend& next,bool& shape) {
 }
 void StageView::AlignCards() {
     if (!transition.Active()) return;
-    for (const auto& c:cards_) {
-        auto r=c.frame;
+    for (const auto& c:cards_) for (const auto& p:c.Panes()) {
+        auto r=p.frame;
         OffsetRect(&r,position_.x,position_.y);
-        transition.SetLanding(c.source,r);
+        transition.SetLanding(p.source,r);
     }
     Handoff(transition.Compositing());
 }
 void StageView::Update(Card& c) {
-    if (!c.thumb) return;
     const auto alpha=Opacity(c);
     if (c.submittedAlpha==alpha && (!alpha || c.submittedShift==c.shift)) return;
     DWM_THUMBNAIL_PROPERTIES p{};
     p.dwFlags=DWM_TNP_RECTDESTINATION|DWM_TNP_VISIBLE|DWM_TNP_OPACITY|DWM_TNP_SOURCECLIENTAREAONLY;
-    p.rcDestination=c.frame;
-    OffsetRect(&p.rcDestination,0,c.shift);
     p.opacity=alpha;
     p.fVisible=!!p.opacity;
     p.fSourceClientAreaOnly=TRUE;
-    if (FAILED(DwmUpdateThumbnailProperties(c.thumb,&p))) {
-        DwmUnregisterThumbnail(c.thumb);
-        c.thumb=nullptr;
-    } else {c.submittedAlpha=alpha;c.submittedShift=c.shift;}
+    for (auto& pane:c.Panes()) if (pane.thumb) {
+        p.rcDestination=pane.frame;
+        OffsetRect(&p.rcDestination,0,c.shift);
+        if (FAILED(DwmUpdateThumbnailProperties(pane.thumb.get(),&p))) pane.thumb.reset();
+    }
+    c.submittedAlpha=alpha;
+    c.submittedShift=c.shift;
 }
 void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
     if (!canvas_ || cards_.empty()) return;
@@ -257,10 +354,15 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
             }
             GraphicsPath edge;
             roundRect(edge,r,.25f*s,9*s);
-            if (!c.thumb && !sample) {
+            if (!sample) for (const auto& pane:c.Panes()) if (!pane.thumb) {
                 // 不可预览的窗口保留应用图标和切换入口。
                 LinearGradientBrush fill(Point(r.left,r.top),Point(r.left,r.bottom),Color(255,66,78,100),Color(255,29,36,53));
-                g.FillPath(&fill,&edge);
+                if (c.Panes().size()==1) g.FillPath(&fill,&edge);
+                else {
+                    GraphicsPath missing;
+                    roundRect(missing,pane.frame,0,4*s);
+                    g.FillPath(&fill,&missing);
+                }
             }
             Pen stroke(Color(hot?230:c.active?158:95,245,251,255),s*(hot?1.7f:1.05f));
             g.DrawPath(&stroke,&edge);
@@ -268,14 +370,17 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
     }
     for (int i=0;i<static_cast<int>(cards_.size());++i) {
         const auto& c=cards_[i];
-        const auto& tile=palette.art.Get(c.explorer?Action::Directory:Action::Switch,c.explorer?nullptr:c.icon,dpi_);
-        auto badge=c.badge;
-        if (!c.thumb && !sample) {
-            const int x=(c.frame.right+c.frame.left)/2,y=(c.frame.bottom+c.frame.top)/2;
-            const int d=MulDiv(20,dpi_,96);
-            badge={x-d,y-d,x+d,y+d};
+        for (const auto& pane:c.Panes()) {
+            if (IsRectEmpty(&pane.badge)) continue;
+            const auto& tile=palette.art.Get(pane.explorer?Action::Directory:Action::Switch,pane.explorer?nullptr:pane.icon,dpi_);
+            auto badge=pane.badge;
+            if (!pane.thumb && !sample && c.Panes().size()==1) {
+                const int x=(c.frame.right+c.frame.left)/2,y=(c.frame.bottom+c.frame.top)/2;
+                const int d=MulDiv(20,dpi_,96);
+                badge={x-d,y-d,x+d,y+d};
+            }
+            Stamp(tile,{badge.left*64,badge.top*64,(badge.right-badge.left)*64},pointer.pressed==i);
         }
-        Stamp(tile,{badge.left*64,badge.top*64,(badge.right-badge.left)*64},pointer.pressed==i);
     }
 }
 
@@ -294,9 +399,8 @@ void StageView::Sync(HWND hwnd,const Layout& l,const Model& m,int dpi,PointerSta
     if (animate && visible_ && !collapsed_ && right_==l.rightRail && dpi_==dpi && host_==hwnd &&
         w_==pixels.right-pixels.left && h_==pixels.bottom-pixels.top && position_.y==destination.y &&
         cards_.size()==l.buttons.size() && std::equal(cards_.begin(),cards_.end(),l.buttons.begin(),[&](const auto& c,const auto& b) {
-            const auto& a=m.windows[b.index];
-            return a.handle==c.source && a.processId==c.pid && a.icon==c.icon && c.thumb && c.members==b.stackSize &&
-                   a.isActive==c.active && (b.index==m.explorer)==c.explorer && (Moving() || (c.wasIconic && a.isMinimized));
+            return b.action==Action::Switch && b.index>=0 && size_t(b.index)<m.windows.size() &&
+                   c.Unchanged(Card(m,b),Moving());
         })) {
         Repaint(state,palette);
         return;
@@ -400,7 +504,8 @@ int StageView::Hit(POINT client) const {
         const auto& c=cards_[i];
         const POINT p{client.x,client.y-c.shift};
         if (Opacity(c)<=36) continue;
-        if (PtInRect(&c.frame,p) || PtInRect(&c.badge,p)) return i;
+        if (PtInRect(&c.frame,p)) return i;
+        for (const auto& pane:c.Panes()) if (PtInRect(&pane.badge,p)) return i;
         for (int n=1;n<=c.layers;++n) {
             const auto layer=c.Layer(n,dpi_);
             if (PtInRect(&layer,p)) return i;
@@ -445,9 +550,12 @@ void StageView::Mask(HWND host,int skip) {
                 OffsetRect(&frame,0,c.shift);
                 include(all,frame,MulDiv(18,dpi_,96));
             }
-            auto badge=c.badge;
-            OffsetRect(&badge,0,c.shift);
-            include(all,badge,MulDiv(12,dpi_,96));
+            for (const auto& pane:c.Panes()) {
+                auto badge=pane.badge;
+                if (IsRectEmpty(&badge)) continue;
+                OffsetRect(&badge,0,c.shift);
+                include(all,badge,MulDiv(12,dpi_,96));
+            }
         }
         CombineRgn(mask,mask,all,RGN_AND);
         DeleteObject(all);
@@ -482,11 +590,13 @@ void StageView::Place(HWND host,POINT at,int skip) {
     visible_=true;
 }
 unsigned StageView::Count() const {
-    return static_cast<unsigned>(std::ranges::count_if(cards_,[](const Card& c){return c.thumb!=nullptr;}));
+    unsigned n{};
+    for (const auto& c:cards_) for (const auto& pane:c.Panes()) n+=pane.thumb!=nullptr;
+    return n;
 }
 RECT StageView::Origin(HWND source) const {
-    for (const auto& c:cards_) if (c.source==source) {
-        auto r=c.frame;
+    for (const auto& c:cards_) for (const auto& pane:c.Panes()) if (pane.source==source) {
+        auto r=pane.frame;
         OffsetRect(&r,position_.x,position_.y+c.shift);
         return r;
     }

@@ -1,6 +1,9 @@
 #pragma once
 #include "DockGlass.h"
 #include "Motion.h"
+#include <memory>
+#include <span>
+#include <type_traits>
 
 namespace lume {
 
@@ -36,28 +39,45 @@ public:
     void DrawTo(HDC target,POINT at,const Layout& layout,const Model& model,int dpi,PointerState pointer,DockPalette& palette);
     bool CopyOverlay(HDC target) {return canvas_ && CopyTo(target,position_);}
     BYTE Visibility(HWND source) const {
-        for (const auto& card:cards_) if (card.source==source) return Opacity(card);
+        for (const auto& card:cards_) for (const auto& pane:card.Panes())
+            if (pane.source==source) return Opacity(card);
         return 0;
     }
 private:
-    struct Card {
+    struct Unregister {
+        void operator()(HTHUMBNAIL thumb) const {DwmUnregisterThumbnail(thumb);}
+    };
+    struct Pane {
         HWND source{};
         DWORD pid{};
-        HTHUMBNAIL thumb{};
+        HICON icon{};
+        bool explorer{},wasIconic{};
+        std::array<int,4> bounds{};
         RECT frame{},badge{};
+        std::unique_ptr<std::remove_pointer_t<HTHUMBNAIL>,Unregister> thumb;
+    };
+    struct Card {
+        // 同应用堆叠沿用一个预览源，分屏组则共享一套运动和命中区域。
+        Pane single;
+        std::vector<Pane> split;
+        unsigned long long group{};
+        std::span<Pane> Panes() {return group?std::span(split):std::span(&single,1);}
+        std::span<const Pane> Panes() const {return group?std::span(split):std::span(&single,1);}
+        Card(const Model& model,const Button& button);
+        bool Unchanged(const Card& next,bool moving) const;
+        void Arrange(Box box,int dpi,bool right);
+        BYTE Opacity(const Transition::Blend& transfer) const;
+        RECT frame{};
         int members{1},layers{};
         RECT Layer(int index,int dpi) const;
-        HICON icon{};
-        bool explorer{},active{},wasIconic{};
+        bool active{};
         int top{},bottom{},firstShift{},shift{};
         int submittedAlpha{-1},submittedShift{};
         double velocity{},initialVelocity{};
         BYTE firstAlpha{255},alpha{255};
     };
     Transition::Blend transfer_;
-    BYTE Opacity(const Card& c) const {
-        return static_cast<BYTE>(((255-transfer_.Opacity(c.source))*c.alpha+127)/255);
-    }
+    BYTE Opacity(const Card& c) const {return c.Opacity(transfer_);}
     Motion flow_;
     std::vector<Pixel> rows_;
     HWND overlay_{},host_{};
