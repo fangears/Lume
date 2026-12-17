@@ -240,6 +240,7 @@ void ZoneSettings() {
     CHECK(copy.assigned.empty() && copy.zones.at(3).files.size()==1);
     CHECK(copy.dockScreens && copy.dockDesktops && copy.dockMagnify && copy.stageAnimations &&
           copy.parkOnDesktop && copy.zoneCounts && copy.autoUpdate);
+    CHECK(copy.dockStyle==DockStyle::Frosted && copy.dockZoom==175);
     copy.dockScreens=copy.dockDesktops=copy.dockMagnify=false;
     copy.stageAnimations=copy.parkOnDesktop=copy.zoneCounts=copy.autoUpdate=false;
     copy.zoneStyle=ZoneStyle::Dark;
@@ -253,8 +254,20 @@ void ZoneSettings() {
     CHECK(restored.stageSides.empty() && restored.StagePosition(0)==StageSide::Auto);
     CHECK(!restored.dockScreens && !restored.dockDesktops && !restored.dockMagnify &&
           !restored.stageAnimations && !restored.parkOnDesktop && !restored.zoneCounts && !restored.autoUpdate);
+    for (auto style:{DockStyle::Transparent,DockStyle::Frosted,DockStyle::Opaque}) for (auto zoom:dockZoomLevels) {
+        copy.dockStyle=style;
+        copy.dockZoom=zoom;
+        CHECK(copy.Save(path.wstring()) && restored.Load(path.wstring()));
+        CHECK(restored.dockStyle==style && restored.dockZoom==zoom && !restored.dockMagnify);
+        CHECK(restored.zoneStyle==ZoneStyle::Light);
+    }
+    CHECK((std::ofstream(path)<<"Lume-2 1 1 0\nOff\tdockMagnify\nDockStyle\tUnknown\nDockZoom\t200x\n"
+                                 "DockZoom\t100\nDockZoom\t9999999999999999\n").good());
+    CHECK(restored.Load(path.wstring()) && !restored.dockMagnify);
+    CHECK(restored.dockStyle==DockStyle::Frosted && restored.dockZoom==defaultDockZoom);
     CHECK(model.Save(path.wstring()) && restored.Load(path.wstring()));
     CHECK(restored.zoneStyle==ZoneStyle::Frosted);
+    CHECK(restored.dockStyle==DockStyle::Frosted && restored.dockZoom==defaultDockZoom);
     CHECK(restored.dockScreens && restored.dockDesktops && restored.dockMagnify &&
           restored.stageAnimations && restored.parkOnDesktop && restored.zoneCounts && restored.autoUpdate);
     CHECK(fs::remove(path));

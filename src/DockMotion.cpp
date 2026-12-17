@@ -6,23 +6,32 @@ namespace lume {
 namespace {
 double Center(Box r) { return r.x + r.w * 0.5; }
 int Round(double n) { return static_cast<int>(std::round(n)); }
-constexpr double magnification = .76;
 int Lift(int extra) { return Round(extra * .28); }
+constexpr int wingPadding=4, iconInset=14;
+double Magnification(int zoom) {
+    return (std::clamp(zoom, dockZoomLevels.front(), dockZoomLevels.back()) - 100) * .01;
+}
 }
 
-void DockMotion::Prepare(Layout& dock, int width, double amount, double peak) {
+SIZE DockMotion::BufferSize(const Layout& dock, int zoom) {
+    // 从静止底板计算，第一次移入前即可预留两翼、上移、底边和缩放取整的余量。
+    const int peak=zoom?Round((56-iconInset)*Magnification(zoom)):0;
+    return {dock.viewport.w+2*(peak+wingPadding)+2,dock.viewport.h+peak+Lift(peak)+6+2};
+}
+
+void DockMotion::Prepare(Layout& dock, int width, double amount, double peak, int zoom) {
     const int h = dock.bounds.h;
     const bool compact = h < 60;
     dock.viewport = {0, 0, dock.bounds.w, h};
     for (auto& b : dock.buttons) {
         if (b.action == Action::Next || b.action == Action::Previous) continue;
         const auto& r = b.box;
-        const int size = std::max(1, std::min(r.w - 8, r.h - (compact ? 10 : 14)));
+        const int size = std::max(1, std::min(r.w - 8, r.h - (compact ? 10 : iconInset)));
         b.icon = {r.x + (r.w - size) / 2, h - size - (compact ? 8 : 11), size, size};
     }
     if (!(amount > 0) || !(peak >= 0) || dock.buttons.empty()) return;
     DockMotion motion;
-    motion.SetBase(dock, width);
+    motion.SetBase(dock, width, zoom);
     const auto last = dock.buttons.size() - 1;
     peak = std::min(peak, static_cast<double>(last));
     const auto i = static_cast<size_t>(peak);
@@ -39,7 +48,7 @@ void DockMotion::Clear() {
     strength_ = velocity_ = 0.;
 }
 
-void DockMotion::SetBase(Layout& dock, int availableWidth) {
+void DockMotion::SetBase(Layout& dock, int availableWidth, int zoom) {
     if (dock.buttons.empty() || availableWidth <= 0) { Clear(); return; }
     if (!dock.viewport.h) Prepare(dock, availableWidth);
     // 应用数量变化可能让程序坞重新居中，保留指针的屏幕坐标。
@@ -56,10 +65,11 @@ void DockMotion::SetBase(Layout& dock, int availableWidth) {
         size = std::max(size, b.icon.w);
     }
     // 整段动画只在进入时扩展一次透明边缘。玻璃底板始终保持初始屏幕矩形。
+    const double magnification = Magnification(zoom);
     const int room = std::max(0, std::min(base_.x, availableWidth - base_.right()) - 2);
     capacity_ = std::min(1., room / (magnification * size));
     const int peak = Round(magnification * size * capacity_);
-    wing_ = std::min(room, peak + 4);
+    wing_ = std::min(room, peak + wingPadding);
     rise_ = peak + Lift(peak);
     first_ = Center(cells_.front().hit);
     last_ = Center(cells_.back().hit);

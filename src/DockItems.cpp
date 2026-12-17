@@ -302,7 +302,7 @@ Layout Model::Dock(double magnify,double peak) {
     if (large) add(Action::Downloads,L"下载  ·  单击查看最近项目，右键打开文件夹");
     add(Action::Trash,L"回收站");
     out.bounds={(width-x-10)/2,bottom-65,x+10,60};
-    DockMotion::Prepare(out,width,magnify,peak);
+    DockMotion::Prepare(out,width,dockMagnify?magnify:0.,peak,dockZoom);
     return out;
 }
 

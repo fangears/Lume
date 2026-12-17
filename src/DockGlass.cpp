@@ -1,4 +1,5 @@
 #include "DockGlass.h"
+#include "DockMotion.h"
 #include "GlassMaterial.h"
 #include "DockReorder.h"
 #include <algorithm>
@@ -73,16 +74,15 @@ size_t DockGlass::BufferBytes() const {
             +weights_.capacity()*sizeof(unsigned);
 }
 
-bool PixelSurface::Buffer(int width,int height,int dpi,int extraWidth) {
+bool PixelSurface::Buffer(int width,int height,int dpi,SIZE reserve) {
     if (width<=0 || height<=0 || width>32768 || height>4096) return false;
     w_=width;
     h_=height;
     left_=0;
     right_=w_;
-    if (bitmap_ && stride_>=w_ && capacity_>=h_) return true;
-    // 首帧预留一整个波峰的空间，在往返放大时不重建位图。
-    const int stride=std::max(stride_,(w_+MulDiv(extraWidth,dpi,96)+15)&~15);
-    const int capacity=std::max({capacity_,h_,MulDiv(112,dpi,96)});
+    const int stride=std::max(stride_,(std::max(w_,MulDiv(reserve.cx,dpi,96))+15)&~15);
+    const int capacity=std::max({capacity_,h_,MulDiv(reserve.cy,dpi,96)});
+    if (bitmap_ && stride_==stride && capacity_==capacity) return true;
     if (!dc_) dc_=CreateCompatibleDC(nullptr);
     if (!dc_) return false;
     BITMAPINFO info{};
@@ -102,24 +102,34 @@ bool PixelSurface::Buffer(int width,int height,int dpi,int extraWidth) {
     return true;
 }
 
-bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette) {
+bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette,DockStyle style) {
     const int height=rect.bottom-rect.top,width=rect.right-rect.left;
-    if (generation_==palette.revision && scale_==dpi && rect.left==plateX_ && rect.top==plateY_ &&
+    if (style==DockStyle::Frosted && !palette.transparent) style=DockStyle::Opaque;
+    // 纯色与全透明底板不依赖壁纸，后台取色完成时不必重新合成。
+    const unsigned generation=style==DockStyle::Frosted?palette.revision:unsigned(palette.dark);
+    if (style_==style && generation_==generation && scale_==dpi && rect.left==plateX_ && rect.top==plateY_ &&
         width==plateW_ && height==plateH_) return false;
-    generation_=palette.revision;
+    style_=style;
+    generation_=generation;
     scale_=dpi;
     plateX_=rect.left;
     plateY_=rect.top;
     plateH_=height;
     plateW_=width;
+    if (style==DockStyle::Transparent) {
+        plate_.clear();
+        bright_=true; // 无法预测底图明暗，给运行标记保留深色轮廓。
+        return true;
+    }
     plate_.resize(size_t(width)*height);
     const double s=dpi/96.;
     const double radius=std::min(21.5*s,height*.365);
-    const auto* band=glass::find(palette.bands,{(rect.left+rect.right)/2,(rect.top+rect.bottom)/2});
+    const bool frosted=style==DockStyle::Frosted;
+    const auto* band=frosted?glass::find(palette.bands,{(rect.left+rect.right)/2,(rect.top+rect.bottom)/2}):nullptr;
     unsigned long long luminance=0;
     for (int y=0;y<height;++y) {
         const double ratio=(y+.5)/height;
-        const auto light=glass::sheen(ratio,palette.dark);
+        const auto light=frosted?glass::sheen(ratio,palette.dark):0.;
         const double dy=std::max(0.,radius-std::min(y+.5-s,height-2*s-y-.5));
         const double vertical=1.-ratio*2.;
         for (int x=0;x<width;++x) {
@@ -134,12 +144,14 @@ bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette) {
             auto& pixel=plate_[y*width+x];
             if (!cover) {pixel=shadow;continue;}
             // 只有背景、缩放、位置或应用数量变化才重建底板。边缘轻微折射，颗粒固定在屏幕。
-            const int noise=glass::grain(plateX_+x,plateY_+y);
-            const double bend=std::clamp(1.-inward/6.,0.,1.)*s*.52;
-            const int sx=plateX_+x+int(bend*dx*(x*2<width?1.:-1.)/s);
-            const int sy=plateY_+y+int(bend*dy*vertical/s);
-            auto c=palette.transparent?faded(glass::tint(glass::sample(band,sx,sy),palette.dark,light,noise),231)
-                                      :palette.dark?0xff20242a:0xffe6ebf2;
+            Pixel c=palette.dark?0xff20242a:0xffe6ebf2;
+            if (frosted) {
+                const int noise=glass::grain(plateX_+x,plateY_+y);
+                const double bend=std::clamp(1.-inward/6.,0.,1.)*s*.52;
+                const int sx=plateX_+x+int(bend*dx*(x*2<width?1.:-1.)/s);
+                const int sy=plateY_+y+int(bend*dy*vertical/s);
+                c=faded(glass::tint(glass::sample(band,sx,sy),palette.dark,light,noise),231);
+            }
             if (rim>0.) c=mix(c,0xffffffff,tone(rim*(122+vertical*58)));
             if (glow>0.) c=mix(c,0xff1d2638,tone(glow*(21-vertical*12)));
             pixel=cover==255?c:mix(shadow,c,cover);
@@ -149,13 +161,14 @@ bool DockGlass::Prepare(RECT rect,int dpi,const DockPalette& palette) {
     bright_=luminance>=static_cast<unsigned long long>(width)*1070;
     return true;
 }
-void DockGlass::Frost(RECT plate) {
+void DockGlass::RestorePlate(RECT plate) {
     const int x0=std::max<int>(left_,plate.left),x1=std::min<int>(right_,plate.right);
     if (x0>=x1) return;
     for (int y=0;y<plateH_;++y) {
-        auto src=plate_.data()+y*plateW_+(x0-plate.left);
         auto dest=canvas_+(plate.top+y)*stride_+x0;
-        std::memcpy(dest,src,size_t(x1-x0)*sizeof(Pixel));
+        // 分层窗口的零透明度像素会透传鼠标。与屏幕底边共用最小命中层，空隙也能点击。
+        if (style_==DockStyle::Transparent) std::fill_n(dest,x1-x0,0x01000000u);
+        else std::memcpy(dest,plate_.data()+y*plateW_+(x0-plate.left),size_t(x1-x0)*sizeof(Pixel));
     }
 }
 
@@ -218,7 +231,8 @@ void PixelSurface::Stamp(const DockTile& tile,Face face,bool pressed) {
 bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,PointerState state,DockPalette& palette,bool full,int footer) {
     const auto rect=l.bounds.pixels(dpi);
     full|=w_!=rect.right-rect.left || h_!=rect.bottom-rect.top+footer;
-    if (dpi<48 || !l.viewport.h || !Buffer(rect.right-rect.left,rect.bottom-rect.top+footer,dpi,80)) return false;
+    const auto reserve=DockMotion::BufferSize(l,m.dockMagnify?m.dockZoom:0);
+    if (dpi<48 || !l.viewport.h || !Buffer(rect.right-rect.left,rect.bottom-rect.top+footer,dpi,reserve)) return false;
     auto px=[&](Box b) {
         b.x+=l.bounds.x;
         b.y+=l.bounds.y;
@@ -231,7 +245,7 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         plate.right<=plate.left || plate.bottom<=plate.top) return false;
     RECT absolute=plate;
     OffsetRect(&absolute,origin.x,origin.y);
-    full|=Prepare(absolute,dpi,palette);
+    full|=Prepare(absolute,dpi,palette,m.dockStyle);
     full|=previousGlyphs_.size()!=l.buttons.size();
     // 上一帧和本帧变化区域的并集包括图标外的阴影、指示点及分隔线。
     left_=full?0:w_;
@@ -301,7 +315,7 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
             if (a<b) std::fill(row+a,row+b,0x01000000u);
         }
     }
-    Frost(plate);
+    RestorePlate(plate);
     auto line=[&](int x) {
         auto color=bright_?0xff151a27:0xffffffff;
         const int d=std::max(1,MulDiv(1,dpi,96));

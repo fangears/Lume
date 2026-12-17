@@ -50,7 +50,11 @@ void App::RefreshGlass() {
     if (glassWorker_.joinable()) {refreshGlass_=true; return;}
     if (!palette_.transparent || closing_) return;
     const bool withStage=model_.stageMode && model_.stageAnimations && animations_;
-    if (!model_.showDock && !model_.showZones && !active_ && !withStage) {palette_.bands.clear();return;}
+    const bool withDock=model_.showDock && model_.dockStyle==DockStyle::Frosted;
+    if (!withDock && !model_.showZones && !active_ && !withStage) {
+        if (!palette_.bands.empty()) palette_.Replace({});
+        return;
+    }
     glassWorker_=std::thread([this,withStage] {
         const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
         pendingStage_.clear();
@@ -119,7 +123,7 @@ void App::PlaceDock(Surface& s,Layout layout,bool force) {
     const int dpi=s.Scale(dpi_);
     const bool visible=IsWindowVisible(s.hwnd);
     if (drag_.source==&s) return;
-    s.motion.SetBase(layout,MulDiv(area.right-area.left,96,dpi));
+    s.motion.SetBase(layout,MulDiv(area.right-area.left,96,dpi),model_.dockZoom);
     const bool changed=layout!=s.layout;
     if (changed) {
         dockBackgroundPressed_=false;

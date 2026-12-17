@@ -14,7 +14,7 @@ public:
     using Time = std::chrono::steady_clock::time_point;
 
     // 仅在业务布局变化时传入未放大的程序坞。随后 Tick 原地更新帧布局。
-    void SetBase(Layout& dock, int availableWidth);
+    void SetBase(Layout& dock, int availableWidth, int zoom = defaultDockZoom);
     void Aim(double x, bool animate = true, Time now = std::chrono::steady_clock::now());
     void Leave(bool animate = true, Time now = std::chrono::steady_clock::now());
     bool Tick(Layout& dock, Time now);
@@ -22,7 +22,8 @@ public:
     void Clear();
 
     // 设置静态几何，同时兼容按序号预览放大效果。
-    static void Prepare(Layout& dock, int availableWidth, double amount = 0, double peak = -1);
+    static void Prepare(Layout& dock, int availableWidth, double amount = 0, double peak = -1, int zoom = defaultDockZoom);
+    static SIZE BufferSize(const Layout& dock, int zoom);
 
 private:
     struct Cell {

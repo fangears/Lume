@@ -109,6 +109,9 @@ struct DockDrop {
 enum class StageSide { Auto,Left,Right };
 enum class ReservationState { Normal,Checking,Collapsed,Unavailable };
 enum class ZoneStyle { Frosted,Light,Dark };
+enum class DockStyle { Transparent,Frosted,Opaque };
+inline constexpr std::array dockZoomLevels{125,150,175,200};
+inline constexpr int defaultDockZoom=175;
 
 struct Model {
     int width = 1280, height = 780;
@@ -119,6 +122,8 @@ struct Model {
     bool HideNativeTaskbar() const {return showDock && hideTaskbar;}
     bool overlay{}, systemHidden{}, stageMode{};
     bool dockScreens{true},dockDesktops{true},dockMagnify{true};
+    DockStyle dockStyle{DockStyle::Frosted};
+    int dockZoom{defaultDockZoom}; // 指针在图标中心时的目标大小，按原始尺寸的百分比保存
     bool stageAnimations{true},parkOnDesktop{true},zoneCounts{true};
     bool missionMotion{true},genieEffect{true};
     std::array<MissionKey,2> missionKeys=defaultMissionKeys;

@@ -53,11 +53,11 @@ void CheckFrame(const Layout& base, const Layout& frame, int width) {
     }
 }
 
-void Sweep(const Layout& base, int width) {
+void Sweep(const Layout& base, int width, int zoom) {
     DockMotion motion;
     Layout frame = base;
     const auto pointer = frame.buttons.data();
-    motion.SetBase(frame, width);
+    motion.SetBase(frame, width, zoom);
     auto now = DockMotion::Time{};
     Box expanded{};
     for (size_t i = 0; i < base.buttons.size(); ++i) {
@@ -96,10 +96,10 @@ void Sweep(const Layout& base, int width) {
     EXPECT_DOCK(!motion.Active() && frame == base);
 }
 
-void CheckContinuousWave(const Layout& base, int width) {
+void CheckContinuousWave(const Layout& base, int width, int zoom = defaultDockZoom) {
     DockMotion motion;
     Layout frame = base;
-    motion.SetBase(frame, width);
+    motion.SetBase(frame, width, zoom);
     std::vector<int> sizes;
     for (const auto& b : base.buttons) sizes.push_back(b.icon.w);
     const int first = X(base, 0), last = X(base, frame.buttons.size() - 1);
@@ -137,10 +137,13 @@ void TestDockMotion() {
             model.width = width;
             model.firstDock = count / 2;
             const auto dock = model.Dock();
-            Sweep(dock, width);
-            for (size_t i = 0; i < dock.buttons.size(); ++i)
-                CheckFrame(dock, model.Dock(1., static_cast<double>(i)), width);
-            if (count == 48 && (width == 320 || width == 768)) CheckContinuousWave(dock, width);
+            for (int zoom:dockZoomLevels) {
+                model.dockZoom=zoom;
+                Sweep(dock,width,zoom);
+                for (size_t i=0;i<dock.buttons.size();++i)
+                    CheckFrame(dock,model.Dock(1.,static_cast<double>(i)),width);
+                if (count==48 && (width==320 || width==768)) CheckContinuousWave(dock,width,zoom);
+            }
         }
     }
 
@@ -154,6 +157,22 @@ void TestDockMotion() {
     auto now = DockMotion::Time{};
     constexpr size_t index = 8;
     const int center = X(base, index);
+    for (int zoom:dockZoomLevels) {
+        model.dockZoom=zoom;
+        const auto enlarged=model.Dock(1.,double(index));
+        EXPECT_DOCK(enlarged.buttons[index].icon.w==MulDiv(base.buttons[index].icon.w,zoom,100));
+        auto sample=base;
+        DockMotion live;
+        live.SetBase(sample,model.width,zoom);
+        const auto box=base.buttons[index].box;
+        live.Aim(base.bounds.x+box.x+box.w*.5,false,now);
+        live.Tick(sample,now);
+        EXPECT_DOCK(sample==enlarged);
+        model.dockMagnify=false;
+        EXPECT_DOCK(model.Dock(1.,double(index))==base);
+        model.dockMagnify=true;
+    }
+    model.dockZoom=defaultDockZoom;
     for (int dpi : {96, 120, 144, 168, 192, 240}) {
         constexpr int left = -3840;
         const int physical = left + MulDiv(center, dpi, 96);

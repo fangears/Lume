@@ -27,11 +27,56 @@ struct Host {
         pixels=static_cast<Pixel*>(data);
     }
     ~Host() { SelectObject(dc,old); DeleteObject(bitmap); DeleteDC(dc); }
-    void Clear() {
+    void Clear(Pixel color=0xff1e4057u) {
         GdiFlush();
-        std::fill_n(pixels,count,0xff1e4057u);
+        std::fill_n(pixels,count,color);
     }
 };
+void appearance(int dpi) {
+    Model m;
+    m.width=900;
+    m.height=160;
+    DockGlass glass;
+    DockPalette palette;
+    const auto layout=m.Dock();
+    const int width=MulDiv(m.width,dpi,96);
+    Host host(width,MulDiv(m.height,dpi,96));
+    const auto draw=[&](const Layout& frame,Pixel color) {
+        const auto box=frame.bounds.pixels(dpi);
+        host.Clear(color);
+        if (!glass.DrawTo(host.dc,{box.left,box.top},dpi,m,frame,{},palette))
+            throw std::runtime_error("程序坞外观渲染失败");
+        GdiFlush();
+        const auto x=MulDiv(layout.bounds.x+8,dpi,96),y=MulDiv(layout.bounds.y+30,dpi,96);
+        return host.pixels[y*width+x]&0xffffff;
+    };
+    // 复用同一个底板与图标缓存，比较黑白底图上的空白处，验证切换模式立即生效。
+    for (bool dark:{false,true}) {
+        palette.dark=dark;
+        ++palette.revision;
+        for (const bool effects:{true,false}) {
+            palette.transparent=effects;
+            ++palette.revision;
+            for (auto style:{DockStyle::Transparent,DockStyle::Frosted,DockStyle::Opaque}) {
+                m.dockStyle=style;
+                const auto a=draw(layout,0xff000000),b=draw(layout,0xffffffff);
+                if (style==DockStyle::Transparent) {
+                    if (a || b<0xfefefe) throw std::runtime_error("全透明模式不应残留底板");
+                } else if (style==DockStyle::Frosted && effects) {
+                    if (!a || a==b || b==0xffffff) throw std::runtime_error("毛玻璃应保留部分透光");
+                } else if (a!=b || a!=(dark?0x20242au:0xe6ebf2u))
+                    throw std::runtime_error("普通背景应跟随明暗主题且不透光");
+            }
+        }
+    }
+    for (int zoom:dockZoomLevels) {
+        m.dockZoom=zoom;
+        draw(layout,0xff000000);
+        const auto before=glass.BufferBytes();
+        draw(m.Dock(1.,2.),0xff000000);
+        if (glass.BufferBytes()!=before) throw std::runtime_error("首次放大图标不应重建合成缓冲区");
+    }
+}
 void dots(int dpi,bool dark) {
     Model m;
     m.stageMode=true;
@@ -155,6 +200,9 @@ void compare(int dpi,bool crowded) {
         if (i==29) motion.Leave(true,time);
         else if (i<29) motion.Aim(bounds.x+14+(bounds.w-28)*(i<22?i:43-i)/21.,true,time);
         if (i==15 || i==30) {palette.dark=!palette.dark;++palette.revision;}
+        if (i==5) m.dockStyle=DockStyle::Transparent;
+        if (i==18) m.dockStyle=DockStyle::Opaque;
+        if (i==28) m.dockStyle=DockStyle::Frosted;
         if (i==24) {m.firstDock=1;layout=m.Dock();motion.SetBase(layout,m.width);}
         if (i==38) {palette.transparent=false;++palette.revision;}
         time+=std::chrono::milliseconds(16);
@@ -277,7 +325,10 @@ void TestDockGlass() {
     if (Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok)
         throw std::runtime_error("初始化图形库失败");
     try {
-        for (int dpi:{96,120,144,192}) for (bool dark:{false,true}) dots(dpi,dark);
+        for (int dpi:{96,120,144,192}) {
+            appearance(dpi);
+            for (bool dark:{false,true}) dots(dpi,dark);
+        }
         compare(96,false);
         compare(120,true);
         compare(144,false);

@@ -30,7 +30,7 @@ protected:
     Pixel* canvas_{};
     int stride_{},capacity_{},w_{},h_{};
     std::vector<unsigned> weights_;
-    bool Buffer(int width,int height,int dpi,int extraWidth=0);
+    bool Buffer(int width,int height,int dpi,SIZE reserve={0,112});
     // 源图不含阴影的主体，坐标和边长均为 1/64 物理像素。
     struct Face {
         int x{},y{},side{};
@@ -62,12 +62,13 @@ private:
     int plateX_{},plateY_{},plateW_{},plateH_{},scale_{};
     int dragLine_{-1};
     unsigned generation_{};
+    DockStyle style_{DockStyle::Frosted};
     bool bright_{},submitted_{};
     HWND lastWindow_{};
     POINT lastAt_{};
     std::vector<Pixel> plate_;
-    bool Prepare(RECT plate,int dpi,const DockPalette& palette);
-    void Frost(RECT plate);
+    bool Prepare(RECT plate,int dpi,const DockPalette& palette,DockStyle style);
+    void RestorePlate(RECT plate);
     bool Compose(POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,bool full,int footer=0);
 };
 

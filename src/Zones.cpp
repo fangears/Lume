@@ -363,6 +363,9 @@ bool Model::Save(const std::wstring& path) const {
     }
     if (zoneStyle!=ZoneStyle::Frosted)
         fwprintf(f,L"ZoneStyle\t%ls\n",zoneStyle==ZoneStyle::Light?L"Light":L"Dark");
+    if (dockStyle!=DockStyle::Frosted)
+        fwprintf(f,L"DockStyle\t%ls\n",dockStyle==DockStyle::Transparent?L"Transparent":L"Opaque");
+    if (dockZoom!=defaultDockZoom) fwprintf(f,L"DockZoom\t%d\n",dockZoom);
     for (const auto display:useFullWidth) fwprintf(f,L"W\t%016llX\n",display);
     for (const auto& [key,side]:stageSides)
         fwprintf(f,L"%ls\t%016llX\n",side==StageSide::Right?L"Right":L"Left",key);
@@ -401,6 +404,8 @@ bool Model::Load(const std::wstring& path) {
     autoZones=false;
     for (const auto& option:preferences) this->*option.value=true;
     zoneStyle=ZoneStyle::Frosted;
+    dockStyle=DockStyle::Frosted;
+    dockZoom=defaultDockZoom;
     missionKeys=defaultMissionKeys;
     ResetZones();
     useFullWidth.clear();
@@ -432,6 +437,14 @@ bool Model::Load(const std::wstring& path) {
         } else if (!wcscmp(text,L"ZoneStyle")) {
             if (!wcscmp(start,L"Light")) zoneStyle=ZoneStyle::Light;
             else if (!wcscmp(start,L"Dark")) zoneStyle=ZoneStyle::Dark;
+        } else if (!wcscmp(text,L"DockStyle")) {
+            if (!wcscmp(start,L"Transparent")) dockStyle=DockStyle::Transparent;
+            else if (!wcscmp(start,L"Opaque")) dockStyle=DockStyle::Opaque;
+        } else if (!wcscmp(text,L"DockZoom")) {
+            wchar_t* end{};
+            const auto zoom=wcstol(start,&end,10);
+            if (!*end && std::ranges::find(dockZoomLevels,zoom)!=dockZoomLevels.end())
+                dockZoom=static_cast<int>(zoom);
         } else if (!wcscmp(text,L"Merged")) {
             wchar_t* end{};
             const auto merged=wcstol(start,&end,10);
