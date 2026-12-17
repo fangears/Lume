@@ -11,12 +11,12 @@ struct AgentRuntime final:agent::Runtime {
     ~AgentRuntime() override;
     agent::JsonObject Inspect() const override;
     desktop::Result Execute(const agent::JsonObject&) override;
-    bool PrepareKeys(const std::array<MissionKey,2>&) override;
+    bool PrepareKeys(const std::array<MissionKey,2>&,const std::array<bool,2>&) override;
+    void CommitKeys() override;
     bool Committed(const Model& before) override;
 private:
     App& app;
     std::array<int,2> prepared{};
-    bool binding{};
     bool WindowAction(agent::Verb,const agent::JsonObject&);
     bool LookupAction(agent::Verb,const agent::JsonObject&,const WindowItem&,agent::JsonObject&);
     bool FileAction(agent::Verb,const agent::JsonObject&,agent::JsonObject& response);

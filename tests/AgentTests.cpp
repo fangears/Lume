@@ -39,7 +39,8 @@ struct Live:Runtime {
         ++actionsSeen;
         return {0,R"({"ok":true})"};
     }
-    bool PrepareKeys(const std::array<MissionKey,2>&) override {++keys;return accept;}
+    bool PrepareKeys(const std::array<MissionKey,2>&,const std::array<bool,2>&) override {++keys;return accept;}
+    void CommitKeys() override {check(accept);}
     std::function<bool()> after;
     bool Committed(const Model&) override {++commits;return !after || after();}
 };

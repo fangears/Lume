@@ -179,20 +179,24 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
         bool changed{};
         auto result=snapshot(next,scope,env,op,start,before,nullptr,&changed);
         if (op==Operation::AgentPreview || result.code) return result;
+        // 用户也可再次提交同一快捷键，重试启动时被其他应用占用的绑定。
+        const auto options=plan.HasKey(L"settings")?plan.GetNamedObject(L"settings"):JsonObject{};
+        const std::array requested{options.HasKey(L"missionKeyAll"),options.HasKey(L"missionKeyCurrent")};
+        const bool binding=env.live && (requested[0] || requested[1]);
+        if (binding && !env.live->PrepareKeys(next.missionKeys,requested))
+            return Failure(5,L"快捷键已被其他程序占用，未改动原配置。");
         if (!changed) {
+            if (binding) env.live->CommitKeys();
             // 全新配置首次打开时默认登记登录启动。即使当前尚无启动项，
             // 也要让用户明确要求的“关闭启动”跨过首次启动，不能被默认值覆盖。
-            if (!env.live && plan.HasKey(L"settings") && plan.GetNamedObject(L"settings").HasKey(L"autoStart") &&
+            if (!env.live && options.HasKey(L"autoStart") &&
                 start==false && GetFileAttributesW(settings.c_str())==INVALID_FILE_ATTRIBUTES &&
                 GetLastError()==ERROR_FILE_NOT_FOUND && !next.Save(settings))
                 return Failure(4,L"无法保存首次启动偏好。");
             return result;
         }
 
-        // 先准备新热键，保持旧键可用。只有显式设置登录启动时才触及当前账户的启动项。
-        const bool keysChanged=next.missionKeys!=current.missionKeys;
-        if (keysChanged && env.live && !env.live->PrepareKeys(next.missionKeys))
-            return Failure(5,L"快捷键已被其他程序占用，未改动原配置。");
+        // 只有显式设置登录启动时才触及当前账户的启动项。
         const bool changeStart=start!=env.autoStart;
         if (changeStart && (!env.setAutoStart || !env.setAutoStart(*start)))
             return Failure(4,L"无法修改登录启动项，请检查是否有同名启动项。");
@@ -206,6 +210,7 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
                    requestedZones=next.showZones;
         std::swap(current,next);
         if (env.live) {
+            if (binding) env.live->CommitKeys();
             const bool saved=env.live->Committed(next);
             // 资源不足或系统拒绝接管时，给出应用后的真实状态和版本，避免盲目重试整批修改。
             if (!saved || current.showDock!=requestedDock || current.showMenuBar!=requestedBar ||

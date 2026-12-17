@@ -43,6 +43,30 @@ void PanelTest::agentInteraction() {
     expect(!app.worker_.joinable());
     client.call(L"--agent-apply",R"({"version":1,"settings":{"autoStart":false}})");
     expect(AutoStart::Enabled()==false && app.preferences_->autoStart==false);
+    // 同时交换两个已注册的绑定。第二项冲突时，第一项试申请的组合也要立即释放。
+    constexpr auto mods=MOD_CONTROL|MOD_ALT|MOD_SHIFT|MOD_NOREPEAT;
+    constexpr auto keys=R"({"version":1,"settings":{"missionKeyAll":"Ctrl+Alt+Shift+F18","missionKeyCurrent":"Ctrl+Alt+Shift+F19"}})";
+    client.call(L"--agent-apply",keys);
+    const auto ids=app.missionHotkeys_;
+    expect(ids[0] && ids[1] && ids[0]!=ids[1]);
+    client.call(L"--agent-apply",R"({"version":1,"settings":{"missionKeyAll":"Ctrl+Alt+Shift+F19","missionKeyCurrent":"Ctrl+Alt+Shift+F18"}})");
+    expect(app.missionHotkeys_[0]==ids[1] && app.missionHotkeys_[1]==ids[0]);
+    expect(RegisterHotKey(app.settingsWindow_,101,mods,VK_F21)!=FALSE);
+    constexpr auto occupied=R"({"version":1,"settings":{"missionKeyAll":"Ctrl+Alt+Shift+F20","missionKeyCurrent":"Ctrl+Alt+Shift+F21","dockZoom":200}})";
+    client.call(L"--agent-preview",occupied);
+    client.call(L"--agent-apply",occupied,5);
+    expect(model.dockZoom==150 && app.missionHotkeys_[0]==ids[1] && model.missionKeys[0].key==VK_F19);
+    expect(RegisterHotKey(app.settingsWindow_,102,mods,VK_F20)!=FALSE);
+    expect(UnregisterHotKey(app.settingsWindow_,102) && UnregisterHotKey(app.settingsWindow_,101));
+    // 模拟启动时一个已保存的组合键未能注册；不写盘也能单独补登记。
+    expect(UnregisterHotKey(app.board_.hwnd,ids[1])!=FALSE);
+    app.missionHotkeys_[0]=0;
+    const auto retry=client.call(L"--agent-apply",R"({"version":1,"settings":{"missionKeyAll":"Ctrl+Alt+Shift+F19"}})");
+    expect(!retry.GetNamedBoolean(L"changed") && app.missionHotkeys_[0] && app.missionHotkeys_[1]==ids[0]);
+    const auto registered=client.call(L"--agent-list runtime").GetNamedObject(L"runtime").GetNamedArray(L"registeredMissionKeys");
+    expect(registered.GetBooleanAt(0) && registered.GetBooleanAt(1));
+    client.call(L"--agent-apply",R"({"version":1,"settings":{"missionKeyAll":"","missionKeyCurrent":""}})");
+    expect(!app.missionHotkeys_[0] && !app.missionHotkeys_[1]);
     client.call(L"--agent-action",R"({"version":1,"action":"settings.close"})");
     expect(!app.preferences_ && !app.settingsWindow_);
     client.call(L"--agent-action",R"({"version":1,"action":"calendar.select","date":20280229})");

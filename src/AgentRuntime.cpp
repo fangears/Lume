@@ -32,14 +32,13 @@ AgentRuntime::~AgentRuntime() {
         if (id && !used(app.missionHotkeys_,id)) UnregisterHotKey(app.board_.hwnd,id);
 }
 
-bool AgentRuntime::PrepareKeys(const std::array<MissionKey,2>& keys) {
-    binding=true;
+bool AgentRuntime::PrepareKeys(const std::array<MissionKey,2>& keys,const std::array<bool,2>& requested) {
     const auto& original=app.model_.missionKeys;
     const auto& ids=app.missionHotkeys_;
     for (int i=0;i<2;++i) {
         const auto key=keys[i];
         if (!key.key) continue;
-        if (key==original[i]) {prepared[i]=ids[i];continue;}
+        if (key==original[i] && (ids[i] || !requested[i])) {prepared[i]=ids[i];continue;}
         if (key==original[1-i] && ids[1-i]) {prepared[i]=ids[1-i];continue;}
         int id=3;
         while (used(ids,id) || used(prepared,id)) ++id;
@@ -49,12 +48,15 @@ bool AgentRuntime::PrepareKeys(const std::array<MissionKey,2>& keys) {
     return true;
 }
 
+void AgentRuntime::CommitKeys() {
+    for (const int id:app.missionHotkeys_) if (id && !used(prepared,id)) UnregisterHotKey(app.board_.hwnd,id);
+    app.missionHotkeys_=prepared;
+    if (app.preferences_) app.preferences_->keyError.clear();
+    app.RefreshSettings();
+}
+
 bool AgentRuntime::Committed(const Model& before) {
     auto& m=app.model_;
-    if (binding) {
-        for (const int id:app.missionHotkeys_) if (id && !used(prepared,id)) UnregisterHotKey(app.board_.hwnd,id);
-        app.missionHotkeys_=prepared;
-    }
     KillTimer(app.board_.hwnd,App::SaveLayout);
     app.dirty_=false;
     const bool stage=m.stageMode!=before.stageMode;
