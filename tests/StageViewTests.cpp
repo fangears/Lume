@@ -3,6 +3,23 @@
 #include <source_location>
 #include <stdexcept>
 
+namespace lume {
+struct StageViewTest {
+    static bool BoundTo(const StageView& view,HWND window) {
+        // 给每扇测试窗口不同的物理尺寸，直接询问系统实际登记的预览源。
+        RECT rect{};
+        if (!GetWindowRect(window,&rect)) return false;
+        for (const auto& card:view.cards_) for (const auto& pane:card.Panes()) {
+            if (pane.source!=window) continue;
+            SIZE size{};
+            return pane.thumb && SUCCEEDED(DwmQueryThumbnailSourceSize(pane.thumb.get(),&size)) &&
+                   size.cx==rect.right-rect.left && size.cy==rect.bottom-rect.top;
+        }
+        return false;
+    }
+};
+} // namespace lume
+
 namespace {
 using namespace lume;
 using namespace std::chrono_literals;
@@ -40,6 +57,58 @@ struct PrivateWindow {
     }
 };
 
+void CycleGroups(StageView& stage,HWND host,DockPalette& palette,Model model,
+                 std::vector<WindowItem> items,POINT at,int dpi) {
+    // 同一进程的六扇浏览器窗口，两个相同的左右分屏组合与两个普通窗口。
+    const auto screen=items.front().monitor;
+    for (int i=0;i<6;++i) {
+        items[i].snapGroup=i<4?10+i/2:0;
+        items[i].snapBounds={i%2*800,0,(i%2+1)*800,1000};
+    }
+    auto refresh=[&](int active,bool interrupt) {
+        auto next=items;
+        for (int i=0;i<static_cast<int>(next.size());++i) {
+            next[i].isActive=i==active;
+            next[i].isMinimized=next[i].stageParked=active<0 || !SameStageCard(next[i],items[active]);
+        }
+        // 模拟刚收起的窗口沉到系统顺序底部，枚举下标与最近使用顺序分离。
+        if (active>=0) std::rotate(next.begin(),next.begin()+active,next.end());
+        model.SetWindows(std::move(next));
+        const auto layout=model.Rail(true,screen,800);
+        CheckCard(layout.buttons.size()==(active<0?4u:3u));
+        stage.Sync(host,layout,model,dpi,{},palette,at,true);
+        stage.Place(host,at,0);
+        stage.Tick(host,Clock::now()+(interrupt?57ms:240ms));
+        unsigned registered=0;
+        for (const auto& w:items) {
+            const auto r=stage.Origin(w.handle);
+            if (active>=0 && SameStageCard(w,items[active])) {
+                CheckCard(IsRectEmpty(&r) && !stage.Visibility(w.handle));
+                continue;
+            }
+            ++registered;
+            CheckCard(!IsRectEmpty(&r) && StageViewTest::BoundTo(stage,w.handle));
+            if (interrupt) continue;
+            const POINT center{(r.left+r.right)/2-at.x,(r.top+r.bottom)/2-at.y};
+            const int row=stage.Hit(center),index=stage.Target(center,model);
+            CheckCard(row>=0 && size_t(row)<layout.buttons.size() && SameStageCard(w,model.windows[layout.buttons[row].index]));
+            CheckCard(index>=0 && size_t(index)<model.windows.size() && model.windows[index].handle==w.handle);
+        }
+        CheckCard(stage.Count()==registered);
+    };
+    refresh(-1,false);
+    for (int i=0;i<12;++i) {
+        refresh(i%6,true);
+        refresh((i+3)%6,false);
+    }
+    // 组代表关闭后原来的同伴成为独立窗口，另一个同应用分屏组不能被拆掉或抢占其位置。
+    const auto closed=items[1].handle;
+    items.erase(items.begin()+1);
+    items.front().snapGroup=0;
+    refresh(-1,false);
+    CheckCard(!stage.Visibility(closed));
+}
+
 void ExerciseSplit(int dpi,bool right) {
     PrivateWindow sources[]{PrivateWindow(0),PrivateWindow(1),PrivateWindow(2),
                             PrivateWindow(3),PrivateWindow(4),PrivateWindow(5)};
@@ -53,11 +122,14 @@ void ExerciseSplit(int dpi,bool right) {
     if (right) CheckCard(model.SetStagePosition(0,StageSide::Right));
     std::vector<WindowItem> group;
     for (auto& source:sources) {
-        const auto key=std::to_wstring(group.size());
+        const int index=static_cast<int>(group.size());
+        CheckCard(SetWindowPos(source.window,nullptr,0,0,400+index*32,240+index*8,
+                               SWP_NOMOVE|SWP_NOACTIVATE|SWP_NOZORDER));
         auto& item=group.emplace_back();
         item.handle=source.window;
         item.processId=GetCurrentProcessId();
-        item.exePath=key+L".exe";
+        item.exePath=L"chrome.exe";
+        item.title=item.appName=L"浏览器";
         item.icon=source.icon;
         item.monitor=screen;
         item.snapGroup=27;
@@ -77,16 +149,19 @@ void ExerciseSplit(int dpi,bool right) {
         OffsetRect(&r,-at.x,-at.y);
         return r;
     };
-    auto hit=[&](RECT r){return stage.Hit({(r.left+r.right)/2,(r.top+r.bottom)/2});};
+    auto center=[](RECT r){return POINT{(r.left+r.right)/2,(r.top+r.bottom)/2};};
+    auto hit=[&](RECT r){return stage.Hit(center(r));};
     auto check=[&](int n) {
         const auto layout=update(n);
-        CheckCard(layout.buttons.size()==1 && layout.buttons[0].stackSize==1);
+        CheckCard(layout.buttons.size()==1);
         CheckCard(stage.Count()==static_cast<unsigned>(n) && !stage.Moving());
         const auto box=layout.buttons[0].box;
         const auto area=PreviewArea(box,right).pixels(dpi);
         for (int i=0;i<n;++i) {
             const auto r=rect(i);
             CheckCard(!IsRectEmpty(&r) && hit(r)==0 && stage.Visibility(sources[i].window)==255);
+            CheckCard(StageViewTest::BoundTo(stage,sources[i].window));
+            CheckCard(stage.Target(center(r),model)==i);
             CheckCard(r.left>=area.left && r.top>=area.top && r.right<=area.right && r.bottom<=area.bottom);
             for (int j=0;j<i;++j) {
                 RECT overlap{},other=rect(j);
@@ -122,12 +197,36 @@ void ExerciseSplit(int dpi,bool right) {
     const auto left=rect(0),wide=rect(1);
     CheckCard(left.right<wide.left && left.top==wide.top && left.bottom==wide.bottom);
     CheckCard(std::abs(2*(left.right-left.left)-(wide.right-wide.left))<=5);
+    const POINT gap{left.right,center(left).y};
+    CheckCard(stage.Target(gap,model)==0);
     model.recent={group[1].handle};
     check(2);
+    CheckCard(stage.Target(gap,model)==1);
+    // 两个角标都可能位于同一成员的画面上，点图标仍切到图标所属的成员。
+    const auto badge=BadgeArea(model.Rail(true,screen,600).buttons[0].box,right).pixels(dpi);
+    const int icon=MulDiv(24,dpi,96),step=icon+MulDiv(1,dpi,96);
+    const LONG firstIcon=right?badge.right-icon-step:badge.left;
+    CheckCard(stage.Target({firstIcon+icon/2,left.bottom-MulDiv(6,dpi,96)},model)==0);
+    CheckCard(stage.Target({firstIcon+icon/2+step,left.bottom-MulDiv(6,dpi,96)},model)==1);
+    // 界面还在显示旧快照时，新快照中的位置、身份和所属组都可能变动。
+    auto changed=model;
+    std::swap(changed.windows[0],changed.windows[1]);
+    CheckCard(stage.Target(center(left),changed)==1 && stage.Target(center(wide),changed)==0);
+    changed.windows[1].processId++;
+    CheckCard(stage.Target(center(left),changed)<0);
+    changed.windows[1]=group[0];
+    changed.windows[1].desktopId.Data1++;
+    CheckCard(stage.Target(center(left),changed)<0);
+    changed.windows[1]=group[0];
+    changed.windows[1].snapGroup++;
+    CheckCard(stage.Target(center(left),changed)<0);
+    changed.windows.pop_back();
+    CheckCard(stage.Target(center(left),changed)<0 && stage.Target(center(wide),changed)==0);
     auto same=rect(0);
     CheckCard(EqualRect(&left,&same));
     stage.Handoff(group[1].handle,255);
     CheckCard(!stage.Visibility(group[0].handle) && hit(left)==-1 && hit(wide)==-1 && stage.Count()==2);
+    CheckCard(stage.Target(center(left),model)<0);
     stage.Handoff();
     // 面积和代表不变时也要重新读取其余窗格的新位置。
     group[1].snapBounds[3]=-540;
@@ -170,11 +269,14 @@ void ExerciseSplit(int dpi,bool right) {
     CheckCard(stage.Count()==3);
     update(3,false);
     CheckCard(!stage.Count() && stage.Overlay() && !stage.Visibility(group[0].handle));
+    CycleGroups(stage,host.window,palette,model,group,at,dpi);
+    stage.Clear();
     // 从采样到注册之间窗口已销毁时，另外两扇仍有各自的实时预览。
     CheckCard(DestroyWindow(sources[2].window));
     sources[2].window=nullptr;
     update(3);
     CheckCard(stage.Count()==2 && hit(rect(0))==0 && hit(rect(1))==0);
+    CheckCard(stage.Target(center(rect(2)),model)<0);
 }
 
 void Exercise(int dpi,bool right) {
@@ -254,6 +356,8 @@ void Exercise(int dpi,bool right) {
     const auto layout=update(3);
     // 退回的卡片尚不可见，仍应命中占据同一位置的原第一张卡片。
     CheckCard(stage.Moving() && hit(position(0))==1);
+    const auto returning=position(0);
+    CheckCard(stage.Target({(returning.left+returning.right)/2-at.x,(returning.top+returning.bottom)/2-at.y},model)==1);
     CheckCard(position(1).top==before.top);
     auto t=Clock::now();
     stage.Tick(host.window,t+76ms);
@@ -312,44 +416,39 @@ void Exercise(int dpi,bool right) {
         CheckCard(!allowed(window,right?span*3/4:span/4,MulDiv(48,dpi,96)));
         CheckCard(allowed(window,right?span/4:span*3/4,MulDiv(48,dpi,96)));
     }
+    CheckCard(stage.Target({right?span*3/4:span/4,MulDiv(48,dpi,96)},model)<0);
     stage.Place(host.window,at,0);
     CheckCard(allowed(host.window,right?span-1:0,1) && !allowed(host.window,right?0:span-1,1));
-    // 叠放不缩放、不移动原预览。无论侧栏居左还是居右，只能有至多三张右下背板。
-    for (auto& item:items) item.exePath=L"editor.exe";
-    RECT front{};
-    std::vector<WindowItem> group;
-    for (int size:{1,2,3,4,5,7}) {
-        while (static_cast<int>(group.size())<size) {
-            if (group.size()<items.size()) group.push_back(items[group.size()]);
-            else {
-                auto extra=items[0];
-                extra.handle=reinterpret_cast<HWND>(UINT_PTR(50000+group.size()));
-                group.push_back(extra);
-            }
-            group.back().isActive=false;
-        }
-        model.SetWindows(group);
-        const auto groupLayout=model.Rail(true,screen,800);
-        CheckCard(groupLayout.buttons.size()==1 && groupLayout.buttons[0].stackSize==size);
-        const auto index=groupLayout.buttons[0].index;
-        const auto source=group[index].handle;
-        const auto bounds=groupLayout.bounds.pixels(dpi);
-        at.x=GetSystemMetrics(SM_XVIRTUALSCREEN)-1700-(right?bounds.right:0);
-        stage.Sync(host.window,groupLayout,model,dpi,{},palette,at);
-        stage.Place(host.window,at,0);
-        CheckCard(stage.Count()==1 && source==items[0].handle);
-        const auto actual=stage.Origin(source);
-        if (size==1) front=actual;
-        CheckCard(EqualRect(&front,&actual));
-        const auto offset=MulDiv(3*std::min(size-1,3),dpi,96);
-        const LONG lastX=actual.right-at.x+offset-1,lastY=actual.bottom-at.y+offset-1;
-        const LONG midX=(actual.left+actual.right)/2-at.x,midY=(actual.top+actual.bottom)/2-at.y;
-        CheckCard(lastX<bounds.right && lastY<bounds.bottom-bounds.top);
-        CheckCard(stage.Hit({lastX,midY})==0 && stage.Hit({midX,lastY})==0);
-        CheckCard(allowed(host.window,lastX,midY) && allowed(host.window,midX,lastY));
-        CheckCard(stage.Hit({lastX+1,midY})==-1 && stage.Hit({midX,lastY+1})==-1);
-        CheckCard(stage.Hit({midX,actual.top-at.y-1})==-1);
+    // 同一进程、相同标题和同一路径的普通窗口也必须有各自的预览和入口。
+    for (auto& item:items) {
+        item.exePath=L"chrome.exe";
+        item.title=item.appName=L"浏览器";
+        item.isActive=false;
+        item.isMinimized=item.stageParked=true;
     }
+    model.SetWindows(items);
+    const auto singles=model.Rail(true,screen,800);
+    CheckCard(singles.buttons.size()==items.size());
+    stage.Sync(host.window,singles,model,dpi,{},palette,at);
+    stage.Place(host.window,at,0);
+    CheckCard(stage.Count()==items.size());
+    validate(singles);
+    // 一行对应的窗口已失效时，其余有效卡片仍应返回原布局中的按钮下标。
+    auto partial=singles;
+    partial.buttons[0].index=-1;
+    stage.Sync(host.window,partial,model,dpi,{},palette,at);
+    stage.Place(host.window,at,0);
+    CheckCard(stage.Count()+1==items.size());
+    for (int row=1;row<static_cast<int>(partial.buttons.size());++row)
+        CheckCard(hit(position(partial.buttons[row].index))==row);
+    // 即便快照本身仍含旧进程号，也不能把已被其他进程取得的句柄登记为有效来源。
+    const int stale=singles.buttons[0].index;
+    model.windows[stale].processId++;
+    stage.Sync(host.window,singles,model,dpi,{},palette,at);
+    stage.Place(host.window,at,0);
+    const auto old=position(stale);
+    CheckCard(stage.Count()+1==items.size());
+    CheckCard(stage.Target({(old.left+old.right)/2-at.x,(old.top+old.bottom)/2-at.y},model)<0);
     stage.Clear();
     CheckCard(!stage.Count() && !stage.Overlay() && !stage.Moving());
 }

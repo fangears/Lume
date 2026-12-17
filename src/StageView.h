@@ -28,6 +28,8 @@ public:
     void AlignCards();
     bool Moving() const {return flow_.duration!=0;}
     int Hit(POINT client) const;
+    // 命中返回布局按钮下标，切换目标则按实际点中的成员在最新窗口快照中定位。
+    int Target(POINT client,const Model& model) const;
     unsigned Count() const;
     RECT Origin(HWND source) const;
     RECT LaunchPoint(HWND source,RECT fallback) const {
@@ -44,12 +46,14 @@ public:
         return 0;
     }
 private:
+    friend struct StageViewTest;
     struct Unregister {
         void operator()(HTHUMBNAIL thumb) const {DwmUnregisterThumbnail(thumb);}
     };
     struct Pane {
         HWND source{};
         DWORD pid{};
+        bool Valid() const;
         HICON icon{};
         bool explorer{},wasIconic{};
         std::array<int,4> bounds{};
@@ -57,19 +61,21 @@ private:
         std::unique_ptr<std::remove_pointer_t<HTHUMBNAIL>,Unregister> thumb;
     };
     struct Card {
-        // 同应用堆叠沿用一个预览源，分屏组则共享一套运动和命中区域。
+        // 普通窗口各自独立，分屏组共享一套运动和命中区域。
         Pane single;
         std::vector<Pane> split;
+        int buttonIndex{};
+        HWND lead{};
+        HMONITOR screen{};
+        GUID desktop{};
         unsigned long long group{};
         std::span<Pane> Panes() {return group?std::span(split):std::span(&single,1);}
         std::span<const Pane> Panes() const {return group?std::span(split):std::span(&single,1);}
-        Card(const Model& model,const Button& button);
+        Card(const Model& model,const Button& button,int buttonRow);
         bool Unchanged(const Card& next,bool moving) const;
         void Arrange(Box box,int dpi,bool right);
         BYTE Opacity(const Transition::Blend& transfer) const;
         RECT frame{};
-        int members{1},layers{};
-        RECT Layer(int index,int dpi) const;
         bool active{};
         int top{},bottom{},firstShift{},shift{};
         int submittedAlpha{-1},submittedShift{};
@@ -78,6 +84,7 @@ private:
     };
     Transition::Blend transfer_;
     BYTE Opacity(const Card& c) const {return c.Opacity(transfer_);}
+    const Card* Pick(POINT client) const;
     Motion flow_;
     std::vector<Pixel> rows_;
     HWND overlay_{},host_{};

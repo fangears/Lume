@@ -43,12 +43,18 @@ void include(HRGN mask,RECT r,int d) {
 }
 } // namespace
 
-StageView::Card::Card(const Model& model,const Button& button) {
-    const auto& lead=model.windows[button.index];
-    group=lead.snapGroup;
-    active=lead.isActive;
-    members=group?1:button.stackSize;
-    layers=button.box.h>=48?std::clamp(members-1,0,3):0;
+bool StageView::Pane::Valid() const {
+    DWORD current{};
+    return source && pid && GetWindowThreadProcessId(source,&current) && current==pid;
+}
+
+StageView::Card::Card(const Model& model,const Button& button,int buttonRow):buttonIndex(buttonRow) {
+    const auto& item=model.windows[button.index];
+    lead=item.handle;
+    screen=item.monitor;
+    desktop=item.desktopId;
+    group=item.snapGroup;
+    active=item.isActive;
     if (group) split.reserve(4);
     auto add=[&](int index) {
         const auto& w=model.windows[index];
@@ -64,14 +70,15 @@ StageView::Card::Card(const Model& model,const Button& button) {
     if (!group) return;
     for (int i=0;i<static_cast<int>(model.windows.size());++i) {
         const auto& w=model.windows[i];
-        if (w.handle!=lead.handle && SameStageCard(w,lead) && !model.MinimizedInDock(w)) add(i);
+        if (w.handle!=lead && SameStageCard(w,item) && !model.MinimizedInDock(w)) add(i);
     }
     // 切换组内焦点时，预览和下沿图标仍保持屏幕上的排列。
     std::ranges::sort(Panes(),{},&Pane::bounds);
 }
 
 bool StageView::Card::Unchanged(const Card& next,bool moving) const {
-    if (group!=next.group || members!=next.members || active!=next.active) return false;
+    if (lead!=next.lead || screen!=next.screen || desktop!=next.desktop ||
+        group!=next.group || active!=next.active) return false;
     return std::ranges::equal(Panes(),next.Panes(),[&](const Pane& a,const Pane& b) {
         return a.thumb && a.source==b.source && a.pid==b.pid && a.icon==b.icon && a.explorer==b.explorer &&
                a.bounds==b.bounds && (moving || split.size()>1 || (a.wasIconic && b.wasIconic));
@@ -149,13 +156,6 @@ BYTE StageView::Card::Opacity(const Transition::Blend& transfer) const {
     return static_cast<BYTE>(((255-covered)*alpha+127)/255);
 }
 
-RECT StageView::Card::Layer(int index,int dpi) const {
-    auto result=frame;
-    const int delta=MulDiv(index*3,dpi,96);
-    OffsetRect(&result,delta,delta);
-    return result;
-}
-
 StageView::~StageView() { Clear(); }
 void StageView::Clear() {
     cards_.clear();
@@ -191,9 +191,10 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
     flow_.duration=0;
     cards_.clear();
     cards_.reserve(l.buttons.size());
-    for (const auto& b:l.buttons) {
+    for (int row=0;row<static_cast<int>(l.buttons.size());++row) {
+        const auto& b=l.buttons[row];
         if (b.action!=Action::Switch || b.index<0 || size_t(b.index)>=m.windows.size()) continue;
-        auto& c=cards_.emplace_back(m,b);
+        auto& c=cards_.emplace_back(m,b,row);
         if (!host) {c.Arrange(b.box,dpi,right_);continue;}
         const auto slot=b.box.pixels(dpi);
         c.top=slot.top-MulDiv(3,dpi,96);
@@ -204,6 +205,7 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
         }
         for (auto& cache:old) {
             // 合组、拆组和更换代表时均按窗口和进程转交缩略图，剩余注册由旧卡片释放。
+            if (cache.screen!=c.screen || cache.desktop!=c.desktop) continue;
             bool shared=false;
             for (auto& p:c.Panes()) for (auto& prior:cache.Panes()) {
                 if (prior.source!=p.source || prior.pid!=p.pid) continue;
@@ -222,7 +224,7 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
         c.firstShift=c.shift;
         c.firstAlpha=c.alpha;
         motion|=(c.shift || c.alpha!=255 || std::abs(c.initialVelocity)>.001);
-        for (auto& p:c.Panes()) if (!p.thumb) {
+        for (auto& p:c.Panes()) if (!p.thumb && p.Valid()) {
             HTHUMBNAIL thumb{};
             if (SUCCEEDED(DwmRegisterThumbnail(host,p.source,&thumb))) p.thumb.reset(thumb);
         }
@@ -320,29 +322,9 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
         Bitmap image(w_,h_,stride_*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(canvas_));
         Graphics g(&image);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
-        for (int i=0;i<static_cast<int>(cards_.size());++i) {
-            const auto& c=cards_[i];
-            const bool hot=pointer.hot==i;
+        for (const auto& c:cards_) {
+            const bool hot=pointer.hot==c.buttonIndex;
             const auto r=c.frame;
-            if (c.layers) {
-                // 后排只绘制外露的轮廓，最多三张。左右两栏均向右下叠放。
-                const auto saved=g.Save();
-                GraphicsPath front;
-                roundRect(front,r,.15f*s,9*s);
-                Region face(&front);
-                g.ExcludeClip(&face);
-                for (int n=c.layers;n>0;--n) {
-                    const auto back=c.Layer(n,dpi_);
-                    GraphicsPath outline;
-                    roundRect(outline,back,.55f*s,9*s);
-                    const BYTE opacity=static_cast<BYTE>(246-19*n);
-                    SolidBrush layer(palette.dark?Color(opacity,49,60,78):Color(opacity,162,178,199));
-                    Pen rim(Color(197,248,251,255),.95f*s);
-                    g.FillPath(&layer,&outline);
-                    g.DrawPath(&rim,&outline);
-                }
-                g.Restore(saved);
-            }
             // 阴影只分布在预览外缘，不覆盖内容。
             for (int n=1;n<=5;++n) {
                 auto shadow=r;
@@ -368,8 +350,7 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
             g.DrawPath(&stroke,&edge);
         }
     }
-    for (int i=0;i<static_cast<int>(cards_.size());++i) {
-        const auto& c=cards_[i];
+    for (const auto& c:cards_) {
         for (const auto& pane:c.Panes()) {
             if (IsRectEmpty(&pane.badge)) continue;
             const auto& tile=palette.art.Get(pane.explorer?Action::Directory:Action::Switch,pane.explorer?nullptr:pane.icon,dpi_);
@@ -379,7 +360,7 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
                 const int d=MulDiv(20,dpi_,96);
                 badge={x-d,y-d,x+d,y+d};
             }
-            Stamp(tile,{badge.left*64,badge.top*64,(badge.right-badge.left)*64},pointer.pressed==i);
+            Stamp(tile,{badge.left*64,badge.top*64,(badge.right-badge.left)*64},pointer.pressed==c.buttonIndex);
         }
     }
 }
@@ -398,9 +379,11 @@ void StageView::Sync(HWND hwnd,const Layout& l,const Model& m,int dpi,PointerSta
     // 同一批窗口的最小化、焦点、大小通知会相继到达。另一屏未变的最小化卡片无需重建。
     if (animate && visible_ && !collapsed_ && right_==l.rightRail && dpi_==dpi && host_==hwnd &&
         w_==pixels.right-pixels.left && h_==pixels.bottom-pixels.top && position_.y==destination.y &&
-        cards_.size()==l.buttons.size() && std::equal(cards_.begin(),cards_.end(),l.buttons.begin(),[&](const auto& c,const auto& b) {
+        cards_.size()==l.buttons.size() && std::ranges::all_of(cards_,[&](const Card& c) {
+            if (size_t(c.buttonIndex)>=l.buttons.size()) return false;
+            const auto& b=l.buttons[c.buttonIndex];
             return b.action==Action::Switch && b.index>=0 && size_t(b.index)<m.windows.size() &&
-                   c.Unchanged(Card(m,b),Moving());
+                   c.Unchanged(Card(m,b,c.buttonIndex),Moving());
         })) {
         Repaint(state,palette);
         return;
@@ -499,19 +482,38 @@ void StageView::PaintRows() {
     }
     if (overlay_) Submit(overlay_,position_);
 }
-int StageView::Hit(POINT client) const {
-    for (int i=static_cast<int>(cards_.size())-1;i>=0;--i) {
-        const auto& c=cards_[i];
+const StageView::Card* StageView::Pick(POINT client) const {
+    if (client.x<0 || client.x>=w_ || client.y<0 || client.y>=h_) return nullptr;
+    if (skip_>0 && (right_?client.x>=w_-skip_:client.x<skip_)) return nullptr;
+    for (auto it=cards_.rbegin();it!=cards_.rend();++it) {
+        const auto& c=*it;
         const POINT p{client.x,client.y-c.shift};
         if (Opacity(c)<=36) continue;
-        if (PtInRect(&c.frame,p)) return i;
-        for (const auto& pane:c.Panes()) if (PtInRect(&pane.badge,p)) return i;
-        for (int n=1;n<=c.layers;++n) {
-            const auto layer=c.Layer(n,dpi_);
-            if (PtInRect(&layer,p)) return i;
-        }
+        if (PtInRect(&c.frame,p)) return &c;
+        for (const auto& pane:c.Panes()) if (PtInRect(&pane.badge,p)) return &c;
     }
-    return -1;
+    return nullptr;
+}
+int StageView::Hit(POINT client) const {
+    const auto* card=Pick(client);
+    return card?card->buttonIndex:-1;
+}
+int StageView::Target(POINT client,const Model& model) const {
+    const auto* card=Pick(client);
+    if (!card) return -1;
+    client.y-=card->shift;
+    const auto panes=card->Panes();
+    // 角标可能叠在另一成员的画面上，优先按最上方的图标定位。分割缝则交给组代表。
+    auto pane=std::ranges::find_if(panes,[&](const Pane& p){return PtInRect(&p.badge,client);});
+    if (pane==panes.end())
+        pane=std::ranges::find_if(panes,[&](const Pane& p){return PtInRect(&p.frame,client);});
+    if (pane==panes.end()) pane=std::ranges::find(panes,card->lead,&Pane::source);
+    if (pane==panes.end() || !pane->Valid()) return -1;
+    // 系统快照在两次鼠标消息之间可能重新排序，不能继续使用上一次的窗口下标。
+    const auto item=std::ranges::find(model.windows,pane->source,&WindowItem::handle);
+    if (item==model.windows.end() || item->processId!=pane->pid || item->monitor!=card->screen ||
+        item->desktopId!=card->desktop || item->snapGroup!=card->group || model.MinimizedInDock(*item)) return -1;
+    return static_cast<int>(item-model.windows.begin());
 }
 
 void StageView::Repaint(PointerState state,DockPalette& palette) {
@@ -545,11 +547,9 @@ void StageView::Mask(HWND host,int skip) {
         auto all=CreateRectRgn(right_?w_-edge:0,0,right_?w_:edge,h_);
         for (const auto& c:cards_) {
             if (!Opacity(c)) continue;
-            for (int n=0;n<=c.layers;++n) {
-                auto frame=c.Layer(n,dpi_);
-                OffsetRect(&frame,0,c.shift);
-                include(all,frame,MulDiv(18,dpi_,96));
-            }
+            auto frame=c.frame;
+            OffsetRect(&frame,0,c.shift);
+            include(all,frame,MulDiv(18,dpi_,96));
             for (const auto& pane:c.Panes()) {
                 auto badge=pane.badge;
                 if (IsRectEmpty(&badge)) continue;
