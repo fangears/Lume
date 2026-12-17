@@ -70,7 +70,7 @@ bool writeResult(HANDLE file,std::string bytes) {
     return true;
 }
 
-Result command(const wchar_t* boardClass,int argc,wchar_t** args) {
+Result command(const wchar_t* boardClass,const wchar_t* instanceLock,int argc,wchar_t** args) {
     const std::wstring_view option=argc>=2?args[1]:L"";
     Operation op;
     if (option==L"--desktop-list" && argc==2) op=Operation::List;
@@ -95,7 +95,7 @@ Result command(const wchar_t* boardClass,int argc,wchar_t** args) {
         if (!(input?readInput(bytes):readPlan(args[2],bytes)))
             return Failure(3,L"无法读取计划，请检查文件或标准输入是否为空或超过 1 兆字节。");
     }
-    winrt::handle lock(CreateMutexW(nullptr,FALSE,desktopLock));
+    winrt::handle lock(CreateMutexW(nullptr,FALSE,instanceLock));
     if (!lock) return Failure(5,L"无法确认桌面实例状态。");
     if (GetLastError()==ERROR_ALREADY_EXISTS) {
         const auto board=FindWindowW(boardClass,nullptr);
@@ -140,7 +140,7 @@ std::wstring DesktopSettingsPath(bool create) {
     return path+L"\\desktop.layout";
 }
 
-int DesktopPlanCommand(const wchar_t* boardClass) {
+int DesktopPlanCommand(const wchar_t* boardClass,const wchar_t* instanceLock) {
     Apartment apartment;
     int argc{};
     auto args=CommandLineToArgvW(GetCommandLineW(),&argc);
@@ -161,7 +161,7 @@ int DesktopPlanCommand(const wchar_t* boardClass) {
         target=GetStdHandle(STD_OUTPUT_HANDLE);
     }
     if (!target || target==INVALID_HANDLE_VALUE) return 4;
-    auto result=command(boardClass,argc,args);
+    auto result=command(boardClass,instanceLock,argc,args);
     return writeResult(target,std::move(result.json))?result.code:4;
 }
 

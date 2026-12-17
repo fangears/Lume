@@ -9,7 +9,7 @@ struct Model;
 
 inline constexpr wchar_t desktopLock[]=L"Local\\Lume.Desktop.SingleInstance.1";
 std::wstring DesktopSettingsPath(bool create=true);
-int DesktopPlanCommand(const wchar_t* boardClass);
+int DesktopPlanCommand(const wchar_t* boardClass,const wchar_t* instanceLock=desktopLock);
 
 // 只接收带专用标记的同步请求。返回前已经提交模型和设置，调用方只需刷新视图。
 bool IsDesktopPlan(LPARAM data);

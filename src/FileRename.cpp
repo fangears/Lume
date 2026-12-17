@@ -1,4 +1,5 @@
 #include "FileRename.h"
+#include "Services/DesktopService.h"
 #include <commctrl.h>
 #include <imm.h>
 #include <algorithm>
@@ -338,6 +339,32 @@ void Editor::Run() {
 }
 
 } // namespace
+
+const wchar_t* RenameListedFile(const DesktopItem& item,const std::wstring& name,std::wstring& result) {
+    result.clear();
+    if (const auto error=Invalid(name)) return error;
+    const auto slash=item.path.rfind(L'\\');
+    if (slash==item.path.npos || slash+1>=item.path.size()) return L"原路径无效。";
+    const auto original=Text(item.path).substr(slash+1);
+    File file;
+    if (const auto error=file.Open(item.path,true)) return Failure(error);
+    const auto created=file.info.ftCreationTime;
+    if (item.created!=((std::uint64_t(created.dwHighDateTime)<<32)|created.dwLowDateTime))
+        return L"原项目已被替换，请重新读取桌面清单。";
+    if (!(file.info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)) {
+        const auto dot=original.rfind(L'.');
+        if (dot!=original.npos && dot) {
+            const auto ext=original.substr(dot);
+            if ((Equal(ext,L".lnk") || Equal(ext,L".url") || Equal(ext,L".appref-ms")) &&
+                (name.size()<=ext.size() || !Equal(Text(name).substr(name.size()-ext.size()),ext)))
+                return L"请保留快捷方式原来的扩展名。";
+        }
+    }
+    auto target=item.path.substr(0,slash+1)+name;
+    if (item.path!=target) if (const auto error=file.Rename(target)) return Failure(error);
+    result=std::move(target);
+    return nullptr;
+}
 
 std::wstring RenameZoneFile(HWND owner,const std::wstring& path,RECT screenLabel,int dpi,
                             const std::atomic_bool& canceled) {

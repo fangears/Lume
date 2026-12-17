@@ -488,6 +488,11 @@ void App::SyncSurfaceBounds() {
 
 void App::SetStageEnabled(bool enabled) {
     if (enabled==stage_.Enabled()) return;
+    SyncStageEnabled(enabled);
+    Changed(false);
+    UpdateStageSpace();
+}
+void App::SyncStageEnabled(bool enabled) {
     desktopRevealed_=false;
     pauseSideSpace_=false;
     desktopTap_={};
@@ -507,8 +512,6 @@ void App::SetStageEnabled(bool enabled) {
     model_.stageMode=enabled;
     stage_.SetEnabled(enabled);
     if (enabled) RefreshGlass();
-    Changed(false);
-    UpdateStageSpace();
 }
 
 void App::SetBarEnabled(bool dock,bool enabled) {
@@ -524,8 +527,11 @@ void App::SetBarRunning(bool dock,bool enabled) {
     bool& current=dock?model_.showDock:model_.showMenuBar;
     if (current==enabled) return;
     current=enabled;
+    SyncBarRunning(dock);
+}
+void App::SyncBarRunning(bool dock) {
     if (dock) {
-        if (enabled) LoadPinIcons();
+        if (model_.showDock) LoadPinIcons();
         else {taskMenu_.canceled=true;StackDownloads(false);HideDock(dock_);SyncTabs({});}
     }
     SyncStatus();
@@ -1963,22 +1969,40 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (w==1) {++trayMisses_;ScheduleTray();}
         else UpdateTray();
         return 0;
+    case agentConfirm: {
+        // 不把用户等待确认的时间算进同步命令的响应超时。所有目标均来自已核对的本机快照。
+        if (&s!=&board_ || closing_ || agentBusy_) return 0;
+        agentBusy_=true;
+        if (auto task=std::exchange(agentEndTask_,{})) {
+            if (task->Identity().Live()) menu::EndTask(board_.hwnd,*task);
+        } else if (std::exchange(agentInstall_,false)) {
+            OpenSettings(SettingsView::Page::Updates);
+            ConfirmUpdate();
+        }
+        agentBusy_=false;
+        return 0;
+    }
     case WM_COPYDATA: {
         if (&s!=&board_ || !IsDesktopPlan(l)) break;
         const bool busy=closing_ || preparing_!=Preparing::Ready || drag_.source || menuOpen_ ||
-                        input_.worker.joinable() || updatePrompt_ || inLayout_;
-        if (!busy && !scanFailed_ && (!model_.desktopReady || desktopDirty_) && !worker_.joinable()) ScanFiles();
+                        input_.worker.joinable() || updatePrompt_ || inLayout_ || agentBusy_ ||
+                        agentEndTask_ || agentInstall_ || (preferences_ && preferences_->recording>=0);
+        const bool files=!busy && PlanNeedsDesktop(l);
+        if (files && !scanFailed_ && (!model_.desktopReady || desktopDirty_) && !worker_.joinable()) ScanFiles();
         bool changed=false;
-        const bool waiting=busy || worker_.joinable() || (!model_.desktopReady && !scanFailed_) || desktopDirty_;
-        const auto result=HandleDesktopPlan(model_,settings_,l,waiting,changed,scanFailed_);
-        if (!waiting) scanFailed_=false;
-        if (!watchingFiles_ && !busy) model_.desktopReady=false;
+        const bool waiting=busy || (files && (worker_.joinable() || (!model_.desktopReady && !scanFailed_) || desktopDirty_));
+        const auto style=model_.zoneStyle;
+        const auto result=HandleDesktopPlan(model_,settings_,l,waiting,changed,files && scanFailed_,
+            [this](auto op,auto bytes){return RunAgent(op,bytes);});
+        if (files && !waiting) scanFailed_=false;
+        if (files && !watchingFiles_) model_.desktopReady=false;
         if (changed) {
             dirty_=false;
             KillTimer(board_.hwnd,SaveLayout);
             if (!model_.showZones) active_=false;
             SyncDesktop();
             if (!model_.showZones) shell_.Apply(model_.HideNativeTaskbar(),false);
+            if (model_.zoneStyle!=style) SyncZoneStyle();
             RefreshGlass();
             Render();
             RefreshSettings();

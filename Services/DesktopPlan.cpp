@@ -302,8 +302,9 @@ void PatchZones(Model& m,const JsonObject& plan) {
 }
 
 Result Failure(int code,const wchar_t* message) {
-    // 错误只使用程序内置文案，解析失败时也能返回可读结果。
-    return {code,"{\"ok\":false,\"code\":"+std::to_string(code)+",\"error\":\""+winrt::to_string(message)+"\"}"};
+    // 系统文件名约束等提示包含引号与反斜杠，失败结果也必须能直接解析。
+    return {code,"{\"ok\":false,\"code\":"+std::to_string(code)+",\"error\":"+
+        winrt::to_string(JsonValue::CreateStringValue(message).Stringify())+"}"};
 }
 
 Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::string_view bytes) {

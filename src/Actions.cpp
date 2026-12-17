@@ -258,21 +258,23 @@ void App::FileName(Surface& surface,const Button& b) {
     }
 }
 
+void App::AdoptRename(const std::wstring& from,const std::wstring& to) {
+    // 文件系统已经改名，手动指定的分区随同迁移。未指定的文件继续按类型归类。
+    if (auto entry=model_.assigned.extract(from); !entry.empty()) {
+        model_.assigned.insert_or_assign(to,entry.mapped());
+        Changed(false);
+    }
+    if (model_.selectedFile==from) model_.selectedFile=to;
+    if (watchingFiles_) ScanFiles();
+}
+
 void App::AcceptZoneName() {
     if (!input_.worker.joinable() || input_.dialog) return;
     input_.worker.join();
     if (!input_.file.empty()) {
         const auto path=std::move(input_.file);
         input_.file.clear();
-        if (!input_.text.empty() && !closing_) {
-            // 文件系统已经改名，手动指定的分区随同迁移。未指定的文件继续按类型归类。
-            if (auto entry=model_.assigned.extract(path); !entry.empty()) {
-                model_.assigned.insert_or_assign(input_.text,entry.mapped());
-                Changed(false);
-            }
-            if (model_.selectedFile==path) model_.selectedFile=input_.text;
-            if (watchingFiles_) ScanFiles();
-        }
+        if (!input_.text.empty() && !closing_) AdoptRename(path,input_.text);
         return;
     }
     if (input_.text.empty() || closing_) return;
@@ -328,9 +330,9 @@ void App::TrayPanel(bool show,int offset) {
     Position(s,layout,true);
     if (!visible) SetForegroundWindow(s.hwnd);
 }
-void App::UseTray(int index,TrayGesture gesture,const Surface* source) {
+bool App::UseTray(int index,TrayGesture gesture,const Surface* source) {
     bluetoothMenu_.Cancel();
-    if (index<0 || size_t(index)>=model_.trayItems.size()) return;
+    if (index<0 || size_t(index)>=model_.trayItems.size()) return false;
     const auto item=model_.trayItems[index];
     POINT at{};
     GetCursorPos(&at);
@@ -371,10 +373,11 @@ void App::UseTray(int index,TrayGesture gesture,const Surface* source) {
             trayFocusPass_=0;
             SetTimer(board_.hwnd,TrayFocusCheck,120,nullptr);
         }
-        return;
+        return true;
     }
     ++trayMisses_;
     ScheduleTray();
+    return false;
 }
 
 bool App::FileMenu(Surface& s,const Button& b,POINT at) {

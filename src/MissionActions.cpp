@@ -8,8 +8,9 @@ bool App::BindMissionKey(int index,MissionKey key) {
         key.Reserved() || (key.key && key==model_.missionKeys[1-index])) return false;
     const int old=missionHotkeys_[index];
     if (key==model_.missionKeys[index] && (old || !key.key)) return true;
-    // 每个快捷键在两个编号间交替，先申请新键，成功后才交还旧键。
-    const int next=key.key?(old==3+index?5+index:3+index):0;
+    // 批量改键可以互换两种模式，编号不再固定属于某种模式。先申请空闲编号，再交还旧键。
+    int next=key.key?3:0;
+    while (next && std::ranges::find(missionHotkeys_,next)!=missionHotkeys_.end()) ++next;
     if (next && !RegisterHotKey(board_.hwnd,next,key.modifiers|MOD_NOREPEAT,key.key)) return false;
     if (old && !UnregisterHotKey(board_.hwnd,old)) {
         if (next) UnregisterHotKey(board_.hwnd,next);

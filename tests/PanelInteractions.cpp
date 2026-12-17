@@ -6,6 +6,7 @@
 #include "Services/FileContextMenu.h"
 #include "src/FileRename.h"
 #include "IsolatedProfile.h"
+#include "AgentClient.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <imm.h>
@@ -117,6 +118,7 @@ struct SampleLayout {
 
 namespace lume {
 struct PanelTest {
+    void agentInteraction();
     SampleLayout sample;
     App app;
     explicit PanelTest(int dpi) {
@@ -979,7 +981,11 @@ struct PanelTest {
 };
 }
 
-int main() {
+#include "AgentInteraction.h"
+
+int wmain(int argc,wchar_t** argv) {
+    if (argc>=2 && std::wstring_view(argv[1]).starts_with(L"--agent-"))
+        return lume::test::AgentClient::child();
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     ImmDisableIME(GetCurrentThreadId());
     if (FAILED(OleInitialize(nullptr))) return 2;
@@ -988,8 +994,11 @@ int main() {
     if (Gdiplus::GdiplusStartup(&token,&gdi,nullptr)!=Gdiplus::Ok) return 3;
     int code=0;
     try {
-        for (int dpi:{96,120,144,192}) lume::PanelTest(dpi).run();
-        std::puts("已核验 4 档缩放下的电池与时间局部更新、独立设置、程序坞右键常驻与取消、托盘手势、日期导航、过渡及面板互斥。");
+        if (argc==2 && std::wstring_view(argv[1])==L"--test-agent") lume::PanelTest(96).agentInteraction();
+        else {
+            for (int dpi:{96,120,144,192}) lume::PanelTest(dpi).run();
+            std::puts("已核验 4 档缩放下的电池与时间局部更新、独立设置、程序坞右键常驻与取消、托盘手势、日期导航、过渡及面板互斥。");
+        }
     } catch (const std::exception& err) {std::fprintf(stderr,"%s\n",err.what());code=1;}
     Gdiplus::GdiplusShutdown(token);
     OleUninitialize();

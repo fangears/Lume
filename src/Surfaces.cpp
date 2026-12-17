@@ -85,9 +85,13 @@ void App::SetZoneStyle(ZoneStyle style) {
     if (model_.zoneStyle==style) return;
     model_.zoneStyle=style;
     Changed(false);
+    SyncZoneStyle();
+}
+
+void App::SyncZoneStyle() {
     if (IsWindowVisible(board_.hwnd)) InvalidateRect(board_.hwnd,nullptr,FALSE);
     for (auto& [id,s]:zones_) {
-        zoneOpacity(s->hwnd,style,palette_);
+        zoneOpacity(s->hwnd,model_.zoneStyle,palette_);
         if (IsWindowVisible(s->hwnd)) InvalidateRect(s->hwnd,nullptr,FALSE);
     }
 }

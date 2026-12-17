@@ -13,6 +13,7 @@
 #include "StageView.h"
 #include "ZoneSnap.h"
 #include "Services/StageManager.h"
+#include "Services/DesktopPlan.h"
 #include "Services/TouchpadGesture.h"
 #include "Services/ShellVisibility.h"
 #include "Services/BarSpace.h"
@@ -32,6 +33,7 @@ inline constexpr UINT pinIconsReady=WM_APP+19;
 inline constexpr UINT openSettings=WM_APP+20,taskMenuReady=WM_APP+23;
 inline constexpr UINT touchpadEvent=WM_APP+26;
 inline constexpr UINT tabsReady=WM_APP+28;
+inline constexpr UINT agentConfirm=WM_APP+30;
 
 class App;
 struct Surface {
@@ -60,6 +62,7 @@ struct Surface {
 };
 
 class App {
+    friend struct AgentRuntime;
 #ifdef LUME_PANEL_TEST
     friend struct PanelTest;
 #endif
@@ -203,6 +206,14 @@ private:
     RECT work_{},menuBounds_{},dockBounds_{};
     bool active_{},desktopFront_{},zonesFront_{},fullScreen_{},menuOpen_{},reserved_{},dirty_{};
     bool watchingFiles_{},scanAgain_{},inLayout_{},closing_{},switchingSpace_{};
+    bool agentBusy_{};
+    bool agentInstall_{};
+    std::optional<WindowItem> agentEndTask_;
+    desktop::Result RunAgent(desktop::Operation,std::string_view);
+    void SyncStageEnabled(bool enabled);
+    void SyncBarRunning(bool dock);
+    void SyncZoneStyle();
+    void AdoptRename(const std::wstring& from,const std::wstring& to);
     bool scanningIcons_{},scanComplete_{},scanFailed_{},desktopDirty_{};
     bool previewsDirty_{};
     bool refreshQueued_{},railKey_{},profile_{},animations_{true},filesWaiting_{};
@@ -254,7 +265,7 @@ private:
     void RefreshIndicator(Action);
     void UpdateTray();
     void ScheduleTray();
-    void UseTray(int index,TrayGesture gesture=TrayGesture::Click,const Surface* source=nullptr);
+    bool UseTray(int index,TrayGesture gesture=TrayGesture::Click,const Surface* source=nullptr);
     void TrayPanel(bool show,int offset=0);
     void ShowNativeTray();
     void Menu(POINT at,Surface* source=nullptr,int index=-1,bool taskMenu=false,
