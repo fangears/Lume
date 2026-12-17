@@ -2,6 +2,7 @@
 #include "src/App.h"
 #include <cstdio>
 #include <objbase.h>
+#include <gdiplus.h>
 #define GetCursorPos FixturePosition
 #define SetCapture BeginFixtureCapture
 #define GetCapture ReadFixtureCapture
@@ -32,7 +33,7 @@ void App::SetHot(Surface& s,int i){s.pointer.hot=i;}
 void App::RenderZones(const Surface*){}
 void App::Changed(bool) {++moves;}
 void App::Position(Surface& s,Layout l,bool){s.layout=std::move(l);}
-void App::SwitchTo(Surface&,int,Box,bool join,bool,bool){if (join) ++joins;}
+void App::SwitchTo(Surface&,int index,Box,bool join,bool,bool){if (join) {++joins;selected=index;}}
 void App::QueueRefresh(bool){}
 void App::Fire(Surface&,Button b){if (b.action==Action::Switch) selected=b.index;}
 void App::ToggleRail(Surface&){}
@@ -41,6 +42,7 @@ void App::PresentDock(Surface&){}
 void App::PlaceDock(Surface& s,Layout layout,bool){s.layout=std::move(layout);}
 void App::MoveDockItem(int slot,DockDrop drop){model_.MoveDockItem(slot,drop);}
 int App::IndexAt(const Surface& s,POINT p)const{
+    if (s.view==View::Rail) return s.strip.Hit(p);
     int dpi=s.Scale(dpi_);
     return s.layout.Hit(MulDiv(p.x,96,dpi),MulDiv(p.y,96,dpi));
 }
@@ -106,12 +108,32 @@ int App::Run(bool,bool,Clock::time_point,Startup) {
         model_.zones.at(id).folded=true;
     }
     REQUIRE(moves==50);
-    model_.windows.push_back({});
-    rail_.hwnd=before.h;
-    rail_.layout.buttons.push_back({{0,0,170,120},Action::Switch,0});
+    Window host(310);
+    rail_.hwnd=host.h;
+    const auto screen=MonitorFromWindow(before.h,MONITOR_DEFAULTTONEAREST);
+    rail_.band.screen=screen;
+    model_.displays={screen};
+    WindowItem w{before.h,GetCurrentProcessId(),L"同名",L"浏览器",L"chrome.exe"};
+    w.monitor=screen;
+    auto second=w;
+    second.handle=after.h;
+    model_.SetWindows({w,second});
+    auto draw=[&](int dpi,bool right) {
+        rail_.band.dpi=dpi;
+        rail_.layout=model_.Rail(true,screen,580);
+        rail_.layout.rightRail=right;
+        const POINT at{310,45};
+        rail_.strip.Sync(rail_.hwnd,rail_.layout,model_,dpi,{},palette_,at);
+        rail_.strip.Place(rail_.hwnd,at,0);
+    };
+    draw(96,false);
+    const POINT point{38,32};
+    start=point;
+    REQUIRE(ClientToScreen(rail_.hwnd,&start));
+    target={start.x+220,start.y};
     for(int i=0;i<20;++i) {
         input=start;
-        Press(rail_,{22,20});
+        Press(rail_,point);
         DragMotion(target);
         input=target;
         Release(rail_,{230,20});
@@ -120,30 +142,76 @@ int App::Run(bool,bool,Clock::time_point,Startup) {
     REQUIRE(joins==20 && moves==50);
     // 无论朝哪侧停靠，向屏内拖动 70 个逻辑像素才触发合组。
     for (int dpi:{96,120,144,192}) for (bool right:{false,true}) {
-        rail_.band.dpi=dpi;
-        rail_.layout.rightRail=right;
+        draw(dpi,right);
+        const auto bounds=rail_.strip.Origin(w.handle);
+        const POINT origin{(bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2};
+        auto local=origin;
+        REQUIRE(!IsRectEmpty(&bounds) && ScreenToClient(rail_.hwnd,&local));
         const int sign=right?-1:1;
         const int prior=joins;
         for (int distance:{-100,69,70,96}) {
-            input=start;
-            Press(rail_,{22,20});
+            input=origin;
+            Press(rail_,local);
+            REQUIRE(captured==host.h);
             input.x+=sign*MulDiv(distance,dpi,96);
             DragMotion(input);
             REQUIRE(drag_.target==(distance>=70));
-            Release(rail_,{22,20});
+            Release(rail_,local);
             REQUIRE(!captured);
         }
         REQUIRE(joins==prior+2);
     }
-    rail_.band.dpi=96;
-    rail_.layout.rightRail=false;
+    draw(96,false);
     // 模拟补位动画在按下、松开之间挪走卡片。指针没动，仍应切换到按下的应用。
     input=start;
-    Press(rail_,{4,4});
+    Press(rail_,point);
     rail_.layout.buttons.front().box.y=35;
-    rail_.layout.buttons.push_back({{0,0,170,34},Action::Switch,1});
-    Release(rail_,{4,4});
+    selected=-1;
+    Release(rail_,point);
     REQUIRE(selected==0 && !captured);
+    // 同一进程的两扇同名窗口在按下后换序，不能按上一次的下标切换。
+    draw(96,false);
+    for (bool join:{false,true}) {
+        selected=-1;
+        input=start;
+        Press(rail_,point);
+        model_.SetWindows({second,w});
+        if (join) DragMotion(input=target);
+        Release(rail_,point);
+        REQUIRE(selected==1 && !captured);
+        model_.SetWindows({w,second});
+    }
+    for (int kind=0;kind<5;++kind) {
+        selected=-1;
+        input=start;
+        Press(rail_,point);
+        REQUIRE(captured==host.h);
+        if (kind==0) model_.SetWindows({second});
+        if (kind==1) ++model_.windows.front().processId;
+        if (kind==2) ++model_.windows.front().snapGroup;
+        if (kind==3) space_.id=GUID{42};
+        if (kind==4) model_.windows.clear();
+        if (kind==4) DragMotion(input=target);
+        Release(rail_,point);
+        REQUIRE(selected==-1 && !captured);
+        model_.SetWindows({w,second});
+        space_.id={};
+    }
+    // 点击分屏任一半，一次激活整组，但主窗口必须是指针所指的成员。
+    w.snapGroup=second.snapGroup=14;
+    w.snapBounds={0,0,950,900};
+    second.snapBounds={950,0,1900,900};
+    model_.SetWindows({w,second});
+    draw(96,false);
+    REQUIRE(rail_.layout.count==1);
+    for (int i=0;i<2;++i) {
+        auto p=POINT{40+90*i,44};
+        selected=-1;
+        Press(rail_,p);
+        Release(rail_,p);
+        REQUIRE(selected==i && !captured);
+    }
+    rail_.strip.Clear();
     std::printf("已验证跨分区拖放、取消、快速拖回、单击阈值各 50 轮，以及左右两侧在 4 档缩放下的合组方向与阈值。\n");
     return 0;
 }
@@ -155,8 +223,12 @@ int main(){
     const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 2;
+    ULONG_PTR token{};
+    Gdiplus::GdiplusStartupInput config;
+    if (Gdiplus::GdiplusStartup(&token,&config,nullptr)!=Gdiplus::Ok) return 3;
     int result{};
     {lume::App app;result=app.Run(true,false,{});}
+    Gdiplus::GdiplusShutdown(token);
     CoUninitialize();
     SetThreadDesktop(previous);
     CloseDesktop(desktop);

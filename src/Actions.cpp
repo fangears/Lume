@@ -344,6 +344,12 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         query.view=source->view;
         query.zone=source->layout.zone;
         if (index>=0 && size_t(index)<source->layout.buttons.size()) query.button=source->layout.buttons[index];
+        if (source->view==View::Rail && query.button.action==Action::Switch) {
+            auto client=at;
+            if (!ScreenToClient(source->hwnd,&client)) return;
+            query.button.index=CardIndex(PickCard(*source,client));
+            if (query.button.index<0) return;
+        }
     }
     const auto& b=query.button;
     const auto& apps=model_.windows;

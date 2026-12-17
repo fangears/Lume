@@ -6,6 +6,30 @@ namespace lume {
 namespace {
 constexpr UINT filesReady=WM_APP+5;
 }
+App::CardTarget App::PickCard(const Surface& s,POINT client) const {
+    if (switchingSpace_ || s.view!=View::Rail || s.layout.collapsed) return {};
+    const auto index=s.strip.Target(client,model_);
+    if (index<0) return {};
+    const auto& item=model_.windows[index];
+    DWORD pid{};
+    const auto thread=GetWindowThreadProcessId(item.handle,&pid);
+    if (!thread || pid!=item.processId || item.monitor!=s.band.screen) return {};
+    return {item.handle,pid,thread,item.monitor,space_.id,item.snapGroup};
+}
+
+int App::CardIndex(const CardTarget& target) const {
+    if (!target.window || switchingSpace_ || target.desktop!=space_.id) return -1;
+    DWORD pid{};
+    if (GetWindowThreadProcessId(target.window,&pid)!=target.thread || pid!=target.pid ||
+        !IsWindowVisible(target.window) || MonitorFromWindow(target.window,MONITOR_DEFAULTTONEAREST)!=target.screen)
+        return -1;
+    const auto& items=model_.windows;
+    const auto it=std::ranges::find(items,target.window,&WindowItem::handle);
+    if (it==items.end() || it->processId!=pid || it->monitor!=target.screen ||
+        it->snapGroup!=target.group || model_.MinimizedInDock(*it)) return -1;
+    return static_cast<int>(it-items.begin());
+}
+
 void App::Press(Surface& s,POINT p) {
     if (drag_.source) EndDrag(true);
     int index=s.pointer.pressed=IndexAt(s,p);
@@ -13,7 +37,7 @@ void App::Press(Surface& s,POINT p) {
         model_.selectedFile.clear();
         for (auto& [id,z]:zones_) InvalidateRect(z->hwnd,nullptr,FALSE);
     }
-    if (index<0) return;
+    if (index<0 || size_t(index)>=s.layout.buttons.size()) {s.pointer.pressed=-1;return;}
     const auto& b=s.layout.buttons[index];
     InvalidateRect(s.hwnd,nullptr,FALSE);
     const bool dock=s.view==View::Dock && b.dockSlot>=0;
@@ -21,7 +45,11 @@ void App::Press(Surface& s,POINT p) {
         !(b.action==Action::Switch && s.view==View::Rail)) return;
     drag_.source=&s;
     drag_.button=b;
-    if (dock && ClientToScreen(s.hwnd,&p)) drag_.point=p;
+    if (s.view==View::Rail) {
+        drag_.card=PickCard(s,p);
+        if (!drag_.card.window) {EndDrag(true);return;}
+    }
+    if ((dock || s.view==View::Rail) && ClientToScreen(s.hwnd,&p)) drag_.point=p;
     else GetCursorPos(&drag_.point);
     if (b.action==Action::File) {
         drag_.path=model_.files[b.index].path;
@@ -80,7 +108,8 @@ void App::DragMotion(POINT p) {
             if (drag_.source!=&s) return;
             SetCapture(s.hwnd);
         }
-        const int index=drag_.button.index;
+        const int index=action==Action::Switch?CardIndex(drag_.card):drag_.button.index;
+        if (index<0) {EndDrag(true);return;}
         HICON icon=action==Action::File?model_.files[index].icon.get():model_.windows[index].icon;
         const int size=MulDiv(32,dpi,96);
         auto list=icon?ImageList_Create(size,size,ILC_COLOR32|ILC_MASK,1,0):nullptr;
@@ -185,7 +214,10 @@ void App::EndDrag(bool cancel) {
         RenderZones(&s);
     } else if (!cancel && drag.moved && drag.target) {
         if (action==Action::File && model_.Assign(drag.path,drag.target)) Changed();
-        if (action==Action::Switch) SwitchTo(s,drag.button.index,drag.button.box,true);
+        if (action==Action::Switch) {
+            const auto index=CardIndex(drag.card);
+            if (index>=0) SwitchTo(s,index,drag.button.box,true);
+        }
     }
     if (filesWaiting_ && !menuOpen_) {filesWaiting_=false;PostMessageW(board_.hwnd,filesReady,0,0);}
     QueueRefresh();
@@ -204,18 +236,24 @@ void App::Release(Surface& s,POINT p) {
         } else if (drag_.moved || drag_.button.action==Action::Move || drag_.button.action==Action::Resize) {
             POINT release{};
             if (GetCursorPos(&release)) DragMotion(release);
+            if (drag_.source!=&s) return;
         }
         const bool moved=drag_.moved;
         if (!moved && s.view==View::Dock && pressed>=0 && size_t(pressed)<s.layout.buttons.size() &&
             s.layout.buttons[pressed].dockSlot==drag_.button.dockSlot) i=pressed;
-        // 补位过程中按钮可能滑过静止的指针。单击跟随按下时的应用，真实拖动仍按释放位置处理。
-        if (!moved && s.view==View::Rail && drag_.button.action==Action::Switch &&
-            pressed>=0 && pressed<static_cast<int>(s.layout.buttons.size()) &&
-            s.layout.buttons[pressed].index==drag_.button.index) {
+        // 补位过程中卡片可能滑过静止的指针。以按下时的具体窗口为准，分屏内也区分左右成员。
+        if (!moved && s.view==View::Rail && drag_.button.action==Action::Switch) {
+            const auto target=drag_.card;
+            auto button=drag_.button;
             POINT release=p;
             const int tolerance=MulDiv(5,s.Scale(dpi_),96);
-            if (ClientToScreen(s.hwnd,&release) && std::abs(release.x-drag_.point.x)<tolerance &&
-                std::abs(release.y-drag_.point.y)<tolerance) i=pressed;
+            const bool click=ClientToScreen(s.hwnd,&release) && std::abs(release.x-drag_.point.x)<tolerance &&
+                             std::abs(release.y-drag_.point.y)<tolerance;
+            EndDrag();
+            if (!click || s.layout.collapsed) return;
+            button.index=CardIndex(target);
+            if (button.index>=0) Fire(s,button);
+            return;
         }
         EndDrag();
         if (moved) return;

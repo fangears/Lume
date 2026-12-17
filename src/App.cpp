@@ -1547,7 +1547,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             trayDouble_=false;
             if (trayPending_) UpdateTray();
         }
-        if (s.view==View::Dock) {
+        if (s.view==View::Dock || s.view==View::Rail) {
             if (rightPress_.surface==&s) rightPress_={};
             dockBackgroundPressed_=false;
             AimDock(s);
@@ -1630,13 +1630,15 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_RBUTTONDOWN:case WM_RBUTTONDBLCLK: {
         taskMenu_.canceled=true;
         dockPreview_.Hide();
-        if (!TraySurface(s.view) && s.view!=View::Dock) break;
+        if (!TraySurface(s.view) && s.view!=View::Dock && s.view!=View::Rail) break;
         lastTrayId_=0;
         rightPress_={&s};
-        const int i=IndexAt(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)});
-        if (i>=0) {
+        const POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        const int i=IndexAt(s,p);
+        if (i>=0 && size_t(i)<s.layout.buttons.size()) {
             const auto& b=s.layout.buttons[i];
             rightPress_.action=b.action;
+            if (s.view==View::Rail) rightPress_.card=PickCard(s,p);
             if (b.action==Action::Tray && b.index>=0 && size_t(b.index)<model_.trayItems.size())
                 rightPress_.trayId=model_.trayItems[b.index].id;
         }
@@ -1645,6 +1647,13 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_RBUTTONUP: {
         POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
         const int index=IndexAt(s,p);
+        if (s.view==View::Rail) {
+            const auto pressed=rightPress_;
+            rightPress_={};
+            if (pressed.surface!=&s || (index>=0 && size_t(index)>=s.layout.buttons.size())) return 0;
+            if (pressed.action!=(index<0?Action::None:s.layout.buttons[index].action)) return 0;
+            if (index>=0 && (!pressed.card.window || pressed.card!=PickCard(s,p))) return 0;
+        }
         if (TraySurface(s.view)) {
             const auto pressed=rightPress_;
             rightPress_={};

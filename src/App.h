@@ -129,10 +129,22 @@ private:
     unsigned trayReloads_{};
     unsigned trayFocusPass_{};
     std::uint64_t lastTrayId_{};
+    // 鼠标按下后卡片可能移动、换行或被另一扇窗口顶替，不能把行号带到松手时。
+    struct CardTarget {
+        HWND window{};
+        DWORD pid{},thread{};
+        HMONITOR screen{};
+        GUID desktop{};
+        ULONGLONG group{};
+        bool operator==(const CardTarget&) const=default;
+    };
+    CardTarget PickCard(const Surface&,POINT) const;
+    int CardIndex(const CardTarget&) const;
     struct BarPress {
         const Surface* surface{};
         Action action{};
         std::uint64_t trayId{};
+        CardTarget card;
     } rightPress_;
     bool trayDouble_{};
     unsigned trayClicks_{},trayDoubles_{},trayContexts_{},trayMisses_{},trayMenusPlaced_{};
@@ -203,6 +215,7 @@ private:
     struct Drag {
         Surface* source{};
         Button button;
+        CardTarget card;
         POINT point{};
         bool moved{};
         int target{};
