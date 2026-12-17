@@ -283,7 +283,7 @@ RECT App::CardFor(const WindowItem& item,HWND target) {
 RECT App::DockOrigin(const Surface& s,const WindowItem& app,Box fallback) const {
     for (const auto& b:s.layout.buttons) {
         if (b.action==Action::Switch && b.index>=0 && size_t(b.index)<model_.windows.size() &&
-            SameApp(model_.windows[b.index],app)) {
+            model_.windows[b.index].Identity()==app.Identity()) {
             fallback=b.icon.w?b.icon:b.box;
             break;
         }

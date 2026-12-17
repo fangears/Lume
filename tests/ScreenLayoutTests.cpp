@@ -72,8 +72,8 @@ void CheckIndependentWindows(HMONITOR a,HMONITOR b) {
     CheckScreen(m.minimized==std::vector<int>{2,4});
     const auto dock=m.Dock();
     CheckScreen(std::ranges::count(dock.buttons,Action::RestoreWindow,&Button::action)==2);
-    CheckScreen(m.dockApps==std::vector<int>{0,3});
-    CheckScreen(Switches(dock)==std::vector<int>{0,3});
+    CheckScreen(m.dockApps==std::vector<int>{0,1,2,3,4});
+    CheckScreen(Switches(dock)==m.dockApps);
     CheckScreen(Switches(m.Rail(true,a,110,1))==std::vector<int>{1});
     one.stageParked=one.isMinimized=false;
     one.isActive=true;
@@ -365,7 +365,7 @@ void TestScreenLayout() {
         CheckScreen(Switches(test.Rail(true,first,800))==std::vector<int>{2,1,5,6});
     }
     CheckScreen(m.OnScreen(apps[6],nullptr) && !m.OnScreen(apps[6],second));
-    CheckScreen(m.explorer==-1 && Switches(m.Dock())==std::vector<int>{2,5,6});
+    CheckScreen(m.explorer==-1 && Switches(m.Dock())==std::vector<int>{1,2,5,6});
     for (bool automatic:{false,true}) {
         m.showDock=automatic;
         // 只排除前台本身。两块屏幕上同一应用的其余窗口都有独立预览。
@@ -384,10 +384,10 @@ void TestScreenLayout() {
     apps[4].isActive=true;
     m.SetWindows(apps);
     const auto mainDock=m.Dock();
-    // 程序坞优先切到本屏未最小化的窗口，侧栏仍以最近使用的窗口为代表。
-    CheckScreen(Switches(mainDock)==std::vector<int>{1,5,6});
+    // 最小化与切换焦点均不改变各自的程序坞位置。
+    CheckScreen(Switches(mainDock)==std::vector<int>{1,2,5,6});
     for (const auto& b:mainDock.buttons)
-        if (b.action==Action::Switch && b.index==1) CheckScreen(b.tip.find(L"2 个窗口")!=b.tip.npos);
+        if (b.action==Action::Switch && b.index==1) CheckScreen(b.tip==apps[1].title);
     const auto order=m.order,recent=m.recent;
     for (bool automatic:{false,true}) {
         m.showDock=automatic;
@@ -415,7 +415,7 @@ void TestScreenLayout() {
         CheckScreen(empty.bounds==Box{} && empty.buttons.empty() && !empty.count);
     }
     m.displays={second,first,third};
-    CheckScreen(Switches(m.Dock())==std::vector<int>{7,4,3,6} && m.explorer==7);
+    CheckScreen(Switches(m.Dock())==std::vector<int>{7,0,3,4,6} && m.explorer==7);
     m.SetWindows({apps[0],apps[4]});
     for (bool automatic:{false,true}) {
         m.showDock=automatic;

@@ -128,7 +128,7 @@ void Layouts() {
     m.displays={a.monitor,c.monitor};
     m.SetWindows({a,b,c});
     auto main=m.Rail(true,a.monitor,m.height);
-    CHECK(m.dockApps.size()==1 && main.count==2 && main.buttons.size()==2);
+    CHECK(m.dockApps.size()==3 && main.count==2 && main.buttons.size()==2);
     CHECK(main.buttons.front().action==Action::Switch && main.buttons.front().tip.empty());
     auto d=Window(4),e=Window(5);
     m.SetWindows({a,b,c,d,e});

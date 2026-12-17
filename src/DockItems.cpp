@@ -77,12 +77,8 @@ std::wstring Model::DockLocation(int index) const {
 std::wstring Model::AppTip(int index) const {
     const auto* w=DockItem(index);
     if (!w) return {};
-    std::wstring tip=w->appName;
-    int count=0;
-    for (int i=0;i<WindowCount();++i)
-        if (DockIncludes(i) && SameApp(*w,*DockItem(i))) ++count;
-    if (count>1) tip+=L"  ·  "+std::to_wstring(count)+L" 个窗口";
-    else if (size_t(index)>=windows.size() || !OnScreen(*w,primaryDock_)) {
+    std::wstring tip=w->title.empty()?w->appName:w->title;
+    if (size_t(index)>=windows.size() || !OnScreen(*w,primaryDock_)) {
         const auto where=DockLocation(index);
         if (!where.empty()) tip+=L"  ·  "+where;
     }
@@ -105,48 +101,36 @@ void Model::UpdatePrimaryDock() {
     explorer=-1;
     for (auto& pin:pins) pin.window=-1;
 
-    // 图标位置由用户拖动顺序决定，实际目标优先选当前桌面最近使用的窗口。
+    // 每扇窗口独占一个应用图标。常驻和资源管理器入口只接管第一扇匹配的窗口，
+    // 其余窗口保留各自的顺序与专属图标，前台变化不会调整归属。
     const int count=WindowCount();
     dockApps.reserve(count);
-    const auto priority=[&](int i) {
-        const auto& w=*DockItem(i);
-        if (size_t(i)>=windows.size()) return 0;
-        if (w.isActive && !w.isMinimized) return 6;
-        if (w.stillOnStage && !w.isMinimized) return 5;
-        if (w.isMinimized) return w.stageParked?2:1;
-        return 3+int(OnScreen(w,primaryDock_));
-    };
-    auto prefer=[&](int candidate,int current) {
-        if (current<0) return true;
-        const int a=priority(candidate),b=priority(current);
-        if (a!=b) return a>b;
-        const auto first=DockItem(candidate)->handle,second=DockItem(current)->handle;
-        for (const auto h:recent) if (h==first || h==second) return h==first;
-        return candidate<current;
-    };
     std::unordered_map<HWND,int> indices;
     indices.reserve(count);
     for (int i=0;i<count;++i) if (DockIncludes(i)) indices.emplace(DockItem(i)->handle,i);
+    for (auto& pin:pins) {
+        const auto found=indices.find(pin.bound.handle);
+        if (found==indices.end()) continue;
+        const auto& item=*DockItem(found->second);
+        if (item.Identity()==pin.bound && pin.target.Matches(item)) pin.window=found->second;
+    }
     for (auto handle:order) {
         const auto found=indices.find(handle);
         if (found==indices.end()) continue;
         const int i=found->second;
         const auto& w=*DockItem(i);
-        const bool local=size_t(i)<windows.size();
-        // 运行标记属于应用。手动最小化另有单窗还原入口，台前调度收起时只保留应用图标。
-        if (local && MinimizedInDock(w)) minimized.push_back(i);
-        if (explorerPath(w.exePath)) {
-            if (prefer(i,explorer)) explorer=i;
+        if (size_t(i)<windows.size() && MinimizedInDock(w)) minimized.push_back(i);
+        if (explorer<0 && explorerPath(w.exePath)) {
+            explorer=i;
             continue;
         }
-        auto pinned=std::ranges::find_if(pins,[&](const auto& p){return p.target.Matches(w);});
-        if (pinned!=pins.end()) {
-            if (prefer(i,pinned->window)) pinned->window=i;
+        auto pin=std::ranges::find_if(pins,[&](const auto& p){return p.target.Matches(w);});
+        if (pin!=pins.end() && (pin->window<0 || pin->window==i)) {
+            pin->window=i;
+            pin->bound=w.Identity();
             continue;
         }
-        auto app=std::ranges::find_if(dockApps,[&](int other){return SameApp(w,*DockItem(other));});
-        if (app==dockApps.end()) dockApps.push_back(i);
-        else if (prefer(i,*app)) *app=i;
+        dockApps.push_back(i);
     }
     for (auto& pin:pins) {
         const auto* w=DockItem(pin.window);
@@ -163,6 +147,7 @@ bool Model::CanPin(const DockTarget& target) const {
 
 bool Model::PinWindow(const WindowItem& item) {
     if (!AddPin(DockTarget::From(item))) return false;
+    pins.back().bound=item.Identity();
     UpdatePrimaryDock();
     return true;
 }
@@ -177,7 +162,7 @@ bool Model::AddPin(DockTarget target) {
 bool Model::CanPin(int slot) const {
     if (Pinned(slot)) return true;
     const auto* app=DockItem(DockWindow(slot));
-    return app && pins.size()<maxPins && DockTarget::From(*app).Valid();
+    return app && CanPin(DockTarget::From(*app));
 }
 
 bool Model::MoveDockItem(int slot,DockDrop drop) {
@@ -191,6 +176,7 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
         if (!wasPinned) {
             const auto* app=DockItem(i);
             if (!app || !AddPin(DockTarget::From(*app))) return false;
+            pins.back().bound=app->Identity();
             slot=end;
         } else if (slot==to) return false;
         if (slot<to) std::rotate(pins.begin()+slot,pins.begin()+slot+1,pins.begin()+to+1);
@@ -203,25 +189,17 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
         else if (slot-PinnedCount()==to) return false;
         if (DockIncludes(i)) {
             landing=PinnedCount()+to;
-            // 同应用多个窗口作为一组移动。最近使用顺序独立，不改变台前调度的顺序。
-            auto group=[&](HWND handle,int index) {
-                if (index<0) return false;
-                for (int n=0;n<WindowCount();++n) {
-                    const auto* w=DockItem(n);
-                    if (w->handle==handle) return SameApp(*w,*DockItem(index));
-                }
-                return false;
-            };
-            int before=-1,position=0;
-            for (int other:dockApps) if (other!=i && position++==to) {before=other;break;}
-            std::vector<HWND> moving;
-            std::erase_if(order,[&](HWND h) {
-                if (!group(h,i)) return false;
-                moving.push_back(h);
-                return true;
-            });
-            auto at=std::ranges::find_if(order,[&](HWND h){return group(h,before);});
-            order.insert(at,moving.begin(),moving.end());
+            // 相同应用的窗口也只移动本次拖动的一扇。
+            const auto moving=DockItem(i)->handle;
+            HWND before{};
+            int position=0;
+            for (int other:dockApps) if (other!=i && position++==to) {
+                before=DockItem(other)->handle;
+                break;
+            }
+            std::erase(order,moving);
+            const auto at=std::ranges::find(order,before);
+            order.insert(at,moving);
         }
     }
     UpdatePrimaryDock();

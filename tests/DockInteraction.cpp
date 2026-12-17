@@ -1016,7 +1016,7 @@ struct PanelTest {
         }
         const auto foreground=GetForegroundWindow();
         m.SetWindows(windows);
-        verify(m.DockCount()==1 && m.minimized.size()==5);
+        verify(m.DockCount()==5 && m.minimized.size()==5);
         app.PlaceDock(dock,m.Dock(),true);
         const auto host=tiles.Window();
         verify(host && IsWindowVisible(host) && GetWindow(host,GW_OWNER)==dock.hwnd);
@@ -1062,7 +1062,7 @@ struct PanelTest {
             m.firstDock=page;
             app.PlaceDock(dock,m.Dock(),true);
             const auto showing=std::ranges::count(dock.layout.buttons,Action::RestoreWindow,&Button::action);
-            verify(showing>0 && showing<5 && tiles.Count()==size_t(showing));
+            verify((page==0 || showing>0) && showing<5 && tiles.Count()==size_t(showing));
             for (const auto& b:dock.layout.buttons) if (b.action==Action::RestoreWindow)
                 verify(tiles.Find(m.windows[b.index].handle).frame.w>0);
         }

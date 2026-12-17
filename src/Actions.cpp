@@ -639,17 +639,11 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
     // 连点时，系统的前台事件可能仍在队列里。最近一次明确点击优先于过期的快照。
     if (transitioning) item.isActive=item.handle==intended;
     bool minimize=!exact && item.isActive && (GetKeyState(VK_MENU)&0x8000);
-    if (!exact && !minimize && item.isActive && s.view!=View::Rail) {
+    if (!exact && !minimize && item.isActive && s.view!=View::Rail && s.view!=View::Dock) {
         auto next=std::find_if(apps.begin(),apps.end(),[&](auto& a){
-            return a.handle!=item.handle && !a.isMinimized && SameApp(a,item) &&
-                (a.monitor==item.monitor || (s.view==View::Dock && model_.dockScreens));
+            return a.handle!=item.handle && !a.isMinimized && SameApp(a,item) && a.monitor==item.monitor;
         });
         if (next!=apps.end()) {
-            if (item.monitor!=next->monitor) {
-                local=RailFor(next->monitor);
-                transitioning=local && local->strip.transition.Active();
-                intended=transitioning?local->strip.transition.Arriving():nullptr;
-            }
             item=*next;
             item.isActive=false;
         }
@@ -678,7 +672,7 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
         if (minimized || leaving || transitioning) TransitionTo(leaving,from,&item,to);
     }
     // 从程序坞点击单张缩略图或菜单里指定的窗口，也只还原所选窗口。
-    if ((s.view==View::Rail || (s.view==View::Dock && exact)) && !join && !minimize &&
+    if ((s.view==View::Rail || s.view==View::Dock) && !join && !minimize &&
         stage_.Enabled() && !switchingSpace_) {
         stage_.Select(item,apps,space_.id);
     }

@@ -97,6 +97,7 @@ struct DockPin {
     std::shared_ptr<HICON__> icon;
     int window{-1};
     bool requested{};
+    WindowIdentity bound{}; // 运行期只占用一扇窗口，激活兄弟窗口不会交换图标。
 };
 
 struct DockDrop {

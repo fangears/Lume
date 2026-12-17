@@ -64,18 +64,52 @@ void checkLanding(Model model,const DockReorder& drag) {
         if (!drag.Moving()) expect(iconOnScreen(view,b)==iconOnScreen(after,actual));
     }
 }
+void sameProcess() {
+    Model m;
+    std::vector<WindowItem> windows;
+    for (int i=0;i<6;++i) {
+        auto w=window(100+i,L"chrome");
+        w.processId=42;
+        w.threadId=17;
+        w.icon=reinterpret_cast<HICON>(UINT_PTR(100+i));
+        windows.push_back(w);
+    }
+    m.SetWindows(windows);
+    expect(m.DockCount()==6 && m.DockIcon(3)==windows[3].icon);
+    // 固定中间的一扇。所有窗口标题、进程和线程都相同，枚举顺序反转。
+    for (auto& w:windows) w.icon=nullptr;
+    m.SetWindows(windows);
+    expect(m.MoveDockItem(3,{0,true}));
+    const auto bound=windows[3].Identity();
+    std::ranges::reverse(windows);
+    for (int i=0;i<6;++i) {
+        for (int j=0;j<6;++j) windows[j].isActive=i==j;
+        m.SetWindows(windows);
+        expect(m.DockCount()==6 && m.DockItem(m.DockWindow(0))->Identity()==bound);
+        std::vector<int> indices;
+        for (int slot=0;slot<6;++slot) indices.push_back(m.DockWindow(slot));
+        expect(indices==std::vector<int>{2,5,4,3,1,0});
+    }
+    expect(m.MoveDockItem(4,{0,false}) && m.DockWindow(1)==1 && m.DockWindow(2)==5);
+    windows.erase(windows.begin()+2);
+    m.SetWindows(windows);
+    expect(m.DockCount()==5 && m.DockWindow(0)==1 && m.DockWindow(1)==4);
+    auto a=window(20,L"explorer"),b=window(21,L"explorer");
+    m.SetWindows({a,b});
+    expect(m.explorer==0 && m.DockCount()==2 && m.DockWindow(1)==1);
+}
 void checkOrder() {
     Model m;
     auto one=window(1,L"甲"),two=window(2,L"乙"),three=window(3,L"丙"),four=window(4,L"甲");
     m.displays={one.monitor,reinterpret_cast<HMONITOR>(UINT_PTR{2})};
     m.SetWindows({one,two,three,four});
     const auto base=m.Dock();
-    expect(base.buttons.size()==8 && base.count==3 && m.PinnedCount()==0);
+    expect(base.buttons.size()==9 && base.count==4 && m.PinnedCount()==0);
     expect(base.buttons[0].action==Action::Directory && base.buttons[1].action==Action::Start);
     expect(base.buttons[2].action==Action::Mission && base.buttons[2].dockSlot<0);
     expect(std::ranges::find(base.buttons,Action::Downloads,&Button::action)==base.buttons.end()-2);
     expect(base.buttons.back().action==Action::Trash);
-    expect(!m.MoveDockItem(-1,{0,true}) && !m.MoveDockItem(3,{0,true}) && !m.MoveDockItem(0,{}));
+    expect(!m.MoveDockItem(-1,{0,true}) && !m.MoveDockItem(4,{0,true}) && !m.MoveDockItem(0,{}));
     auto menuFor=[&](int index) {
         const auto layout=m.Dock();
         return menu::Build(m,{View::Dock,slot(layout,index)});
@@ -83,15 +117,16 @@ void checkOrder() {
     using C=menu::Command;
     expect(menuFor(1).front().command==C::Pin);
     expect(m.MoveDockItem(1,{0,true}) && m.PinnedCount()==1);
-    expect(m.pins[0].target.name==L"乙" && m.DockWindow(0)==1 && m.DockCount()==3);
+    expect(m.pins[0].target.name==L"乙" && m.DockWindow(0)==1 && m.DockCount()==4);
     expect(menuFor(0).front().command==C::Unpin && menuFor(0).front().checked);
     expect(m.MoveDockItem(2,{0,true}) && m.MoveDockItem(2,{2,true}));
-    expect(m.Dock().bounds==base.bounds && m.PinnedCount()==3 && m.dockApps.empty());
+    expect(m.Dock().bounds==base.bounds && m.PinnedCount()==3 && m.dockApps==std::vector<int>{3});
+    expect(!m.CanPin(3) && !m.MoveDockItem(3,{0,true}));
     expect(m.MoveDockItem(2,{0,true}) && !m.MoveDockItem(0,{0,true}));
     expect(m.DockWindow(0)==0 && m.DockWindow(1)==2 && m.DockWindow(2)==1);
     m.SetWindows({});
     auto stopped=m.Dock();
-    expect(stopped.bounds==base.bounds && stopped.count==3);
+    expect(stopped.bounds.w<base.bounds.w && stopped.count==3);
     expect(slot(stopped,0).action==Action::LaunchPin && slot(stopped,0).tip==L"甲");
     const auto launch=menuFor(1);
     expect(launch.size()==3 && launch.front().command==C::Unpin && launch.back().command==C::Open);
@@ -103,13 +138,14 @@ void checkOrder() {
     m.SetWindows({four,two,three});
     expect(m.DockCount()==3 && m.DockWindow(0)==0);
     m.SetWindows({four,two,one,three});
-    expect(m.DockCount()==3 && m.DockWindow(0)==0 && m.DockMembers(0)==std::vector<int>{0,2});
+    expect(m.DockCount()==4 && m.DockWindow(0)==0 && m.DockMembers(0)==std::vector<int>{0,2});
     four.isActive=false;
     m.SetWindows({four,two,one,three});
-    expect(m.DockWindow(0)==2);
-    expect(m.MoveDockItem(0,{1,false}) && m.DockWindow(0)==1 && m.DockWindow(2)==2);
-    expect(m.MoveDockItem(2,{0,false}) && m.DockWindow(1)==2 && m.DockWindow(2)==3);
-    expect(m.MoveDockItem(1,{1,false}) && m.DockWindow(1)==3 && m.DockWindow(2)==2);
+    expect(m.DockWindow(0)==0 && m.DockWindow(3)==2);
+    expect(m.MoveDockItem(0,{1,false}) && m.DockWindow(0)==1 && m.DockWindow(2)==0);
+    expect(m.MoveDockItem(2,{0,false}) && m.DockWindow(1)==0 && m.DockWindow(2)==3);
+    expect(m.MoveDockItem(1,{1,false}) && m.DockWindow(1)==3 && m.DockWindow(2)==0);
+    expect(m.DockWindow(3)==2);
     expect(!m.MoveDockItem(2,{1,false}));
     auto blocked=window(5,L"不可固定");
     blocked.exePath.clear();
@@ -132,31 +168,31 @@ void allDesktops() {
     c.desktopIndex=d.desktopIndex=a2.desktopIndex=2;
     c.isMinimized=true;
     m.SetWindows({a,b},{c,a2,d});
-    expect(m.DockCount()==4 && m.windows.size()==2 && m.otherWindows.size()==3);
+    expect(m.DockCount()==5 && m.windows.size()==2 && m.otherWindows.size()==3);
     expect(!m.DockItem(-1) && !m.DockItem(5) && m.DockItem(2)->handle==c.handle);
     expect(m.DockMembers(0)==std::vector<int>{0,3} && m.DockWindow(0)==0);
     expect(m.DockLocation(0)==L"桌面 1 · 主屏" && m.DockLocation(4)==L"桌面 2 · 屏幕 2");
-    expect(m.DockWindow(1)==1 && m.DockWindow(2)==2 && m.DockWindow(3)==4);
+    expect(m.DockWindow(1)==1 && m.DockWindow(2)==2 && m.DockWindow(3)==3 && m.DockWindow(4)==4);
     expect(m.Rail(true,primary,800).count==0 && m.Rail(true,side,800).count==1);
     auto entries=[&](int i) {return menu::Build(m,{View::Dock,slot(m.Dock(),i)});};
     expect(std::ranges::count(entries(0),C::Window,&menu::Entry::command)==2);
     expect(entries(2).front().command==C::Pin && entries(2).front().index==2);
     expect(std::ranges::count(entries(3),C::Minimize,&menu::Entry::command)==0);
     expect(m.MoveDockItem(2,{0,true}) && m.DockWindow(0)==2 && entries(0).front().command==C::Unpin);
-    expect(m.MoveDockItem(3,{0,false}) && m.DockWindow(1)==4);
+    expect(m.MoveDockItem(4,{0,false}) && m.DockWindow(1)==4);
     m.dockScreens=false;
-    expect(m.Dock().count==2 && m.DockWindow(0)==2 && m.DockWindow(1)==0);
+    expect(m.Dock().count==3 && m.DockWindow(0)==2 && m.DockWindow(1)==0 && m.DockWindow(2)==3);
     m.dockDesktops=false;
     expect(m.Dock().count==2 && m.DockWindow(0)==-1 && m.DockMembers(0).size()==1);
     m.dockScreens=true;
     expect(m.Dock().count==3 && m.DockWindow(0)==-1);
     m.dockDesktops=true;
-    expect(m.Dock().count==4 && m.DockWindow(0)==2 && m.DockWindow(1)==4);
+    expect(m.Dock().count==5 && m.DockWindow(0)==2 && m.DockWindow(1)==4);
     a.isActive=false;
     c.isActive=true;
     c.isMinimized=false;
     m.SetWindows({c,a2,d},{a,b});
-    expect(m.DockWindow(0)==0 && m.DockWindow(1)==2 && m.DockWindow(2)==1 && m.DockWindow(3)==4);
+    expect(m.DockWindow(0)==0 && m.DockWindow(1)==2 && m.DockWindow(2)==3 && m.DockWindow(3)==4 && m.DockWindow(4)==1);
     expect(m.DockMembers(1)==std::vector<int>{1,3} && m.Rail(true,side,800).count==1);
     expect(m.MoveDockItem(0,{0,false}) && m.PinnedCount()==0 && m.DockWindow(0)==0);
 }
@@ -359,6 +395,7 @@ void pages() {
 }
 } // namespace
 void TestDockReorder() {
+    sameProcess();
     checkOrder();
     allDesktops();
     persist();
