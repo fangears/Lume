@@ -34,6 +34,7 @@ struct Sample {
     LONG_PTR style{WS_OVERLAPPEDWINDOW}, extra{};
     const wchar_t* name{L"Sample"};
     int owner{}, popup{}, child{};
+    const wchar_t* title{L"测试"};
 };
 
 std::array<Sample,19> samples{{
@@ -106,7 +107,9 @@ constexpr auto EnumChildWindows=[](HWND h,WNDENUMPROC visit,LPARAM context) {
 };
 constexpr auto GetWindowThreadProcessId=[](HWND h,LPDWORD pid) { *pid=Data(h).pid; return DWORD{1}; };
 constexpr auto GetClassNameW=[](HWND h,LPWSTR text,int n) { return !wcscpy_s(text,n,Data(h).name); };
-constexpr auto GetWindowTextW=[](HWND,LPWSTR text,int n) { return !wcscpy_s(text,n,L"测试"); };
+constexpr auto GetWindowTextW=[](HWND h,LPWSTR text,int n) {
+    return wcscpy_s(text,n,Data(h).title)?0:int(wcslen(text));
+};
 constexpr auto DwmGetWindowAttribute=[](HWND h,DWORD field,void* out,DWORD) {
     if (field!=DWMWA_CLOAKED) return E_FAIL;
     *static_cast<DWORD*>(out)=Data(h).cloak;
@@ -220,6 +223,27 @@ int main() {
     Check(std::ranges::find(others,item.handle,&WindowItem::handle)!=others.end());
     service.Snapshot();
     Check(!service.ActivateOther(item) && !focused);
+    // 两扇文件夹共享进程。切换时标题交替清空，入口和各自的最后有效标题必须独立。
+    WindowService folders;
+    samples[1].name=samples[5].name=L"CabinetWClass";
+    samples[1].title=L"项目";
+    samples[5].title=L"图片";
+    const auto before=folders.Snapshot();
+    for (int i=0;i<50;++i) {
+        samples[1].title=i%2?L"项目":L"";
+        samples[5].title=i%2?L"":L"图片";
+        Check(folders.Snapshot()==before);
+    }
+    samples[5].visible=false;
+    Check(folders.Snapshot().size()+1==before.size());
+    samples[5].visible=true;
+    const auto reopened=folders.Snapshot();
+    Check(reopened.size()==before.size() && reopened[1].title==L"文件资源管理器");
+    samples[5].name=L"Sample";
+    Check(folders.Snapshot().size()+1==before.size());
+    samples[5].name=L"CabinetWClass";
+    samples[5].extra=WS_EX_TOOLWINDOW;
+    Check(folders.Snapshot().size()+1==before.size());
     available=false;
     WindowService noManager;
     noManager.Snapshot(&others);

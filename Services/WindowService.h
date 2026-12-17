@@ -71,7 +71,7 @@ public:
 private:
     struct Metadata {
         DWORD processId{};
-        std::wstring appName, exePath, appId;
+        std::wstring appName, exePath, appId, folderTitle;
         GUID desktopId{};
         HICON icon{};
         bool seen{},genericIcon{};

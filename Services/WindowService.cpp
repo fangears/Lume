@@ -157,6 +157,10 @@ bool ShellClass(std::wstring_view name) {
            name == L"Shell_SecondaryTrayWnd" || name == L"DV2ControlHost";
 }
 
+bool FolderClass(std::wstring_view name) {
+    return name==L"CabinetWClass" || name==L"ExploreWClass";
+}
+
 std::wstring ImagePath(DWORD pid, std::wstring& appId) {
     HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return {};
@@ -257,10 +261,12 @@ BOOL CALLBACK Collect(HWND window, LPARAM data) {
     if (!pid || (own && !IsSettingsWindow(window))) return TRUE;
 
     auto& state = *reinterpret_cast<Enumeration*>(data);
-    wchar_t title[1024], name[128];
-    if (!GetWindowTextW(window, title, static_cast<int>(std::size(title))) ||
-        !GetClassNameW(window, name, static_cast<int>(std::size(name))) ||
-        ShellClass(name)) return TRUE;
+    wchar_t title[1024]{}, name[128];
+    if (!GetClassNameW(window,name,static_cast<int>(std::size(name))) || ShellClass(name)) return TRUE;
+    // 文件夹切换目录或还原时标题可能暂时为空。仅保留可最小化的资源管理器主窗，
+    // 仍按可见性、归属和虚拟桌面过滤，绝不把已关闭的窗口补进快照。
+    if (!GetWindowTextW(window,title,static_cast<int>(std::size(title))) &&
+        (!FolderClass(name) || !(GetWindowLongPtrW(window,GWL_STYLE)&WS_MINIMIZEBOX))) return TRUE;
 
     GUID other{};
     int index{};
@@ -362,6 +368,7 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
             DWORD appPid = item.processId;
             wchar_t name[64]{};
             GetClassNameW(item.handle, name, static_cast<int>(std::size(name)));
+            if (FolderClass(name)) meta.folderTitle=L"文件资源管理器";
             if (std::wstring_view(name) == L"ApplicationFrameWindow")
                 EnumChildWindows(item.handle, FindHostedApp, reinterpret_cast<LPARAM>(&appPid));
             // 设置随窗口出现和消失。避免把常驻进程当作可固定、可重复启动的应用。
@@ -377,6 +384,10 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
             meta.icon = ReadIcon(item.handle, meta.exePath, local);
             meta.genericIcon=!meta.icon;
             if (meta.genericIcon) meta.icon=CopyIcon(LoadIconW(nullptr, IDI_APPLICATION));
+        }
+        if (!meta.folderTitle.empty()) {
+            if (item.title.empty()) item.title=meta.folderTitle;
+            else meta.folderTitle=item.title;
         }
         meta.seen = true;
         meta.desktopId = item.desktopId;
