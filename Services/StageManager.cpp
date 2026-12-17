@@ -251,7 +251,7 @@ struct StageManager::State {
                (!requireCurrent || (SUCCEEDED(manager->IsWindowOnCurrentVirtualDesktop(window,&here)) && here));
     }
 
-    void Prune() {
+    void Prune(std::span<WindowItem> snapshot={}) {
         for (auto& group:groups) {
             std::erase_if(group.members,[&](const Member& m) {
                 return !m.thread || ThreadOf(m.window,m.pid)!=m.thread ||
@@ -259,28 +259,42 @@ struct StageManager::State {
             });
         }
         std::erase_if(groups,[](const Group& group){return group.members.size()<2;});
-        std::erase_if(parked, [](auto& pair) {
+        std::erase_if(parked, [&](auto& pair) {
             auto& [window, record] = pair;
-            return ThreadOf(window, record.pid) != record.thread || !IsWindowVisible(window) ||
-                   record.Released(IsIconic(window) != FALSE);
+            if (ThreadOf(window,record.pid)!=record.thread || !IsWindowVisible(window)) return true;
+            // 异步还原可能在枚举与这里之间完成。用同一份最小化读数更新快照和归属，
+            // 避免刚清掉收起记录，就把旧快照中的最小化误当成用户主动拆组。
+            const bool iconic=IsIconic(window)!=FALSE;
+            if (!snapshot.empty()) {
+                const auto item=std::ranges::find(snapshot,window,&WindowItem::handle);
+                if (item!=snapshot.end() && item->processId==record.pid) item->isMinimized=iconic;
+            }
+            return record.Released(iconic);
         });
     }
 
     void TrackSnaps(std::span<WindowItem> items,const GUID& desktop) {
         awaitingPartner.clear();
+        for (auto& item:items) {
+            item.snapGroup=0;
+            item.snapBounds={};
+        }
+        // 桌面切换中读不到归属时不做调度，也不清空刚收起的分屏记录。
+        if (desktop==GUID{}) return;
         std::unordered_map<HMONITOR,std::vector<snap::Pane>> screens;
         std::erase_if(snapped,[&](const auto& pair) {
             const auto& [h,old]=pair;
             if (ThreadOf(h,old.pid)!=old.thread || !IsWindowVisible(h)) return true;
             const auto it=std::ranges::find(items,h,&WindowItem::handle);
             if (old.scope.desktop!=desktop) return it!=items.end();
-            return it==items.end() || it->processId!=old.pid || it->monitor!=old.scope.monitor ||
+            // 临时缺席快照不能等同于已经关闭。只保留仍属于原屏、原桌面的身份，
+            // 没有重新枚举到之前，不给它绘制预览，也不向它投递操作。
+            if (it==items.end()) return !InScope(h,old.scope) || (IsIconic(h) && !parked.contains(h));
+            return it->processId!=old.pid || it->monitor!=old.scope.monitor ||
                    (it->isMinimized && !it->stageParked);
         });
         for (auto& item:items) {
-            item.snapGroup=0;
-            item.snapBounds={};
-            if (item.isMinimized || item.stageParked || !item.monitor || desktop==GUID{}) continue;
+            if (item.isMinimized || item.stageParked || !item.monitor) continue;
             const Scope expected{item.monitor,desktop};
             const auto h=item.handle;
             const auto old=snapped.find(h);
@@ -290,14 +304,20 @@ struct StageManager::State {
                 if (known && !IsIconic(h) && (IsZoomed(h) || !InScope(h,expected))) snapped.erase(h);
                 continue;
             }
-            if (known && !pane->arranged && !pane->legacy) {
-                // 系统还原后可能暂时未标记贴靠。仅当仍在原位时沿用该扇窗口的归属。
+            if (known) {
+                // 系统还原后贴靠标志和隐形边框可能先后恢复。误差在一条边框以内时
+                // 沿用原组的贴靠边界，避免临时重叠拆散原来共边的上下分屏。
                 const auto& r=pane->frame;
                 const auto& before=old->second.frame;
                 const auto delta=std::max({std::abs(r.left-before.left),std::abs(r.top-before.top),
                                            std::abs(r.right-before.right),std::abs(r.bottom-before.bottom)});
-                if (delta>MulDiv(6,dpi::Window(h),96)) {snapped.erase(h);continue;}
-                pane->arranged=true;
+                if (delta<=MulDiv(8,dpi::Window(h),96)) {
+                    pane->frame=before;
+                    if (!pane->legacy) pane->arranged=true;
+                } else if (!pane->arranged && !pane->legacy) {
+                    snapped.erase(h);
+                    continue;
+                }
             }
             auto& panes=screens[item.monitor];
             if (item.isActive) panes.insert(panes.begin(),*pane);
@@ -474,7 +494,7 @@ bool StageManager::Enabled() const { return state_ != nullptr; }
 
 void StageManager::MarkParked(std::span<WindowItem> items,const GUID& desktop) {
     if (!state_) return;
-    state_->Prune();
+    state_->Prune(items);
     for (auto& item:items) {
         const auto held=state_->parked.find(item.handle);
         item.stageParked=held!=state_->parked.end() && held->second.pid==item.processId &&

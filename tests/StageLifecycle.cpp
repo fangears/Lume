@@ -475,6 +475,42 @@ void browserWindows() {
     };
     for (int round=0;round<12;++round)
         for (const auto i:{0,4,2,1,5,3,4,5}) choose(i);
+    // 快照已记录最小化，核对收起记录前主窗口刚好完成还原。
+    const auto left=items[0].handle,right=items[1].handle;
+    focus=left;
+    ShowWindow(left,SW_SHOWNOACTIVATE);
+    stage.MarkParked(items,desktop);
+    require(!items[0].isMinimized && !items[0].stageParked);
+    verify();
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(3);
+    windows.refresh(stage);
+    verify();
+    // 恢复时合成器曾返回多出一条隐形边框的矩形，原位上下浮动不能拆散分屏。
+    const auto frame=panes[right].frame;
+    panes[right].arranged=false;
+    panes[right].frame.bottom+=7;
+    windows.refresh(stage);
+    verify();
+    require(items[1].snapBounds[3]==frame.bottom);
+    panes[right]={right,frame,true};
+    // 一次窗口枚举缺少成员，但窗口仍存在且未换桌面；不可清掉归属。
+    auto missing=items;
+    missing.erase(missing.begin()+1);
+    stage.MarkParked(missing,desktop);
+    require(missing[0].snapGroup==first && missing[1].snapGroup==second);
+    windows.refresh(stage);
+    verify();
+    auto unknown=items;
+    stage.MarkParked(unknown,{});
+    windows.refresh(stage);
+    verify();
+    // 旧组成员在桌面切换期间换了归属，不能按相同标题或同进程补回。
+    remote=right;
+    windows.refresh(stage);
+    require(!items[0].snapGroup && !items[1].snapGroup && items[2].snapGroup==second);
+    remote=nullptr;
     panes.clear();
     testTime=0;
 }
