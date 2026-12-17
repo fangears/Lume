@@ -60,7 +60,7 @@ bool StageView::Pane::Valid() const {
 
 // 系统的预览层与绘制边线的透明层分别合成。直接裁剪上下两端的源画面，
 // 即使合成器按矩形绘制，四角也不会露出窗口底色。补位和重排复用同一批注册。
-void StageView::Pane::Round(HWND host,int radius) {
+void StageView::Pane::Round(HWND host,int radius,bool moving) {
     SIZE size{};
     if (!thumb || radius<2 || FAILED(DwmQueryThumbnailSourceSize(thumb.get(),&size)) ||
         size.cx<2 || size.cy<2) {edges.clear();return;}
@@ -92,8 +92,8 @@ void StageView::Pane::Round(HWND host,int radius) {
         part.from=map(dest);
         return true;
     };
-    // 相同缩进的扫描行合并。高缩放下每端至多七段，限制驻留开销。
-    const int step=std::max(1,(radius+6)/7);
+    // 补位时窗口区域和边线仍为完整圆角，源画面每端只用一段。停稳后细分边缘。
+    const int step=std::max(1,moving?(radius*2+2)/3:(radius+6)/7);
     auto inset=[&](int y) {
         const double d=std::max(0.,radius-y-step*.5);
         return static_cast<int>(std::lround(radius-std::sqrt(radius*radius-d*d)));
@@ -319,13 +319,14 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
         }
         c.firstShift=c.shift;
         c.firstAlpha=c.alpha;
-        motion|=(c.shift || c.alpha!=255 || std::abs(c.initialVelocity)>.001);
+        c.simplified=c.shift || c.alpha!=255 || std::abs(c.initialVelocity)>.001;
+        motion|=c.simplified;
         for (auto& p:c.Panes()) if (!p.thumb && p.Valid()) {
             HTHUMBNAIL thumb{};
             if (SUCCEEDED(DwmRegisterThumbnail(host,p.source,&thumb))) p.thumb.reset(thumb);
         }
         c.Arrange(b.box,dpi,right_);
-        for (auto& pane:c.Panes()) pane.Round(host,radiusOf(pane.frame,dpi));
+        for (auto& pane:c.Panes()) pane.Round(host,radiusOf(pane.frame,dpi),c.simplified);
         Update(c);
     }
     if (motion) flow_.Begin(0.,1.,218);
@@ -518,13 +519,19 @@ void StageView::MoveRows(HWND host,Clock::time_point now,bool changed,bool shape
         c.velocity=-12.*t*r2*c.firstShift/flow_.duration+c.initialVelocity*(1.-7.*t)*r5;
         const auto shift=static_cast<int>(std::round(displacement));
         const auto alpha=static_cast<BYTE>(std::lround(std::lerp(double(c.firstAlpha),255.,fade)));
-        if (shift==c.shift && alpha==c.alpha) continue;
+        const bool refine=complete && c.simplified;
+        if (!refine && shift==c.shift && alpha==c.alpha) continue;
+        if (refine) {
+            c.simplified=false;
+            for (auto& pane:c.Panes()) pane.Round(host,radiusOf(pane.frame,dpi_),false);
+            c.submittedAlpha=-1;
+        }
         const auto prior=Opacity(c);
         const bool moved=shift!=c.shift;
         c.shift=shift;
         c.alpha=alpha;
         const auto after=Opacity(c);
-        if (!after && !prior) continue;
+        if (!refine && !after && !prior) continue;
         changed=true;
         shape|=moved || !!prior!=!!after;
         Update(c);

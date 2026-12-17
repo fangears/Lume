@@ -63,7 +63,7 @@ private:
         struct Strip { Thumbnail thumb; RECT from{},to{}; };
         std::vector<Strip> edges;
         RECT middle{},crop{};
-        void Round(HWND host,int radius);
+        void Round(HWND host,int radius,bool moving);
         void Present(int shift,BYTE alpha);
     };
     struct Card {
@@ -82,7 +82,7 @@ private:
         void Arrange(Box box,int dpi,bool right);
         BYTE Opacity(const Transition::Blend& transfer) const;
         RECT frame{};
-        bool active{};
+        bool active{},simplified{};
         int top{},bottom{},firstShift{},shift{};
         int submittedAlpha{-1},submittedShift{};
         double velocity{},initialVelocity{};
