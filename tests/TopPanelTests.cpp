@@ -103,7 +103,7 @@ void preferences() {
     m.stageDisplays={{nullptr,4,L"主屏"},{nullptr,5,L"屏幕 2"}};
     verify(m.ToggleReserve(1));
     for (const bool enabled:{false,true}) {
-        m.stageMode=m.showZones=enabled;
+        m.stageMode=m.showZones=m.hideTaskbar=enabled;
         for (auto page:{Page::Dock,Page::Stage,Page::Zones,Page::Mission}) {
             v.page=page;
             for (int width:{480,609,610,761,762,824,1280}) for (int height:{370,480,540,589,610,900}) {
@@ -132,6 +132,7 @@ void preferences() {
                     const auto& area=row.area;
                     verify(area.x>=0 && area.right()<=width && area.w>0 && area.h>0);
                     if (row.option==Opt::Reserve) verify(row.checked==(row.index==0));
+                    if (row.option==Opt::SystemBar) verify(row.enabled && row.checked==enabled && row.name==L"隐藏系统任务栏");
                     if (row.option==Opt::Position) verify(row.checked==(row.side==StageSide::Auto));
                     if (row.option==Opt::DockBackground || row.option==Opt::DockZoom) {
                         verify(row.checked==(row.index==(row.option==Opt::DockZoom?m.dockZoom:int(m.dockStyle))));
@@ -156,6 +157,16 @@ void preferences() {
             }
         }
     }
+    // 关闭程序坞必须交还任务栏，保留之前的接管偏好并停用依赖程序坞的选项。
+    m.showDock=false;
+    v.Navigate(Page::Dock);
+    v.Arrange(m,824,610);
+    for (const auto& r:v.rows) {
+        if (r.option==Opt::SystemBar) verify(!r.checked && !r.enabled && m.hideTaskbar);
+        if (r.option==Opt::Magnify || r.option==Opt::DockBackground || r.option==Opt::DockZoom)
+            verify(!r.enabled && v.Hit({r.area.x+r.area.w/2,r.area.y+r.area.h/2})==-1);
+    }
+    m.showDock=true;
     // 系统未兑现已保存的预留时，分别提供重试和关闭，不能把失败画成成功的开关。
     v.page=Page::Stage;
     for (int width:{480,610,824}) for (auto state:{ReservationState::Checking,

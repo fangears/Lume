@@ -123,7 +123,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         group(L"桌面栏");
         row(Option::Dock,L"显示底部程序坞",L"关闭后恢复系统任务栏。",m.showDock);
         row(Option::MenuBar,L"显示顶部状态栏",{},m.showMenuBar);
-        row(Option::SystemBar,L"同时显示系统任务栏",{},!m.HideNativeTaskbar(),m.showDock);
+        row(Option::SystemBar,L"隐藏系统任务栏",{},m.HideNativeTaskbar(),m.showDock);
         group(L"程序坞");
         // 背景选项和放大倍率共用左右边界，倍率开关保留独立命中区。
         const int right=left+span-17;
