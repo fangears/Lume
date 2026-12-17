@@ -30,6 +30,7 @@ HCURSOR SetCursor(HCURSOR h){return h;}
 namespace lume {
 App::~App()=default;
 void App::SetHot(Surface& s,int i){s.pointer.hot=i;}
+void App::RedrawButton(Surface&,int) {}
 void App::RenderZones(const Surface*){}
 void App::Changed(bool) {++moves;}
 void App::Position(Surface& s,Layout l,bool){s.layout=std::move(l);}
