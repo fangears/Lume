@@ -156,8 +156,8 @@ void Model::UpdatePrimaryDock() {
     explorer=-1;
     for (auto& pin:pins) pin.window=-1;
 
-    // 每扇窗口独占一个应用图标。常驻和资源管理器入口只接管第一扇匹配的窗口，
-    // 其余窗口保留各自的顺序与专属图标，前台变化不会调整归属。
+    // 每扇窗口只占一个入口。先保留常驻和资源管理器的固定位置，再把其余手动
+    // 最小化的窗口移到预览区。order 仍保留原位置，恢复后图标可原位归队。
     const int count=WindowCount();
     dockApps.reserve(count);
     std::unordered_map<HWND,int> indices;
@@ -174,7 +174,6 @@ void Model::UpdatePrimaryDock() {
         if (found==indices.end()) continue;
         const int i=found->second;
         const auto& w=*DockItem(i);
-        if (size_t(i)<windows.size() && MinimizedInDock(w)) minimized.push_back(i);
         if (explorer<0 && explorerPath(w.exePath)) {
             explorer=i;
             continue;
@@ -185,7 +184,8 @@ void Model::UpdatePrimaryDock() {
             pin->bound=w.Identity();
             continue;
         }
-        dockApps.push_back(i);
+        if (size_t(i)<windows.size() && MinimizedInDock(w)) minimized.push_back(i);
+        else dockApps.push_back(i);
     }
     for (auto& pin:pins) {
         const auto* w=DockItem(pin.window);
@@ -204,6 +204,7 @@ bool Model::PinWindow(const WindowItem& item) {
     if (!AddPin(DockTarget::From(item))) return false;
     pins.back().bound=item.Identity();
     UpdatePrimaryDock();
+    firstDock=fit(*this,PinnedCount()-1).offset;
     return true;
 }
 
@@ -258,7 +259,8 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
         }
     }
     UpdatePrimaryDock();
-    if (landing>=0 && landing<DockCount()) {
+    if (!drop.pin && std::ranges::find(minimized,i)!=minimized.end()) RevealMinimized(i);
+    else if (landing>=0 && landing<DockCount()) {
         // 当另一组在翻页箭头后时，松手后仍将落点保留在可见范围内。
         firstDock=fit(*this,landing).offset;
     }
@@ -281,6 +283,12 @@ int Model::NewlyMinimized(std::span<const WindowItem> next) const {
 }
 
 void Model::RevealMinimized(int index) {
+    if (index<0 || size_t(index)>=windows.size() || !MinimizedInDock(windows[index])) return;
+    const auto pin=std::ranges::find(pins,index,&DockPin::window);
+    if (pin!=pins.end()) {
+        firstDock=fit(*this,int(pin-pins.begin())).offset;
+        return;
+    }
     auto it=std::ranges::find(minimized,index);
     if (it==minimized.end()) return;
     const auto slot=DockCount()+int(it-minimized.begin());
@@ -308,7 +316,11 @@ Layout Model::Dock(double magnify,double peak) {
         out.buttons.push_back({{x,2,span,56},a,index,std::move(tip)});
         x+=span;
     };
-    if (explorer>=0) add(Action::Switch,AppTip(explorer),explorer);
+    auto switchTip=[&](int index) {
+        auto tip=AppTip(index);
+        return size_t(index)<windows.size() && MinimizedInDock(windows[index])?L"还原 · "+tip:tip;
+    };
+    if (explorer>=0) add(Action::Switch,switchTip(explorer),explorer);
     else add(Action::Directory,L"资源管理器");
     add(Action::Start,L"开始菜单");
     if (missionPinned) add(Action::Mission,L"调度中心  ·  单击摊开所有窗口，右键查看更多选项");
@@ -325,7 +337,7 @@ Layout Model::Dock(double magnify,double peak) {
         }
         if (slot==std::max(firstDock,PinnedCount())) x+=dockDivider;
         const int index=DockWindow(slot);
-        if (index>=0) add(Action::Switch,AppTip(index),index);
+        if (index>=0) add(Action::Switch,switchTip(index),index);
         else add(Action::LaunchPin,pins[slot].target.name,slot);
         out.buttons.back().dockSlot=slot;
     }

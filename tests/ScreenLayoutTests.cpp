@@ -72,7 +72,7 @@ void CheckIndependentWindows(HMONITOR a,HMONITOR b) {
     CheckScreen(m.minimized==std::vector<int>{2,4});
     const auto dock=m.Dock();
     CheckScreen(std::ranges::count(dock.buttons,Action::RestoreWindow,&Button::action)==2);
-    CheckScreen(m.dockApps==std::vector<int>{0,1,2,3,4});
+    CheckScreen(m.dockApps==std::vector<int>{0,1,3} && dock.count==5);
     CheckScreen(Switches(dock)==m.dockApps);
     CheckScreen(Switches(m.Rail(true,a,110,1))==std::vector<int>{1});
     one.stageParked=one.isMinimized=false;

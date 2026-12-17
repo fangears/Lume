@@ -153,6 +153,57 @@ void checkOrder() {
     expect(!m.CanPin(1) && !m.MoveDockItem(1,{0,true}));
     expect(std::ranges::count(menuFor(1),C::Pin,&menu::Entry::command)==0);
 }
+void minimizedEntries() {
+    Model m;
+    m.width=1400;
+    auto a=window(1,L"viewer"),b=window(2,L"viewer"),c=window(3,L"editor");
+    auto folder=window(4,L"explorer"),second=window(5,L"explorer"),other=window(6,L"viewer");
+    other.desktopIndex=2;
+    other.isMinimized=true;
+    m.SetWindows({a,b,c,folder,second},{other});
+    const auto order=m.order;
+    a.isMinimized=b.isMinimized=c.isMinimized=folder.isMinimized=second.isMinimized=true;
+    c.stageParked=true;
+    m.SetWindows({a,b,c,folder,second},{other});
+    auto check=[&](std::vector<int> previews) {
+        const auto layout=m.Dock();
+        expect(!layout.maxOffset && m.minimized==previews);
+        for (int i=0;i<m.WindowCount();++i) {
+            const auto action=std::ranges::find(previews,i)==previews.end()?Action::Switch:Action::RestoreWindow;
+            expect(std::ranges::count_if(layout.buttons,[&](const auto& entry) {
+                return entry.index==i && (entry.action==Action::Switch || entry.action==Action::RestoreWindow);
+            })==1);
+            expect(std::ranges::any_of(layout.buttons,[&](const auto& entry) {
+                return entry.index==i && entry.action==action && entry.icon.w>0;
+            }));
+        }
+    };
+    check({0,1,4});
+    expect(m.explorer==3 && m.dockApps==std::vector<int>{2,5});
+    expect(m.PinWindow(b) && m.DockWindow(0)==1);
+    check({0,4});
+    expect(m.order==order);
+    m.width=330;
+    m.firstDock=100;
+    expect(m.Dock().offset>0);
+    m.RevealMinimized(1);
+    expect(slot(m.Dock(),0).index==1);
+    expect(m.MoveDockItem(0,{0,false}));
+    const auto page=m.Dock();
+    expect(std::ranges::any_of(page.buttons,[](const auto& b){return b.action==Action::RestoreWindow && b.index==1;}));
+    m.width=1400;
+    const auto updated=m.order;
+    a.isMinimized=b.isMinimized=c.isMinimized=folder.isMinimized=second.isMinimized=c.stageParked=false;
+    m.SetWindows({b,c,folder,second,a},{other});
+    check({});
+    expect(m.order==updated && m.explorer==2);
+    // 重新枚举改变快照序号，最小化窗口恢复后仍按用户之前的顺序排列。
+    std::vector<HWND> visible;
+    for (const int index:m.dockApps) visible.push_back(m.DockItem(index)->handle);
+    auto expected=updated;
+    std::erase(expected,folder.handle);
+    expect(visible==expected);
+}
 void allDesktops() {
     using C=menu::Command;
     Model m;
@@ -397,6 +448,7 @@ void pages() {
 void TestDockReorder() {
     sameProcess();
     checkOrder();
+    minimizedEntries();
     allDesktops();
     persist();
     pointers();

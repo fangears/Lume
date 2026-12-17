@@ -117,7 +117,7 @@ void testTaskMenus() {
     expectMenu(has(C::Pin) && !has(C::Minimize) && !has(C::Unpin));
     expectMenu(tiles.PinWindow(a) && tiles.PinnedCount()==1 && !tiles.PinWindow(a));
     rows=menu::TaskRows(tiles,*tile,menu::TaskItem(tiles,*tile));
-    expectMenu(!has(C::Pin) && has(C::Unpin) && tiles.minimized.size()==1 && tiles.DockWindow(0)==0);
+    expectMenu(!has(C::Pin) && has(C::Unpin) && tiles.minimized.empty() && tiles.DockWindow(0)==0);
     a.exePath=L"C:\\Windows\\cmd.exe";
     rows=menu::TaskRows(tiles,*tile,a,documents);
     expectMenu(!has(C::Document) && !DockTarget::From(a).CanOpenDocuments());

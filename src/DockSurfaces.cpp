@@ -153,8 +153,10 @@ RECT App::MinimizedIcon(HWND source) const {
     if (!source || !model_.showDock || !IsWindowVisible(dock_.hwnd)) return {};
     const auto& l=dock_.layout;
     for (const auto& b:l.buttons) {
-        if (b.action!=Action::RestoreWindow || size_t(b.index)>=model_.windows.size() ||
-            model_.windows[b.index].handle!=source) continue;
+        if ((b.action!=Action::RestoreWindow && b.action!=Action::Switch) ||
+            size_t(b.index)>=model_.windows.size() || model_.windows[b.index].handle!=source ||
+            !model_.MinimizedInDock(model_.windows[b.index])) continue;
+        // 常驻应用和首个文件夹仍用固定图标，收起和还原都以同一位置为端点。
         const auto tile=dockThumbnails_.Find(source);
         if (tile.frame.w>0) {
             auto r=tile.frame.pixels(96);

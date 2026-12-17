@@ -148,7 +148,7 @@ void checkMonitorFocus() {
         }
         m.PreserveFront(next,nullptr,false);
         m.SetWindows(std::move(next));
-        verify(m.DockCount()==2 && m.Dock().count==2+int(m.minimized.size()));
+        verify(m.DockCount()+m.minimized.size()==2 && m.Dock().count==2);
         for (int i=0;i<2;++i) {
             const auto screen=m.displays[i];
             const auto rail=m.Rail(true,screen,640);
@@ -766,7 +766,7 @@ struct PanelTest {
         ShowWindow(h,SW_SHOWMINNOACTIVE);
         verify(IsIconic(h)!=FALSE && app.refreshQueued_);
         app.Timer(App::WindowsRefresh);
-        verify(m.minimized==std::vector<int>{0} && m.DockCount()==1 && m.DockWindow(0)==0);
+        verify(m.minimized==std::vector<int>{0} && !m.DockCount() && m.Dock().count==1);
         app.desktopFront_=true;
         app.Render();
         verify(app.zonesFront_);
@@ -1038,7 +1038,7 @@ struct PanelTest {
         }
         const auto foreground=GetForegroundWindow();
         m.SetWindows(windows);
-        verify(m.DockCount()==5 && m.minimized.size()==5);
+        verify(!m.DockCount() && m.minimized.size()==5 && m.Dock().count==5);
         app.PlaceDock(dock,m.Dock(),true);
         const auto host=tiles.Window();
         verify(host && IsWindowVisible(host) && GetWindow(host,GW_OWNER)==dock.hwnd);
@@ -1211,7 +1211,7 @@ struct PanelTest {
         app.PlaceDock(dock,m.Dock(),true);
         verify(p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
         const auto slot=std::ranges::find_if(dock.layout.buttons,[](const auto& b){
-            return b.action==Action::Switch && b.index==1;
+            return b.action==Action::RestoreWindow && b.index==1;
         });
         verify(slot!=dock.layout.buttons.end());
         const auto hoverToken=p.Token();

@@ -118,10 +118,10 @@ void dots(int dpi,bool dark) {
         }
         if (count!=expected) throw std::runtime_error("运行标记数量错误");
     };
-    draw(5);
+    draw(4);
     apps.erase(apps.begin(),apps.begin()+2);
     m.SetWindows(apps);
-    draw(3);
+    draw(2);
 }
 
 void compare(int dpi,bool crowded) {
