@@ -1087,7 +1087,8 @@ void App::UpdateBattery(BatteryState next) {
     if (model_.battery==next) return;
     if (model_.battery.Visible()!=next.Visible()) {
         // 接入或移除电池会改变托盘容量。按住图标时，先让本次点击完成。
-        if (menuOpen_ || bar_.pointer.pressed>=0 || trayPanel_.pointer.pressed>=0 || rightPress_.surface) {
+        if (menuOpen_ || bar_.pointer.pressed>=0 || trayPanel_.pointer.pressed>=0 ||
+            rightPress_.surface==&bar_ || rightPress_.surface==&trayPanel_) {
             pendingBattery_=next;
             trayPending_=true;
             return;
@@ -1531,6 +1532,10 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_MOUSEACTIVATE:
         if (s.view==View::Control || s.view==View::Calendar || s.view==View::Downloads || s.view==View::TrayPanel) return MA_ACTIVATE;
         return s.view==View::Board || (s.view==View::Zone && !active_)?MA_ACTIVATE:MA_NOACTIVATE;
+    case WM_SHOWWINDOW:
+    case WM_NCDESTROY:
+        if ((message==WM_NCDESTROY || !w) && rightPress_.surface==&s) rightPress_={};
+        break;
     case WM_MOUSEMOVE: Move(s,{GET_X_LPARAM(l),GET_Y_LPARAM(l)}); return 0;
     case WM_MOUSELEAVE:
         s.tracking=false;
@@ -1542,13 +1547,12 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         }
         SetHot(s,-1);
         s.pointer.pressed=-1;
+        if (rightPress_.surface==&s) rightPress_={};
         if (TraySurface(s.view)) {
-            if (rightPress_.surface==&s) rightPress_={};
             trayDouble_=false;
             if (trayPending_) UpdateTray();
         }
-        if (s.view==View::Dock || s.view==View::Rail) {
-            if (rightPress_.surface==&s) rightPress_={};
+        if (s.view==View::Dock) {
             dockBackgroundPressed_=false;
             AimDock(s);
         }
@@ -1614,13 +1618,10 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_CAPTURECHANGED:
         // 跨过拖动阈值时转为前台捕获，系统也会给同一个窗口发捕获变更。
         if (message==WM_CAPTURECHANGED && reinterpret_cast<HWND>(l)==s.hwnd) return 0;
-        if (s.view==View::Dock) {
-            if (rightPress_.surface==&s) rightPress_={};
-            dockBackgroundPressed_=false;
-        }
+        if (rightPress_.surface==&s) rightPress_={};
+        if (s.view==View::Dock) dockBackgroundPressed_=false;
         if (drag_.source==&s) EndDrag(true);
         if (TraySurface(s.view)) {
-            if (rightPress_.surface==&s) rightPress_={};
             lastTrayId_=0;
             trayDouble_=false;
             s.pointer.pressed=-1;

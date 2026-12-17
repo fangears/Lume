@@ -572,6 +572,26 @@ struct PanelTest {
             }
         };
         checkCards(3);
+        // 侧栏右键也有按下与松开两步。菜单取消、捕获移交、移出或隐藏之后，
+        // 不能开出上次窗口的菜单，也不能改变程序坞的按下状态或阻塞顶栏刷新。
+        const auto preview=rail.strip.Origin(items.front().handle);
+        POINT point{(preview.left+preview.right)/2,(preview.top+preview.bottom)/2};
+        verify(ScreenToClient(rail.hwnd,&point)!=FALSE);
+        const auto atCard=MAKELPARAM(point.x,point.y);
+        for (auto message:{WM_CANCELMODE,WM_CAPTURECHANGED,WM_MOUSELEAVE,WM_SHOWWINDOW}) {
+            app.dockBackgroundPressed_=true;
+            app.Dispatch(rail,WM_RBUTTONDOWN,MK_RBUTTON,atCard);
+            verify(app.rightPress_.surface==&rail && app.rightPress_.card.window==items.front().handle);
+            app.Dispatch(rail,message,0,0);
+            verify(!app.rightPress_.surface && !app.rightPress_.card.window && app.dockBackgroundPressed_);
+            app.Dispatch(rail,WM_RBUTTONUP,0,atCard);
+        }
+        app.dockBackgroundPressed_=false;
+        app.Dispatch(rail,WM_RBUTTONDOWN,MK_RBUTTON,atCard);
+        m.battery={};
+        app.UpdateBattery({74,true});
+        verify(m.battery.Visible() && !app.pendingBattery_);
+        app.Dispatch(rail,WM_CANCELMODE,0,0);
         DestroyWindow(host);
         m.SetWindows({items.front(),other});
         app.RenderRail(rail,true);
