@@ -1,5 +1,6 @@
 #include "src/Model.h"
 #include "Services/DesktopPlan.h"
+#include "Services/ZonePlan.h"
 #include <roapi.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
@@ -135,15 +136,113 @@ void transactions(const std::wstring& settings) {
     check(fs::remove(settings));
 }
 
+void categoriesAndLayout(const std::wstring& settings) {
+    auto m=sample();
+    m.showDock=m.stageMode=false;
+    auto state=ZoneSnapshot(m);
+    check(!state.HasKey(L"version") && !state.HasKey(L"operation") && !state.HasKey(L"revision"));
+    check(state.GetNamedArray(L"zones").Size()==5 && !state.GetNamedArray(L"zones").GetObjectAt(0).GetNamedBoolean(L"active"));
+    check(state.GetNamedBoolean(L"zoneCounts") && state.GetNamedString(L"zoneStyle")==L"frosted");
+    const auto before=ZoneRevision(m);
+    constexpr auto edits=R"({
+        "version":1,"showZones":true,"autoZones":true,"zoneCounts":false,"zoneStyle":"dark","foldAll":true,
+        "zones":[{"id":1,"name":"文件夹","rename":"工作资料","items":["C:\\A\\周报.txt"],
+                  "folded":false,"bounds":[64,80,340,212],"descending":true},
+                 {"id":3,"sort":"created"},{"id":5,"rename":"收纳"},{"name":"手动"}]
+    })";
+    const auto preview=parsed(Evaluate(m,settings,Operation::Preview,edits));
+    check(ZoneRevision(m)==before && !fs::exists(settings));
+    check(!preview.GetNamedBoolean(L"zoneCounts") && preview.GetNamedString(L"zoneStyle")==L"dark");
+    const auto first=preview.GetNamedArray(L"zones").GetObjectAt(0);
+    check(first.GetNamedNumber(L"itemCount")==2 && first.GetNamedString(L"name")==L"工作资料");
+    check(first.GetNamedBoolean(L"active") && !first.GetNamedBoolean(L"folded"));
+    check(preview.GetNamedArray(L"files").GetObjectAt(0).GetNamedNumber(L"position")==1);
+    check(preview.GetNamedArray(L"files").GetObjectAt(2).GetNamedNumber(L"position")==0);
+    const auto applied=parsed(Evaluate(m,settings,Operation::Apply,edits));
+    check(applied.GetNamedString(L"revision")==preview.GetNamedString(L"revision"));
+    check(m.zones.at(firstCustom).folded && m.zones.at(3).order==ZoneOrder{ZoneSort::Created,true});
+    check(!m.zoneCounts && m.zoneStyle==ZoneStyle::Dark && !m.showDock && !m.stageMode);
+    const auto merged=parsed(Evaluate(m,settings,Operation::Apply,
+        R"({"version":1,"zones":[{"id":1,"name":"工作资料","merged":true}]})"));
+    check(merged.GetNamedArray(L"zones").Size()==5 && merged.GetNamedArray(L"inactiveZones").Size()==1);
+    check(merged.GetNamedArray(L"inactiveZones").GetObjectAt(0).GetNamedBoolean(L"merged"));
+    const auto report=merged.GetNamedArray(L"files").GetObjectAt(0);
+    check(report.GetNamedNumber(L"zone")==otherZone && report.GetNamedNumber(L"assignedZone")==1);
+    check(merged.GetNamedArray(L"files").GetObjectAt(2).GetNamedNumber(L"assignedZone")==0);
+    auto saved=sample();
+    check(saved.Load(settings) && ZoneRevision(saved)==ZoneRevision(m) && !saved.showDock && !saved.stageMode);
+    check(saved.zones.at(1).placement==Box{64,80,340,212} && saved.zones.at(1).merged);
+    check(fs::remove(settings));
+
+    // 暂停后保留内置分类的命名、合并状态和归类。恢复时还要保留其间移走的项目。
+    PatchZones(saved,JsonObject::Parse(LR"({"autoZones":false,"zones":[{"id":6,"items":["C:\\A\\资料"]}]})"));
+    state=ZoneSnapshot(saved);
+    const auto zones=state.GetNamedArray(L"zones");
+    check(zones.Size()==6 && zones.GetObjectAt(0).GetNamedBoolean(L"merged"));
+    check(zones.GetObjectAt(4).GetNamedString(L"name")==L"未分区" && zones.GetObjectAt(4).GetNamedString(L"storedName")==L"收纳");
+    PatchZones(saved,JsonObject::Parse(LR"({"autoZones":true,"zones":[{"id":1,"merged":false}]})"));
+    check(saved.zones.at(1).files==std::vector<int>{0} && saved.zones.at(6).files==std::vector<int>{2});
+    check(saved.ZoneTitle(1)==L"工作资料" && saved.ZoneTitle(otherZone)==L"收纳");
+    PatchZones(saved,JsonObject::Parse(LR"({
+        "foldAll":false,"arrange":true,"zoneStyle":"light","zoneCounts":true,
+        "zones":[{"id":3,"items":["C:\\A\\周报.txt"],"bounds":[22,30,310,170]},
+                 {"id":5,"items":["C:\\B\\周报.txt"]}],"unassign":["C:\\A\\资料"]
+    })"));
+    check(saved.zoneCounts && saved.zoneStyle==ZoneStyle::Light);
+    check(saved.zones.at(1).placement==Box{} && saved.zones.at(3).placement==Box{22,30,310,170});
+    check(std::ranges::none_of(saved.zones,[](const auto& pair){return pair.second.folded;}));
+    check(saved.assigned.size()==1 && saved.assigned.at(saved.files[1].path)==otherZone);
+    check(saved.zones.at(3).files==std::vector<int>{0} && saved.zones.at(1).files==std::vector<int>{2});
+    check(!fs::exists(settings));
+}
+
+void customEdits(const std::wstring& settings) {
+    auto m=sample();
+    PatchZones(m,JsonObject::Parse(LR"({"zones":[
+        {"name":"重复","create":true,"items":["C:\\A\\周报.txt"]},
+        {"name":"重复","create":true,"items":["C:\\B\\周报.txt"]}
+    ]})"));
+    m.assigned[L"C:\\A\\已移出.txt"]=7;
+    const auto before=ZoneRevision(m);
+    constexpr auto replace=R"({"version":1,"zones":[
+        {"name":"新建"},{"id":6,"name":"重复","rename":"保留"},{"id":7,"name":"重复","remove":true}
+    ]})";
+    const auto preview=parsed(Evaluate(m,settings,Operation::Preview,replace));
+    check(preview.GetNamedArray(L"zones").GetObjectAt(2).GetNamedString(L"name")==L"新建");
+    check(Evaluate(m,L"",Operation::Apply,replace).code==4 && ZoneRevision(m)==before);
+    check(!fs::exists(settings) && m.assigned.size()==3);
+    check(!Evaluate(m,settings,Operation::Apply,replace).code && m.assigned.size()==1);
+    check(m.zones.at(6).title==L"保留" && m.zones.at(6).files==std::vector<int>{0});
+    check(m.zones.at(7).title==L"新建" && m.zones.at(7).files.empty());
+    check(m.zones.at(otherZone).files==std::vector<int>{1,2});
+    check(Evaluate(m,settings,Operation::Apply,replace).code==3);
+    auto saved=sample();
+    check(saved.Load(settings) && ZoneRevision(saved)==ZoneRevision(m));
+    check(fs::remove(settings));
+    for (int id=8;id<=64;++id) check(m.AddZone(std::to_wstring(id))==id);
+    check(Evaluate(m,settings,Operation::Apply,R"({"version":1,"zones":[{"name":"超限"}]})").code==3);
+    PatchZones(m,JsonObject::Parse(LR"({"zones":[{"name":"替换"},{"id":6,"remove":true}]})"));
+    check(m.zones.size()==64 && m.zones.at(6).title==L"替换" && m.assigned.empty() && !fs::exists(settings));
+}
+
 void invalidPlans(const std::wstring& settings) {
     auto m=sample();
     for (const auto* input:{
         "", "{}", "{\"version\":", "\xff\xfe", R"({"version":2})",
         R"({"version":1,"hideTaskbar":false})",
         R"({"version":1,"showZones":"true"})",
+        R"({"version":1,"zoneCounts":0})",
+        R"({"version":1,"zoneStyle":"transparent"})",
+        R"({"version":1,"arrange":false})",
+        R"({"version":1,"foldAll":"false"})",
         R"({"version":1,"showZones":true,"zones":[{"name":"第一组"},{"name":"第二组","items":["missing"]}]})",
         R"({"version":1,"zones":[{"name":"   "}]})",
         R"({"version":1,"zones":[{"name":"x\u0000y"}]})",
+        R"({"version":1,"zones":[{"name":"x","create":false}]})",
+        R"({"version":1,"zones":[{"name":"x","rename":"y"}]})",
+        R"({"version":1,"zones":[{"name":"x","remove":true}]})",
+        R"({"version":1,"zones":[{"name":"x","merged":true}]})",
+        R"({"version":1,"zones":[{"name":"x"},{"id":6,"remove":true}]})",
         R"({"version":1,"zones":[{"name":"x","items":["C:\\A\\资料","C:\\A\\资料"]}]})",
         R"({"version":1,"zones":[{"name":"x","items":["C:\\B\\周报.txt"]}],"unassign":["C:\\B\\周报.txt"]})",
         R"({"version":1,"zones":[{"name":"x","items":["C:\\B\\..\\A\\资料"]}]})",
@@ -155,6 +254,16 @@ void invalidPlans(const std::wstring& settings) {
         R"({"version":1,"zones":[{"name":"x","bounds":[10,10,0,20]}]})",
         R"({"version":1,"zones":[{"id":66}]})",
         R"({"version":1,"zones":[{"id":1}]})",
+        R"({"version":1,"zones":[{"id":1,"merged":false}]})",
+        R"({"version":1,"zones":[{"id":5,"rename":"新名"}]})",
+        R"({"version":1,"autoZones":true,"zones":[{"id":2,"rename":"\u3000"}]})",
+        R"({"version":1,"autoZones":true,"zones":[{"id":2,"rename":"1234567890123456789012345678901234567"}]})",
+        R"({"version":1,"autoZones":true,"zones":[{"id":2,"rename":"x\ny"}]})",
+        R"({"version":1,"autoZones":true,"zones":[{"id":2,"name":"旧名不符","rename":"新名"}]})",
+        R"({"version":1,"autoZones":true,"zones":[{"id":3,"remove":true}]})",
+        R"({"version":1,"autoZones":true,"zones":[{"id":5,"merged":true}]})",
+        R"({"version":1,"autoZones":true,"zones":[{"id":1,"merged":true,"items":["C:\\A\\资料"]}]})",
+        R"({"version":1,"autoZones":true,"zones":[{"id":1,"items":["C:\\A\\资料"]},{"id":3,"items":["C:\\A\\资料"]}]})",
         R"({"version":1,"zones":[{"id":5,"items":["C:\\B\\周报.txt"]}]})",
         R"({"version":1,"zones":[{"name":"x"},{"name":"x"}]})"}) {
         const auto bad=Evaluate(m,settings,Operation::Apply,input);
@@ -165,7 +274,50 @@ void invalidPlans(const std::wstring& settings) {
     check(Evaluate(m,settings,Operation::Apply,std::string(maxPlanBytes+1,' ')).code==3);
     check(m.AddZone(L"重复") && m.AddZone(L"重复"));
     check(Evaluate(m,settings,Operation::Apply,R"({"version":1,"zones":[{"name":"重复"}]})").code==3);
+    check(m.Assign(m.files[1].path,6));
+    const auto before=ZoneRevision(m);
+    for (const auto* input:{
+        R"({"version":1,"zones":[{"id":6,"remove":true,"folded":true}]})",
+        R"({"version":1,"zones":[{"id":6,"remove":true},{"id":6,"rename":"冲突"}]})",
+        R"({"version":1,"zones":[{"id":6,"remove":false}]})",
+        R"({"version":1,"zones":[{"id":6,"create":true}]})",
+        R"({"version":1,"zones":[{"id":6,"merged":false}]})",
+        R"({"version":1,"zoneCounts":false,"zoneStyle":"light","zones":[{"id":6,"remove":true},{"id":7,"items":["missing"]}]})"}) {
+        check(Evaluate(m,settings,Operation::Apply,input).code==3 && ZoneRevision(m)==before);
+    }
+    for (const auto* input:{LR"({"version":1})",LR"({"zones":[{"id":1.5}]})",LR"({"zones":[{"id":6,"rename":4}]})"}) {
+        auto temporary=m;
+        try {
+            PatchZones(temporary,JsonObject::Parse(input));
+            check(false);
+        } catch (const Invalid& error) {check(error.message && *error.message);}
+    }
     check(!fs::exists(settings));
+}
+
+void guards(const std::wstring& settings) {
+    auto m=sample();
+    const auto revision=ZoneRevision(m);
+    std::swap(m.files[0],m.files[1]);
+    m.showDock=!m.showDock;
+    check(ZoneRevision(m)==revision);
+    m.zoneCounts=false;
+    check(ZoneRevision(m)!=revision);
+    m.zoneCounts=true;
+    m.zoneStyle=ZoneStyle::Light;
+    check(ZoneRevision(m)!=revision);
+    m.zoneStyle=ZoneStyle::Frosted;
+    m.files[0].size=42;
+    check(ZoneRevision(m)!=revision);
+    const auto guarded="{\"version\":1,\"ifRevision\":\""+winrt::to_string(revision)+"\",\"showZones\":true}";
+    check(Evaluate(m,settings,Operation::Apply,guarded).code==6 && !m.showZones);
+
+    // 字数小于回复上限，编码为多字节后超限。拒绝整份修改，不能先保存再截断清单。
+    const std::wstring longPart(3000,L'路');
+    for (int i=0;i<1000;++i) m.files.push_back({L"C:\\"+std::to_wstring(i)+longPart,L"示例",L"其他"});
+    m.Classify();
+    check(Evaluate(m,settings,Operation::Apply,R"({"version":1,"showZones":true})").code==3);
+    check(!m.showZones && !fs::exists(settings));
 }
 
 struct TestWindow {
@@ -257,6 +409,10 @@ void realFiles(const fs::path& root) {
     check(!Evaluate(m,settings.wstring(),Operation::Apply,json).code);
     std::string original;
     check(bool(std::ifstream(file)>>original) && original=="original" && m.assigned.at(file.wstring())==firstCustom);
+    check(!Evaluate(m,settings.wstring(),Operation::Apply,
+                    R"({"version":1,"zones":[{"id":6,"name":"项目","remove":true}]})").code);
+    check(m.assigned.empty() && !m.zones.contains(firstCustom) && m.zones.at(3).files==std::vector<int>{0});
+    check(bool(std::ifstream(file)>>original) && original=="original");
     check(fs::remove(settings) && fs::remove(file));
 }
 }
@@ -273,7 +429,10 @@ int wmain(int argc,wchar_t** args) {
         migrate(settings);
         check(fs::remove(settings));
         transactions(settings);
+        categoriesAndLayout(settings);
+        customEdits(settings);
         invalidPlans(settings);
+        guards(settings);
         live(settings);
         realFiles(root);
         check(fs::remove(root));

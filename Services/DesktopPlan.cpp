@@ -1,17 +1,18 @@
 #include "DesktopPlan.h"
+#include "ZonePlan.h"
 #include "src/Model.h"
 #include <bcrypt.h>
-#include <winrt/Windows.Data.Json.h>
-#include <winrt/Windows.Foundation.Collections.h>
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 
 namespace lume::desktop {
-namespace {
 using namespace winrt::Windows::Data::Json;
+namespace {
 constexpr std::wstring_view sorts[]{L"default",L"name",L"type",L"modified",L"created",L"size"};
+constexpr std::wstring_view styles[]{L"frosted",L"light",L"dark"};
 static_assert(std::size(sorts)==size_t(ZoneSort::Size)+1);
-struct Invalid {const wchar_t* message;};
+static_assert(std::size(styles)==size_t(ZoneStyle::Dark)+1);
 
 void fields(const JsonObject& object,std::initializer_list<std::wstring_view> allowed) {
     for (const auto& pair:object)
@@ -23,22 +24,31 @@ int integer(double value,int low,int high) {
     return int(value);
 }
 
+int category(const DesktopItem& file) {
+    for (int id=1;id<otherZone;++id) if (file.category==categories[id]) return id;
+    return otherZone;
+}
+}
+
 // 只对影响整理结果的内容做摘要，窗口、应用图标、其他模块偏好均不参与。
-std::wstring revision(const Model& m) {
+std::wstring ZoneRevision(const Model& m) {
     std::wstring data;
-    auto add=[&](int n) {data+=std::to_wstring(n);data+=L'\t';};
-    add(m.autoZones);add(m.showZones);
+    auto add=[&](auto n) {data+=std::to_wstring(n);data+=L'\t';};
+    add(m.autoZones);add(m.showZones);add(m.zoneCounts);add(int(m.zoneStyle));
     for (const auto& [id,z]:m.zones) {
         add(id);add(z.folded);add(z.merged);add(int(z.order.key));add(z.order.descending);
         add(z.placement.x);add(z.placement.y);add(z.placement.w);add(z.placement.h);
         data+=z.title;data+=L'\n';
     }
     // 个人桌面与公共桌面的同名项可能按不同次序返回。
-    std::vector<std::wstring_view> paths;
-    paths.reserve(m.files.size());
-    for (const auto& file:m.files) paths.push_back(file.path);
-    std::ranges::sort(paths);
-    for (auto path:paths) {data+=path;data+=L'\n';}
+    std::vector<const DesktopItem*> files;
+    files.reserve(m.files.size());
+    for (const auto& file:m.files) files.push_back(&file);
+    std::ranges::sort(files,{},&DesktopItem::path);
+    for (const auto* file:files) {
+        add(category(*file));add(file->modified);add(file->created);add(file->size);
+        data+=file->path;data+=L'\n';
+    }
     for (const auto& [path,id]:m.assigned) {add(id);data+=path;data+=L'\n';}
     BYTE digest[32]{};
     if (data.size()>MAXDWORD/sizeof(wchar_t) ||
@@ -51,25 +61,37 @@ std::wstring revision(const Model& m) {
     return result;
 }
 
-std::string snapshot(const Model& m,Operation op) {
+namespace {
+// 原桌面命令只在 zones 列出可用分区。完整接口把暂停和合并的分区也列在同一数组中。
+std::wstring snapshot(const Model& m,const Operation* legacy=nullptr) {
     JsonObject response;
     auto text=JsonValue::CreateStringValue;
     auto number=JsonValue::CreateNumberValue;
     auto boolean=JsonValue::CreateBooleanValue;
-    response.SetNamedValue(L"ok",boolean(true));
-    response.SetNamedValue(L"version",number(1));
-    response.SetNamedValue(L"operation",text(op==Operation::List?L"list":op==Operation::Preview?L"preview":L"apply"));
-    response.SetNamedValue(L"revision",text(revision(m)));
+    if (legacy) {
+        response.SetNamedValue(L"ok",boolean(true));
+        response.SetNamedValue(L"version",number(1));
+        response.SetNamedValue(L"operation",text(*legacy==Operation::List?L"list":*legacy==Operation::Preview?L"preview":L"apply"));
+        response.SetNamedValue(L"revision",text(ZoneRevision(m)));
+    }
     response.SetNamedValue(L"showZones",boolean(m.showZones));
     response.SetNamedValue(L"autoZones",boolean(m.autoZones));
-    std::vector<int> targets(m.files.size());
-    JsonArray zones;
+    response.SetNamedValue(L"zoneCounts",boolean(m.zoneCounts));
+    response.SetNamedValue(L"zoneStyle",text(styles[size_t(m.zoneStyle)]));
+    struct Target {int id{},position{};};
+    std::vector<Target> targets(m.files.size());
+    JsonArray zones,inactive;
     for (const auto& [id,z]:m.zones) {
-        if ((!m.autoZones && id<otherZone) || z.merged) continue;
-        for (int i:z.files) targets.at(i)=id;
+        const bool active=!z.merged && (m.autoZones || id>=otherZone);
+        int position{};
+        for (int i:z.files) targets.at(i)={id,position++};
         JsonObject zone;
         zone.SetNamedValue(L"id",number(id));
         zone.SetNamedValue(L"name",text(m.ZoneTitle(id)));
+        zone.SetNamedValue(L"storedName",text(z.title));
+        zone.SetNamedValue(L"active",boolean(active));
+        zone.SetNamedValue(L"merged",boolean(z.merged));
+        zone.SetNamedValue(L"itemCount",number(position));
         zone.SetNamedValue(L"custom",boolean(id>=firstCustom));
         zone.SetNamedValue(L"folded",boolean(z.folded));
         zone.SetNamedValue(L"sort",text(sorts[size_t(z.order.key)]));
@@ -78,9 +100,10 @@ std::string snapshot(const Model& m,Operation op) {
         const auto b=z.placement;
         if (b.w) for (int n:{b.x,b.y,b.w,b.h}) bounds.Append(number(n));
         zone.SetNamedValue(L"bounds",bounds);
-        zones.Append(zone);
+        (legacy && !active?inactive:zones).Append(zone);
     }
     response.SetNamedValue(L"zones",zones);
+    if (legacy) response.SetNamedValue(L"inactiveZones",inactive);
     // 桌面可能有上万个项目。逐条追加已转义的字段，避免同时持有同等数量的系统对象。
     std::wstring result(response.Stringify());
     if (result.empty() || result.back()!=L'}') throw Invalid{L"无法生成清单。"};
@@ -96,62 +119,151 @@ std::string snapshot(const Model& m,Operation op) {
         result+=L",\"category\":";
         result+=text(f.category).Stringify();
         result+=L",\"zone\":";
-        result+=std::to_wstring(targets[i]);
+        result+=std::to_wstring(targets[i].id);
+        result+=L",\"position\":";
+        result+=std::to_wstring(targets[i].position);
+        result+=L",\"assignedZone\":";
+        const auto stored=m.assigned.find(f.path);
+        result+=std::to_wstring(stored==m.assigned.end()?0:stored->second);
         result+=L'}';
         if (result.size()>maxReplyBytes) throw Invalid{L"桌面清单过大。"};
     }
     result+=L"]}";
-    return winrt::to_string(result);
+    const int bytes=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,result.data(),int(result.size()),nullptr,0,nullptr,nullptr);
+    if (!bytes || size_t(bytes)>maxReplyBytes) throw Invalid{L"桌面清单编码无效或过大。"};
+    return result;
 }
 
-int resolveZone(Model& m,const JsonObject& entry) {
-    if (entry.HasKey(L"id")) {
-        const int id=integer(entry.GetNamedNumber(L"id"),1,64);
-        if (!m.zones.contains(id) || m.zones.at(id).merged || (!m.autoZones && id<otherZone))
-            throw Invalid{L"找不到指定分区，请重新读取清单。"};
-        if (entry.HasKey(L"name") && m.ZoneTitle(id)!=entry.GetNamedString(L"name"))
-            throw Invalid{L"分区名称与编号不一致。"};
-        return id;
+std::wstring title(const winrt::hstring& text) {
+    const std::wstring name(text);
+    if (name.size()>36 || name.find_first_not_of(L" \u00a0\u3000")==name.npos ||
+        std::ranges::any_of(name,[](wchar_t c){return c<32 || c==127;}) ||
+        !WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,name.data(),int(name.size()),nullptr,0,nullptr,nullptr))
+        throw Invalid{L"分区名不能为空、包含控制字符或超过 36 个编码单元。"};
+    return name;
+}
+
+struct Edit {
+    JsonObject entry;
+    int id;
+    std::wstring name;
+};
+
+// 先对照原清单解释所有编号和名称。删除腾出的编号可以复用，但不能让同一计划
+// 中的第二条指令意外改到替代它的新分区，重命名也不改变后续条目的匹配对象。
+std::vector<Edit> prepare(Model& m,const JsonArray& entries) {
+    std::set<int> touched,removed;
+    std::map<std::wstring,bool> creating;
+    std::vector<Edit> edits;
+    for (const auto& item:entries) {
+        const auto entry=item.GetObject();
+        fields(entry,{L"id",L"name",L"create",L"rename",L"remove",L"merged",L"items",
+                      L"folded",L"sort",L"descending",L"bounds"});
+        int id{};
+        std::wstring name;
+        if (entry.HasKey(L"id")) {
+            id=integer(entry.GetNamedNumber(L"id"),1,64);
+            if (entry.HasKey(L"create")) throw Invalid{L"新建分区不能指定编号。"};
+            if (!m.zones.contains(id) || (!m.autoZones && id<otherZone))
+                throw Invalid{L"找不到可用的指定分区，请重新读取清单。"};
+            if (entry.HasKey(L"name") && m.ZoneTitle(id)!=entry.GetNamedString(L"name"))
+                throw Invalid{L"分区名称与编号不一致。"};
+            if (entry.HasKey(L"merged") && id>=otherZone)
+                throw Invalid{L"只能将前四个内置分类并入其他或恢复。"};
+            if (m.zones.at(id).merged && !entry.HasKey(L"merged"))
+                throw Invalid{L"请先恢复已合并的分区。"};
+            if (entry.HasKey(L"rename")) {
+                if (!m.autoZones && id==otherZone) throw Invalid{L"未分区不能改名。"};
+                name=title(entry.GetNamedString(L"rename"));
+            }
+        } else {
+            if (entry.HasKey(L"rename") || entry.HasKey(L"remove") || entry.HasKey(L"merged"))
+                throw Invalid{L"重命名、删除或合并分区时必须指定编号。"};
+            name=title(entry.GetNamedString(L"name"));
+            const bool create=entry.HasKey(L"create");
+            if (create && !entry.GetNamedBoolean(L"create")) throw Invalid{L"新建标记必须为真。"};
+            if (!create) for (const auto& [key,z]:m.zones) if (key>=firstCustom && z.title==name) {
+                if (id) throw Invalid{L"存在同名自定义分区，请使用编号。"};
+                id=key;
+            }
+            if (!id) {
+                const auto [it,unique]=creating.emplace(name,create);
+                if (!unique && !(create && it->second)) throw Invalid{L"请合并同名分区的修改。"};
+            }
+        }
+        if (id && !touched.insert(id).second) throw Invalid{L"请将同一分区的修改放在一条记录内。"};
+        if (entry.HasKey(L"remove")) {
+            fields(entry,{L"id",L"name",L"remove"});
+            if (id<firstCustom || !entry.GetNamedBoolean(L"remove"))
+                throw Invalid{L"删除标记必须为真且仅能删除自定义分区。"};
+            removed.insert(id);
+        } else {
+            if (edits.size()>=64) throw Invalid{L"分区已达上限。"};
+            edits.push_back({entry,id,std::move(name)});
+        }
     }
-    // 同一计划重复应用时复用同名的自定义分区。同名不唯一时必须使用编号。
-    const std::wstring name(entry.GetNamedString(L"name"));
-    if (std::ranges::any_of(name,[](wchar_t c){return c<32 || c==127;}))
-        throw Invalid{L"分区名不能包含控制字符。"};
-    int match{};
-    for (const auto& [id,z]:m.zones) if (id>=firstCustom && z.title==name) {
-        if (match) throw Invalid{L"存在同名自定义分区，请使用编号。"};
-        match=id;
+    // 和手动删除一样清除相关归类，包括暂时不在桌面的项目。文件系统始终不参与。
+    if (!removed.empty()) {
+        for (int id:removed) m.zones.erase(id);
+        std::erase_if(m.assigned,[&](const auto& pair){return removed.contains(pair.second);});
     }
-    if (match) return match;
-    if (const int id=m.AddZone(name)) return id;
-    throw Invalid{L"分区名无效或分区已达上限。"};
+    for (auto& edit:edits) {
+        if (!edit.id) {
+            edit.id=m.AddZone(std::move(edit.name));
+            if (!edit.id) throw Invalid{L"分区已达上限。"};
+        } else if (edit.entry.HasKey(L"rename")) m.zones.at(edit.id).title=std::move(edit.name);
+    }
+    return edits;
 }
 
 void patch(Model& m,const JsonObject& plan) {
+    fields(plan,{L"showZones",L"autoZones",L"zoneStyle",L"zoneCounts",L"foldAll",L"arrange",L"zones",L"unassign"});
     if (plan.HasKey(L"showZones")) m.showZones=plan.GetNamedBoolean(L"showZones");
     if (plan.HasKey(L"autoZones")) m.autoZones=plan.GetNamedBoolean(L"autoZones");
-    std::set<std::wstring_view> available;
-    for (const auto& file:m.files) available.insert(file.path);
+    if (plan.HasKey(L"zoneCounts")) m.zoneCounts=plan.GetNamedBoolean(L"zoneCounts");
+    if (plan.HasKey(L"zoneStyle")) {
+        const auto style=std::ranges::find(styles,plan.GetNamedString(L"zoneStyle"));
+        if (style==std::end(styles)) throw Invalid{L"分区外观无效。"};
+        m.zoneStyle=ZoneStyle(style-styles);
+    }
+    std::vector<Edit> edits;
+    if (plan.HasKey(L"zones")) edits=prepare(m,plan.GetNamedArray(L"zones"));
+    // 全局操作包含本次新建、已合并和已暂停的分区，单项设置可覆盖全局结果。
+    if (plan.HasKey(L"arrange")) {
+        if (!plan.GetNamedBoolean(L"arrange")) throw Invalid{L"自动排列标记必须为真。"};
+        m.Arrange();
+    }
+    if (plan.HasKey(L"foldAll")) {
+        const bool folded=plan.GetNamedBoolean(L"foldAll");
+        for (auto& [id,z]:m.zones) z.folded=folded;
+    }
+    // 按路径索引当前快照。批量移动时与手动归类使用同一规则，最后仅排序一次。
+    std::unordered_map<std::wstring_view,int> available;
+    if (plan.HasKey(L"unassign") || std::ranges::any_of(edits,[](const Edit& e){return e.entry.HasKey(L"items");})) {
+        available.reserve(m.files.size());
+        for (const auto& file:m.files) available.emplace(file.path,category(file));
+    }
     auto assign=[&](const JsonArray& items,int id) {
         for (const auto& item:items) {
             const std::wstring path(item.GetString());
             // 精确匹配快照中的完整路径，不展开通配符、相对路径、变量或外部链接。
-            if (path.size()>4080 || !available.erase(path))
+            const auto it=available.find(path);
+            if (path.size()>4080 || it==available.end())
                 throw Invalid{L"项目不在桌面清单中、路径过长或被重复指定。"};
-            if (id) m.assigned[path]=id;
-            else m.assigned.erase(path);
+            if (!id || id==it->second) m.assigned.erase(path);
+            else m.assigned.insert_or_assign(path,id);
+            available.erase(it);
         }
     };
     if (plan.HasKey(L"unassign")) assign(plan.GetNamedArray(L"unassign"),0);
-    std::set<int> touched;
-    if (plan.HasKey(L"zones")) for (const auto& item:plan.GetNamedArray(L"zones")) {
-        auto entry=item.GetObject();
-        fields(entry,{L"id",L"name",L"items",L"folded",L"sort",L"descending",L"bounds"});
-        const int id=resolveZone(m,entry);
-        if (!touched.insert(id).second) throw Invalid{L"请将同一分区的修改放在一条记录内。"};
+    for (const auto& edit:edits) {
+        const auto& entry=edit.entry;
+        const int id=edit.id;
         auto& z=m.zones.at(id);
+        if (entry.HasKey(L"merged")) z.merged=entry.GetNamedBoolean(L"merged");
         if (entry.HasKey(L"items")) {
-            if (id<firstCustom) throw Invalid{L"只能移入自定义分区，移出请使用取消归类字段。"};
+            if (z.merged) throw Invalid{L"不能将项目移入已合并的分区。"};
+            if (!m.autoZones && id==otherZone) throw Invalid{L"移回未分区请使用取消归类字段。"};
             assign(entry.GetNamedArray(L"items"),id);
         }
         if (entry.HasKey(L"folded")) z.folded=entry.GetNamedBoolean(L"folded");
@@ -177,6 +289,18 @@ void patch(Model& m,const JsonObject& plan) {
 }
 }
 
+JsonObject ZoneSnapshot(const Model& m) {
+    return JsonObject::Parse(snapshot(m));
+}
+
+void PatchZones(Model& m,const JsonObject& plan) {
+    try {
+        patch(m,plan);
+    } catch (const winrt::hresult_error&) {
+        throw Invalid{L"分区计划缺少必填字段或字段类型不正确。"};
+    }
+}
+
 Result Failure(int code,const wchar_t* message) {
     // 错误只使用程序内置文案，解析失败时也能返回可读结果。
     return {code,"{\"ok\":false,\"code\":"+std::to_string(code)+",\"error\":\""+winrt::to_string(message)+"\"}"};
@@ -186,9 +310,7 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
     try {
         if (op==Operation::List) {
             if (!bytes.empty()) return Failure(2,L"列出桌面时无需计划。");
-            auto result=snapshot(current,op);
-            if (result.size()>maxReplyBytes) return Failure(3,L"桌面清单过大。");
-            return {0,std::move(result)};
+            return {0,winrt::to_string(snapshot(current,&op))};
         }
         if (op!=Operation::Preview && op!=Operation::Apply) return Failure(2,L"未识别的操作。");
         if (bytes.starts_with("\xef\xbb\xbf")) bytes.remove_prefix(3);
@@ -196,19 +318,23 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
             !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),int(bytes.size()),nullptr,0))
             return Failure(3,L"请提供有效且大小不超过 1 兆字节的计划。");
         auto plan=JsonObject::Parse(winrt::to_hstring(bytes));
-        fields(plan,{L"version",L"ifRevision",L"showZones",L"autoZones",L"zones",L"unassign"});
         if (plan.GetNamedNumber(L"version")!=1) return Failure(3,L"计划版本应为 1。");
-        if (plan.HasKey(L"ifRevision") && plan.GetNamedString(L"ifRevision")!=revision(current))
-            return Failure(6,L"清单已变化，请重新读取并核对。");
+        plan.Remove(L"version");
+        if (plan.HasKey(L"ifRevision")) {
+            if (plan.GetNamedString(L"ifRevision")!=ZoneRevision(current))
+                return Failure(6,L"清单已变化，请重新读取并核对。");
+            plan.Remove(L"ifRevision");
+        }
         // 一次归类、一次落盘。保留其他模块尚未保存的偏好，失败时不触碰运行中的视图。
         Model next=current;
-        patch(next,plan);
-        auto result=snapshot(next,op);
-        if (result.size()>maxReplyBytes) return Failure(3,L"桌面清单过大。");
+        PatchZones(next,plan);
+        auto result=winrt::to_string(snapshot(next,&op));
         if (op==Operation::Apply) {
             if (!next.Save(settings)) return Failure(4,L"无法保存分区设置。");
             current.showZones=next.showZones;
             current.autoZones=next.autoZones;
+            current.zoneCounts=next.zoneCounts;
+            current.zoneStyle=next.zoneStyle;
             current.zones.swap(next.zones);
             current.assigned.swap(next.assigned);
         }
