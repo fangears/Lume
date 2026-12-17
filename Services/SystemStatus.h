@@ -16,7 +16,7 @@ struct SystemStatus {
     bool operator==(const SystemStatus&) const=default;
 };
 
-// 仅底部系统区可见时订阅设备状态。读取系统已有的连接信息，不发起网络探测。
+// 顶栏和底部系统区共用设备订阅。读取系统已有的连接信息，不发起网络探测。
 class StatusService {
 public:
     StatusService()=default;

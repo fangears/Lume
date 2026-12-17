@@ -14,6 +14,24 @@ int Layout::Hit(int x, int y) const {
     return -1;
 }
 
+Box Layout::QuickSettingsGroup(int index) const {
+    if (columns || size_t(index)>=buttons.size()) return {};
+    const auto action=buttons[index].action;
+    if (action!=Action::Network && action!=Action::Volume && action!=Action::Battery) return {};
+    const auto net=std::ranges::find(buttons,Action::Network,&Button::action);
+    if (net==buttons.end() || net+1==buttons.end() || net[1].action!=Action::Volume) return {};
+    Box group=net->box;
+    auto last=net+1;
+    if (last+1!=buttons.end() && last[1].action==Action::Battery) ++last;
+    if (buttons.begin()+index<net || buttons.begin()+index>last) return {};
+    for (auto item=net+1;item<=last;++item) {
+        const auto b=item->box;
+        if (b.x!=group.right() || b.y!=group.y || b.h!=group.h) return {};
+        group.w+=b.w;
+    }
+    return group;
+}
+
 void Model::PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked,bool reset) const {
     // 键盘焦点是全局的，留在台前的窗口则每屏独立。不要给失焦的屏幕伪造活动标志。
     for (auto& item:next) {
@@ -281,10 +299,13 @@ Layout Model::MenuBar() const {
     // 先收紧间隔，再把长日期缩成时间。保证宽度增加时能看到的应用不会反而变少。
     const int left=out.buttons.front().box.right()+(tight?0:12);
     const int control=tight?28:36,shortTime=tight?54:60;
-    // 百分比按三位数预留固定宽度。始终优先保留至少一个后台入口。
-    const bool iconOnly=power && spare<batteryFullWidth+(total?compact:0);
+    // 窄屏优先保留一个后台入口和电池，再依次补回音量、网络与电量百分比。
+    const int room=spare-(total?compact:0);
+    const int devices=std::clamp((room-(power?batteryIcon:0))/compact,0,2);
+    const int deviceWidth=devices*compact;
+    const bool iconOnly=power && room<deviceWidth+batteryFullWidth;
     const int batteryWidth=!power?0:iconOnly?batteryIcon:batteryFullWidth;
-    const int edge=width-(tight?5:8)-control-batteryWidth;
+    const int edge=width-(tight?5:8)-control-batteryWidth-deviceWidth;
     const int timeWidth=width>=500 && (edge-left-158)/compact>=total?158:shortTime;
     const int x=edge-timeWidth;
     const int available=std::max(0,x-left);
@@ -299,9 +320,11 @@ Layout Model::MenuBar() const {
         const auto item=visible[n];
         add(x-step*(count-n),step,Action::Tray,item,trayItems[item].tooltip);
     }
-    if (power) add(x,batteryWidth,Action::Battery,0,BatteryTip());
-    add(x+batteryWidth,control,Action::Control,0,L"控制中心");
-    add(x+batteryWidth+control,timeWidth,Action::Clock,0,L"日历");
+    if (devices==2) add(x,compact,Action::Network,0,StatusTip(Action::Network));
+    if (devices) add(x+deviceWidth-compact,compact,Action::Volume,0,StatusTip(Action::Volume));
+    if (power) add(x+deviceWidth,batteryWidth,Action::Battery,0,BatteryTip());
+    add(x+deviceWidth+batteryWidth,control,Action::Control,0,L"控制中心");
+    add(x+deviceWidth+batteryWidth+control,timeWidth,Action::Clock,0,L"日历");
     return out;
 }
 

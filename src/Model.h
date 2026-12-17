@@ -68,6 +68,7 @@ struct Layout {
     int offset{}, maxOffset{}, columns{}, zone{}, count{};
     bool collapsed{},rightRail{};
     int Hit(int x, int y) const;
+    Box QuickSettingsGroup(int index) const;
     POINT RailPosition(RECT band,int dpi,double shown=1.) const;
     bool operator==(const Layout&) const = default;
 };

@@ -202,14 +202,15 @@ struct StatusPainter {
         } else line(r,time,16);
         g.Restore(state);
     }
+    void highlight(Box r,bool down) const {
+        GraphicsPath path;
+        rounded(path,r.x+1.f,r.y+1.f,r.w-2.f,r.h-2.f,14.f);
+        SolidBrush fill(ink(down?49:31));
+        g.FillPath(&fill,&path);
+    }
     void draw(const Model& m,const Button& b,HICON logo,bool hot,bool down) const {
         const auto r=b.box;
-        if (hot || down) {
-            GraphicsPath path;
-            rounded(path,r.x+1.f,r.y+1.f,r.w-2.f,r.h-2.f,14.f);
-            SolidBrush fill(ink(down?49:31));
-            g.FillPath(&fill,&path);
-        }
+        if (hot || down) highlight(r,down);
         switch (b.action) {
         case Action::Windows: {
             const auto image=b.index>=0 && size_t(b.index)<m.windows.size()?m.windows[b.index].icon:nullptr;
@@ -270,11 +271,26 @@ bool DockGlass::ComposeStatus(RECT bounds,int dpi,const Model& m,const Layout& l
         for (int i=1;i<8;++i) total+=brightness(w_*i/8,h_/2);
         dockLight=total>7*137;
     }
+    const auto lightAt=[&](RECT r) {
+        if (m.StatusAtDock()) return dockLight;
+        return brightness(std::clamp<int>((r.left+r.right)/2,0,w_-1),
+                          std::clamp<int>((r.top+r.bottom)/2,0,h_-1))>133;
+    };
+    // 网络、音量和电量共用快速设置入口。单独刷新其中一项时也按完整组绘制，
+    // 由上面的裁剪区限制实际写入范围，避免高亮断开或在按钮交界处叠色。
+    const auto hot=layout.QuickSettingsGroup(pointer.hot);
+    const auto down=layout.QuickSettingsGroup(pointer.pressed);
+    if (hot.w || down.w) {
+        const auto group=down.w?down:hot;
+        painter.light=lightAt(group.pixels(dpi));
+        painter.highlight(group,down.w!=0);
+        if (hot.w) pointer.hot=-1;
+        if (down.w) pointer.pressed=-1;
+    }
     for (int i=0;i<int(layout.buttons.size());++i) {
         const auto& b=layout.buttons[i];
         const auto r=b.box.pixels(dpi);
         if (r.right<=left_ || r.left>=right_) continue;
-        const int x=std::clamp<int>((r.left+r.right)/2,0,w_-1),y=std::clamp<int>((r.top+r.bottom)/2,0,h_-1);
         if (b.action==Action::Clock) {
             // 日期横跨较宽，程序坞时钟又分两行，按文字所在区域选色，避开单个亮点和相邻图标的底色。
             unsigned total=0;
@@ -282,7 +298,7 @@ bool DockGlass::ComposeStatus(RECT bounds,int dpi,const Model& m,const Layout& l
                 total+=brightness(std::clamp<int>(r.left+(r.right-r.left)*ix/8,0,w_-1),
                                   std::clamp<int>(r.top+(r.bottom-r.top)*iy/4,0,h_-1));
             painter.light=total>21*121;
-        } else painter.light=m.StatusAtDock()?dockLight:brightness(x,y)>133;
+        } else painter.light=lightAt(r);
         painter.draw(m,b,logo,pointer.hot==i,pointer.pressed==i);
     }
     return true;

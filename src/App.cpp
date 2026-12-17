@@ -557,11 +557,9 @@ void App::SyncStatus() {
         trayDouble_=false;
         bluetoothMenu_.Cancel();
     }
-    if (previous==StatusLocation::Bottom) {
+    if (next==StatusLocation::Hidden) {
         statusService_.Stop();
         model_.status={};
-    }
-    if (next==StatusLocation::Hidden) {
         KillTimer(board_.hwnd,TrayStart);
         KillTimer(board_.hwnd,TrayRefresh);
         trayScheduled_=trayPending_=false;
@@ -572,9 +570,11 @@ void App::SyncStatus() {
         trayRead_=0;
     } else {
         // 迁移时保留已有托盘快照和订阅，避免窗口切换时图标短暂消失。
-        if (previous==StatusLocation::Hidden) SetTimer(board_.hwnd,TrayStart,100,nullptr);
+        if (previous==StatusLocation::Hidden) {
+            SetTimer(board_.hwnd,TrayStart,100,nullptr);
+            statusService_.Start(board_.hwnd,statusChanged);
+        }
         else if (trayPending_) UpdateTray();
-        if (next==StatusLocation::Bottom) statusService_.Start(board_.hwnd,statusChanged);
         UpdateBattery(BatteryState::Read());
     }
     ClockTick();
@@ -1157,7 +1157,7 @@ void App::RefreshIndicator(Action action) {
 }
 
 void App::UpdateStatus(SystemStatus next) {
-    if (closing_ || !model_.StatusAtDock() || model_.status==next) return;
+    if (closing_ || !model_.HasStatus() || model_.status==next) return;
     const auto before=std::exchange(model_.status,next);
     if (before.network!=next.network || before.bars!=next.bars) RefreshIndicator(Action::Network);
     if (before.bluetooth!=next.bluetooth) RefreshIndicator(Action::Bluetooth);
@@ -1331,7 +1331,7 @@ void App::Timer(UINT_PTR timer) {
     case TimeChanged:
         // 和分钟变化共用一次唤醒，兼容不发电量通知的驱动。
         if (model_.HasStatus()) UpdateBattery(BatteryState::Read());
-        if (model_.StatusAtDock()) statusService_.Refresh();
+        if (model_.HasStatus()) statusService_.Refresh();
         ClockTick();
         if (Clock::now()-started_<std::chrono::seconds(30)) break;
         [[fallthrough]];
@@ -1413,6 +1413,8 @@ void App::Timer(UINT_PTR timer) {
             if (b.tip.empty() || (b.action==Action::File && b.tip.size()<9)) return false;
             auto t=tooltip(board_.hwnd);
             tipText_=b.tip;
+            if (TraySurface(s.view) && (b.action==Action::Network || b.action==Action::Volume || b.action==Action::Battery))
+                tipText_+=L"  ·  单击打开快速设置，右键查看详细设置";
             if (b.action==Action::Mission && missionHotkeys_[0])
                 tipText_=L"调度中心  ·  "+model_.missionKeys[0].Label()+L"  ·  右键查看更多选项";
             t.lpszText=tipText_.data();

@@ -252,6 +252,7 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         add(TaskbarSettings,L"系统托盘设置");
     } else if (TraySurface(s.view) && action==Action::Control) {
         add(Control,L"打开控制中心");
+        add(QuickSettings,L"系统快速设置");
     } else if (TraySurface(s.view)) {
         if (action==Action::Battery && m.battery.Visible()) add(Open,L"电源和电池设置");
         if (action==Action::Bluetooth) add(Open,L"蓝牙和设备设置");

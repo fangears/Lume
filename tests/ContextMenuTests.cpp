@@ -161,7 +161,8 @@ void TestContextMenus() {
         int edge=0,trays=0;
         for (auto& b:bar.buttons) {
             expectMenu(b.action==Action::TrayMore || b.action==Action::Control || b.action==Action::Clock ||
-                       b.action==Action::Tray || b.action==Action::Windows);
+                       b.action==Action::Tray || b.action==Action::Windows ||
+                       b.action==Action::Network || b.action==Action::Volume);
             expectMenu(b.box.x>=edge && b.box.right()<=width);
             edge=b.box.right();
             if (b.action==Action::Tray) {
@@ -169,7 +170,7 @@ void TestContextMenus() {
                 ++trays;
             }
         }
-        const int capacity=(width-8-60-36-53)/24;
+        const int capacity=std::max(1,(width-8-60-36-53)/24-2);
         expectMenu(trays==(capacity>=12?12:capacity-1));
         expectMenu(trays>=previous && bar.count==12 && bar.maxOffset==12-trays);
         previous=trays;
@@ -205,7 +206,7 @@ void TestContextMenus() {
         expectMenu(first.offset==0 && last.offset==first.maxOffset && last.offset>0);
         expectMenu(first.buttons.size()==18 && last.buttons.back().index==10);
         many.trayItems.clear();
-        expectMenu(many.MenuBar().buttons.size()==3);
+        expectMenu(many.MenuBar().buttons.size()==5);
     }
     expectMenu(model.TrayWindow(2)==0 && model.TrayWindow(-1)==-1 && model.TrayWindow(3)==-1);
     auto check=[&](View view,Action action,int index,int zone,std::initializer_list<C> want) {
@@ -230,7 +231,7 @@ void TestContextMenus() {
     model.battery={};
     check(View::Calendar,Action::CalendarDay,20261213,0,{C::Today,C::DateSettings});
     check(View::MenuBar,Action::None,0,0,{C::Settings});
-    check(View::MenuBar,Action::Control,0,0,{C::Control});
+    check(View::MenuBar,Action::Control,0,0,{C::Control,C::QuickSettings});
     check(View::TrayPanel,Action::None,0,0,{});
     check(View::MenuBar,Action::Tray,1,0,{});
     check(View::MenuBar,Action::Tray,2,0,{});
@@ -242,7 +243,7 @@ void TestContextMenus() {
         expectMenu(items.empty());
         std::vector<int> extra;
         for (const auto& e:model.TrayPanel().buttons) extra.push_back(e.index);
-        expectMenu(extra==std::vector<int>{8,9,11,10});
+        expectMenu(extra==std::vector<int>{6,7,8,9,11,10});
         model.width=2560;
     }
     check(View::Control,Action::SystemBar,0,0,{C::RefreshTray,C::NativeTray,C::TaskbarSettings});
@@ -255,7 +256,7 @@ void TestContextMenus() {
     check(View::MenuBar,Action::None,0,0,{C::Settings,C::ReserveMenu});
     check(View::MenuBar,Action::Windows,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
     check(View::MenuBar,Action::Clock,0,0,{C::Clock,C::DateSettings});
-    check(View::MenuBar,Action::Control,0,0,{C::Control});
+    check(View::MenuBar,Action::Control,0,0,{C::Control,C::QuickSettings});
     check(View::MenuBar,Action::Tray,1,0,{});
     const auto direct=menu::Build(model,{View::Control,{{},Action::StageDisplays}});
     valid(direct);

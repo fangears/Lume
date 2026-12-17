@@ -79,7 +79,7 @@ inline constexpr Spec actions[]{
     {Verb::CalendarDate,L"calendar.select",L"选择日历日期，date 为八位整数，例如 20261217。",L"date"},
     {Verb::Control,L"control.open",L"打开控制中心。"},
     {Verb::HidePanels,L"panels.close",L"收起托盘、日历、下载和控制中心。"},
-    {Verb::System,L"system.open",L"打开系统入口。target 为 start、overview、trash、home、desktop、downloads、pictures、documents、network、bluetooth、volume、battery、date、taskbar 或 project。",L"target"},
+    {Verb::System,L"system.open",L"打开系统入口。target 为 quickSettings（系统快速设置）、start、overview、trash、home、desktop、downloads、pictures、documents、network、bluetooth、volume、battery、date、taskbar 或 project。",L"target"},
     {Verb::CheckUpdate,L"update.check",L"检查新版本，会连接项目发布服务。"},
     {Verb::CancelUpdate,L"update.cancel",L"取消更新。"},
     {Verb::InstallUpdate,L"update.install",L"打开应用原有的更新确认流程，可能重启微光。"},

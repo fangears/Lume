@@ -261,8 +261,14 @@ void App::Release(Surface& s,POINT p) {
         EndDrag();
         if (moved) return;
     }
-    if (s.view==View::MenuBar) RedrawButton(s,pressed);
-    else InvalidateRect(s.hwnd,nullptr,FALSE);
+    if (s.view==View::MenuBar) {
+        RedrawButton(s,pressed);
+        // 快速设置是一个点击区域，在相邻图标之间轻微移动松手仍可打开。
+        if (pressed!=i) {
+            const auto group=s.layout.QuickSettingsGroup(pressed);
+            if (group.w && s.layout.QuickSettingsGroup(i)==group) i=pressed;
+        }
+    } else InvalidateRect(s.hwnd,nullptr,FALSE);
     if (s.view==View::Rail && s.layout.collapsed) {ToggleRail(s);return;}
     if (i<0 || pressed!=i || i>=static_cast<int>(s.layout.buttons.size())) return;
     auto button=s.layout.buttons[i];

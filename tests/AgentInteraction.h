@@ -78,6 +78,10 @@ void PanelTest::agentInteraction() {
     client.call(L"--agent-action",R"({"version":1,"action":"settings.open","page":"unknown"})",3);
     client.call(L"--agent-action",R"({"version":1,"action":"app.quit","unexpected":1})",3);
     client.call(L"--agent-action",R"({"version":1,"action":"system.open","target":"C:\\unlisted.exe"})",3);
+    client.call(L"--agent-action",R"({"version":1,"action":"system.open","target":"quickSettings"})");
+    expect(launched==L"ms-actioncenter:controlcenter/true");
+    client.call(L"--agent-action",R"({"version":1,"action":"system.open","target":"volume"})");
+    expect(launched==L"ms-settings:sound");
     client.call(L"--agent-action",R"({"version":1,"action":"window.close","window":"unknown"})",3);
     client.call(L"--agent-action",R"({"version":1,"action":"tray.click","tray":"unknown"})",3);
     client.call(L"--agent-action",R"({"version":1,"action":"stage.page","index":0,"offset":0})",3);

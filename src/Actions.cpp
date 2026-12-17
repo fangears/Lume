@@ -14,14 +14,17 @@ namespace lume {
 namespace {
 constexpr UINT filesReady=WM_APP+5,showNameInput=WM_APP+21;
 
-void launch(HWND hwnd, const std::wstring& path) {
+bool tryLaunch(HWND hwnd,const wchar_t* path) {
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof(info);
     info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_ASYNCOK;
     info.hwnd = hwnd;
-    info.lpFile = path.c_str();
+    info.lpFile = path;
     info.nShow = SW_SHOWNORMAL;
-    if (path.empty() || !ShellExecuteExW(&info)) {
+    return path && *path && ShellExecuteExW(&info);
+}
+void launch(HWND hwnd, const std::wstring& path) {
+    if (!tryLaunch(hwnd,path.c_str())) {
         NOTIFYICONDATAW data{sizeof(data)};
         data.hWnd = hwnd;
         data.uID = 1;
@@ -313,6 +316,39 @@ bool App::ShowNativeTray() {
     HideDock(dock_);
     SetTimer(board_.hwnd,TrayHide,8500,nullptr);
     return true;
+}
+
+bool App::OpenQuickSettings() {
+    if (closing_) return false;
+    TrayPanel(false);
+    Calendar(false);
+    Control(false);
+    StackDownloads(false);
+    if (active_) Board(false);
+    // 交给系统面板管理亮度、音量和无线设备，不模拟按键，也不改变任务栏接管状态。
+    if (tryLaunch(board_.hwnd,L"ms-actioncenter:controlcenter/true") ||
+        tryLaunch(board_.hwnd,L"ms-controlcenter:")) return true;
+    NotifyProblem(L"无法打开系统快速设置。可右击状态图标进入相应设置。");
+    return false;
+}
+
+bool App::OpenDeviceSettings(Action action) {
+    const wchar_t* uri{};
+    switch (action) {
+    case Action::Network: uri=L"ms-settings:network-status";break;
+    case Action::Volume: uri=L"ms-settings:sound";break;
+    case Action::Bluetooth: uri=L"ms-settings:bluetooth";break;
+    case Action::Battery:
+        if (!model_.battery.Visible()) return false;
+        uri=L"ms-settings:powersleep";break;
+    default: return false;
+    }
+    TrayPanel(false);
+    Control(false);
+    if (active_) Board(false);
+    if (tryLaunch(board_.hwnd,uri)) return true;
+    NotifyProblem(L"无法打开系统设备设置。");
+    return false;
 }
 
 void App::TrayPanel(bool show,int offset) {
@@ -649,7 +685,12 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         Board(false);
         reveal(selected);break;
     }
-    case C::Open: Fire(*source,b);break;
+    case C::Open:
+        if (TraySurface(source->view) && (b.action==Action::Network || b.action==Action::Volume ||
+            b.action==Action::Bluetooth || b.action==Action::Battery)) OpenDeviceSettings(b.action);
+        else Fire(*source,b);
+        break;
+    case C::QuickSettings: OpenQuickSettings();break;
     case C::Automatic: model_.Assign(model_.files[b.index].path,0);Changed();break;
     case C::Group: SwitchTo(*source,b.index,b.box,true);break;
     case C::Separate: stage_.Separate(apps[b.index],space_.id);RefreshWindows();break;
@@ -886,15 +927,9 @@ void App::Fire(Surface& s,Button button) {
         TrayPanel(!trayPanel_.hwnd || !IsWindowVisible(trayPanel_.hwnd));
         break;
     case Action::Clock: Flyout();break;
-    case Action::Network: case Action::Bluetooth: case Action::Volume: case Action::Battery:
-        if (button.action!=Action::Battery || model_.battery.Visible()) {
-            TrayPanel(false);
-            Control(false);
-            if (active_) Board(false);
-            launch(board_.hwnd,button.action==Action::Network?L"ms-settings:network-status":
-                button.action==Action::Bluetooth?L"ms-settings:bluetooth":
-                button.action==Action::Volume?L"ms-settings:sound":L"ms-settings:powersleep");
-        }
+    case Action::Bluetooth: OpenDeviceSettings(button.action);break;
+    case Action::Network: case Action::Volume: case Action::Battery:
+        if (button.action!=Action::Battery || model_.battery.Visible()) OpenQuickSettings();
         break;
     case Action::Today:
         GetLocalTime(&model_.calendarDate);

@@ -158,7 +158,7 @@ JsonObject AgentRuntime::Inspect() const {
         devices.SetNamedValue(L"plugged",Boolean(m.battery.plugged));
         devices.SetNamedValue(L"charging",Boolean(m.battery.charging));
     }
-    if (m.StatusAtDock()) {
+    if (m.HasStatus()) {
         devices.SetNamedValue(L"network",Text(m.StatusTip(Action::Network)));
         devices.SetNamedValue(L"bluetooth",Text(m.StatusTip(Action::Bluetooth)));
         if (m.status.volume>=0) {

@@ -58,10 +58,13 @@ bool AgentRuntime::OpenSystem(const std::wstring& target) {
     if (target==L"date") return open(host,L"ms-settings:dateandtime");
     if (target==L"taskbar") return open(host,L"ms-settings:taskbar");
     if (target==L"project") return open(host,L"https://github.com/fangears/Lume");
-    if (target==L"battery" && !app.model_.battery.Visible()) return false;
+    if (target==L"quickSettings") return app.OpenQuickSettings();
+    if (target==L"network") return app.OpenDeviceSettings(Action::Network);
+    if (target==L"bluetooth") return app.OpenDeviceSettings(Action::Bluetooth);
+    if (target==L"volume") return app.OpenDeviceSettings(Action::Volume);
+    if (target==L"battery") return app.OpenDeviceSettings(Action::Battery);
     struct Link {const wchar_t* name;Action action;};
-    constexpr Link links[]={{L"network",Action::Network},{L"bluetooth",Action::Bluetooth},{L"volume",Action::Volume},
-        {L"battery",Action::Battery},{L"start",Action::Start},{L"overview",Action::Overview},{L"trash",Action::Trash}};
+    constexpr Link links[]={{L"start",Action::Start},{L"overview",Action::Overview},{L"trash",Action::Trash}};
     for (const auto& link:links) if (target==link.name) {
         app.Fire(app.dock_,{{},link.action});
         return true;

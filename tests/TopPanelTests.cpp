@@ -52,7 +52,7 @@ void batteryStatus() {
     verify(read(100,BATTERY_FLAG_CHARGING,AC_LINE_ONLINE)==BatteryState{100,true});
     verify(read(19,BATTERY_FLAG_CHARGING,AC_LINE_OFFLINE,1)==BatteryState{19,false,false,true});
     Model m;
-    verify(m.BatteryTip().empty() && m.MenuBar().buttons.size()==3);
+    verify(m.BatteryTip().empty() && m.MenuBar().buttons.size()==5);
     m.battery=read(74,BATTERY_FLAG_HIGH,AC_LINE_ONLINE);
     verify(m.BatteryTip().find(L"未充电")!=std::wstring::npos);
     m.battery=read(100,0,AC_LINE_ONLINE);
@@ -80,7 +80,7 @@ void batteryStatus() {
             l.bounds.y=0;
             validate(m,l);
             const auto power=button(l,Action::Battery).box;
-            verify(power.w==76 || (power.w==36 && w<257));
+            verify(power.w==76 || (power.w==36 && w<305));
             verify(power.w>=lastPowerWidth);
             lastPowerWidth=power.w;
             verify(power.right()==button(l,Action::Control).box.x);
@@ -91,7 +91,10 @@ void batteryStatus() {
             verify(std::ranges::count(l.buttons,Action::TrayMore,&Button::action)==(visible<total));
             const auto more=m.TrayPanel();
             verify(visible+more.count==total);
-            if (w>=233+24*total) verify(visible==total && power.w==76);
+            if (w>=281+24*total) verify(visible==total && power.w==76);
+            const auto group=l.QuickSettingsGroup(int(&button(l,Action::Battery)-l.buttons.data()));
+            if (w>=265) verify(group.x==button(l,Action::Network).box.x && group.right()==power.right());
+            verify(!l.QuickSettingsGroup(-1).w && !l.QuickSettingsGroup(int(l.buttons.size())).w);
         }
     }
 }
@@ -127,6 +130,15 @@ void bottomStatus() {
             verify(button(extra,Action::Control).tip==L"控制中心");
             verify(bar.bounds.right()<=m.width && bar.bounds.x>m.DockWidth());
             verify(button(bar,Action::Clock).box.right()>=bar.bounds.w-10);
+            for (int i=0;i<int(bar.buttons.size());++i) {
+                const auto action=bar.buttons[i].action;
+                const bool joined=action==Action::Network || action==Action::Volume || action==Action::Battery;
+                const auto group=bar.QuickSettingsGroup(i);
+                verify(bool(group.w)==(width>=720 && joined));
+                if (group.w) verify(group.x==button(bar,Action::Network).box.x &&
+                    group.right()==button(bar,battery?Action::Battery:Action::Volume).box.right());
+            }
+            for (int i=0;i<int(extra.buttons.size());++i) verify(!extra.QuickSettingsGroup(i).w);
             for (auto action:{Action::Bluetooth,Action::Volume,Action::Network,Action::Battery}) {
                 const auto visible=std::ranges::count(bar.buttons,action,&Button::action);
                 const auto hidden=std::ranges::count(extra.buttons,action,&Button::action);

@@ -283,6 +283,8 @@ private:
     bool UseTray(int index,TrayGesture gesture=TrayGesture::Click,const Surface* source=nullptr);
     void TrayPanel(bool show,int offset=0);
     bool ShowNativeTray();
+    bool OpenQuickSettings();
+    bool OpenDeviceSettings(Action);
     void Menu(POINT at,Surface* source=nullptr,int index=-1,bool taskMenu=false,
               std::span<const TaskbarDocument> documents={});
     menu::TaskStyle* taskStyle_{};

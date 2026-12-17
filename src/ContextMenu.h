@@ -10,7 +10,7 @@ enum class Command {
     ZoneActions, ZoneSettings, RestoreCategory, SortBy, SortDirection,
     Personal, Downloads, Pictures, Documents, OpenDesktop, Trash, Recent, Start,
     ToggleRail, ToggleStage, ReserveMenu, ReserveScreen, PositionMenu, PositionAuto, PositionLeft, PositionRight,
-    Control, Settings, Exit, Clock, DateSettings, Today, TaskbarSettings,
+    Control, QuickSettings, Settings, Exit, Clock, DateSettings, Today, TaskbarSettings,
     SystemBar, Background, Overflow, RefreshTray, NativeTray, Pin, Unpin, MissionSettings, HideMission
 };
 struct Entry {

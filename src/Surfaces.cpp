@@ -25,7 +25,8 @@ bool App::PresentStatus(const RECT* dirty) {
 
 void App::RedrawButton(Surface& s,int index) {
     if (index<0 || size_t(index)>=s.layout.buttons.size()) return;
-    const auto r=s.layout.buttons[index].box.pixels(s.Scale(dpi_));
+    const auto group=s.view==View::MenuBar?s.layout.QuickSettingsGroup(index):Box{};
+    const auto r=(group.w?group:s.layout.buttons[index].box).pixels(s.Scale(dpi_));
     if (s.view==View::MenuBar) PresentStatus(&r);
     else InvalidateRect(s.hwnd,&r,FALSE);
 }

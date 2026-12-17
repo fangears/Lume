@@ -44,9 +44,10 @@ std::wstring InspectFileRename(HWND,const std::wstring& path,RECT label,int dpi,
 }
 bool requestedName{};
 std::wstring launched;
+bool rejectFirstPanel{};
 BOOL InspectLaunch(SHELLEXECUTEINFOW* info) {
     launched=info->lpFile?info->lpFile:L"";
-    return TRUE;
+    return !(rejectFirstPanel && launched==L"ms-actioncenter:controlcenter/true");
 }
 INT_PTR InspectNameDialog(HINSTANCE,LPCWSTR resource,HWND,DLGPROC,LPARAM input) {
     requestedName=resource==MAKEINTRESOURCEW(101) && input!=0;
@@ -672,7 +673,9 @@ struct PanelTest {
         app.Dispatch(bar,WM_LBUTTONDOWN,MK_LBUTTON,at);
         expect(bar.glass.submitted_);
         app.UpdateBattery({75,true,true});
-        const auto dirty=b.box.pixels(app.dpi_);
+        const auto group=bar.layout.QuickSettingsGroup(index);
+        expect(group.w>b.box.w && group.right()==b.box.right());
+        const auto dirty=group.pixels(app.dpi_);
         partial(dirty);
         expect(bar.pointer.pressed==index && b.tip.find(L"75%")!=std::wstring::npos);
         const auto paints=app.paints_;
@@ -680,12 +683,46 @@ struct PanelTest {
         expect(app.paints_==paints);
         launched.clear();
         app.Dispatch(bar,WM_LBUTTONUP,0,at);
-        expect(launched==L"ms-settings:powersleep");
+        expect(launched==L"ms-actioncenter:controlcenter/true");
         launched.clear();
         choosePath={L"电源和电池设置"};
         app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,at);
         app.Dispatch(bar,WM_RBUTTONUP,0,at);
         expect(launched==L"ms-settings:powersleep" && popupLabels==choosePath);
+        choosePath.clear();
+        for (const auto action:{Action::Network,Action::Volume}) {
+            const auto item=std::ranges::find(bar.layout.buttons,action,&Button::action);
+            expect(item!=bar.layout.buttons.end());
+            const auto pos=point(*item);
+            launched.clear();
+            click(bar,action);
+            expect(launched==L"ms-actioncenter:controlcenter/true");
+            choosePath={action==Action::Network?L"网络和互联网设置":L"声音设置"};
+            app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,pos);
+            app.Dispatch(bar,WM_RBUTTONUP,0,pos);
+            expect(launched==(action==Action::Network?L"ms-settings:network-status":L"ms-settings:sound"));
+            choosePath.clear();
+        }
+        rejectFirstPanel=true;
+        click(bar,Action::Volume);
+        expect(launched==L"ms-controlcenter:");
+        rejectFirstPanel=false;
+        const auto volume=std::ranges::find(bar.layout.buttons,Action::Volume,&Button::action);
+        expect(volume!=bar.layout.buttons.end());
+        app.Dispatch(bar,WM_LBUTTONDOWN,MK_LBUTTON,point(*volume));
+        app.Dispatch(bar,WM_LBUTTONUP,0,at);
+        expect(launched==L"ms-actioncenter:controlcenter/true");
+        launched.clear();
+        const auto more=std::ranges::find(bar.layout.buttons,Action::Control,&Button::action);
+        expect(more!=bar.layout.buttons.end());
+        choosePath={L"系统快速设置"};
+        const auto control=point(*more);
+        app.Dispatch(bar,WM_LBUTTONDOWN,MK_LBUTTON,at);
+        app.Dispatch(bar,WM_LBUTTONUP,0,control);
+        expect(launched.empty() && !IsWindowVisible(app.control_.hwnd));
+        app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,control);
+        app.Dispatch(bar,WM_RBUTTONUP,0,control);
+        expect(launched==L"ms-actioncenter:controlcenter/true");
         choosePath.clear();
         app.ClockTick();
         const auto clock=std::ranges::find(bar.layout.buttons,Action::Clock,&Button::action);
@@ -746,7 +783,16 @@ struct PanelTest {
                 app.UpdateBattery({m.battery.percent==20?82:20});
                 expect(button->tip!=oldTip && target.pointer.pressed==button-buttons.begin());
                 app.Dispatch(target,WM_LBUTTONUP,0,pos);
+                expect(launched==(action==Action::Bluetooth?path:L"ms-actioncenter:controlcenter/true") &&
+                       !IsWindowVisible(tray.hwnd));
+                if (folded) click(bar,Action::TrayMore);
+                choosePath={action==Action::Bluetooth?L"蓝牙和设备设置":action==Action::Network?
+                    L"网络和互联网设置":action==Action::Volume?L"声音设置":L"电源和电池设置"};
+                launched.clear();
+                app.Dispatch(target,WM_RBUTTONDOWN,MK_RBUTTON,pos);
+                app.Dispatch(target,WM_RBUTTONUP,0,pos);
                 expect(launched==path && !IsWindowVisible(tray.hwnd));
+                choosePath.clear();
             }
         }
         m.width=960;
@@ -928,7 +974,7 @@ struct PanelTest {
         gestures(bar);
         expect(std::ranges::none_of(bar.layout.buttons,[](const Button& b){return b.action==Action::TrayMore;}));
         app.model_.trayItems.assign(12,item);
-        app.model_.width=373;
+        app.model_.width=421;
         app.Position(bar,app.model_.MenuBar(),true);
         click(bar,Action::TrayMore);
         auto& extra=app.trayPanel_;
