@@ -141,7 +141,13 @@ void run() {
     startup.Observe();
     require(!startup.Pending() && startup.confirmed==2 && !startup.unconfirmed && !startup.superseded);
     windows.refresh(stage);
-    require(items[0].stageParked && items[1].stageParked && !items[3].stageParked);
+    require(items[0].stageParked && items[1].stageParked && items[3].stageParked);
+    // 启动后重新展开再手动最小化，回到程序坞，不能被同应用的切换带回前台。
+    ShowWindow(manual,SW_SHOWNOACTIVATE);
+    windows.refresh(stage);
+    ShowWindow(manual,SW_SHOWMINNOACTIVE);
+    windows.refresh(stage);
+    require(!items[3].stageParked);
     auto choose=[&](int i,bool single) {
         windows.refresh(stage);
         stage.Select(items[i],items,desktop,single);
@@ -216,6 +222,43 @@ void run() {
     windows.refresh(stage);
     require(!reveal.Toggle(std::span(items).first(4),desktop));
     windows.check(0b10000);
+}
+
+void startupMinimized() {
+    Windows windows;
+    focus=windows.add(L"explorer.exe",32,52);
+    const auto second=windows.add(L"explorer.exe",72,92);
+    const auto third=windows.add(L"explorer.exe",102,122);
+    remote=windows.add(L"remote.exe",190,140);
+    const auto tool=windows.add(L"tool.exe",130,120);
+    SetWindowLongPtrW(tool,GWL_EXSTYLE,WS_EX_TOOLWINDOW);
+    for (const auto h:{second,third,remote,tool}) ShowWindow(h,SW_SHOWMINNOACTIVE);
+    auto& items=windows.items;
+    StageManager stage;
+    StageManager::DesktopResults startup;
+    auto prepare=[&] {
+        stage.SetEnabled(true);
+        windows.refresh(stage);
+        require(stage.Prepare(items,desktop,focus,startup) && !startup.submitted && !startup.Pending());
+        windows.refresh(stage);
+        require(!items[0].stageParked && items[1].stageParked && items[2].stageParked &&
+                !items[3].stageParked && !items[4].stageParked);
+        stage.Focus(items,focus,desktop,foreground);
+        windows.check(1);
+    };
+    prepare();
+    stage.SetEnabled(false);
+    windows.check(1);
+    // 显式选择整组才展开启动时已经最小化的同应用窗口。
+    prepare();
+    stage.Select(items[1],items,desktop,false);
+    ShowWindow(second,SW_SHOWNOACTIVATE);
+    windows.check(0b00111);
+    windows.refresh(stage);
+    require(!items[1].stageParked && !items[2].stageParked);
+    stage.SetEnabled(false);
+    windows.check(0b00111);
+    remote=nullptr;
 }
 
 void traySwitch() {
@@ -499,7 +542,7 @@ int main(int argc,char** argv) {
     const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
-    try {fixture::run();fixture::traySwitch();fixture::rapidFolders();fixture::settingsLifecycle(name);}
+    try {fixture::run();fixture::startupMinimized();fixture::traySwitch();fixture::rapidFolders();fixture::settingsLifecycle(name);}
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetThreadDesktop(previous);
     CloseDesktop(desktop);

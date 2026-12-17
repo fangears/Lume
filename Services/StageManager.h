@@ -42,7 +42,7 @@ public:
     StageManager();
     ~StageManager();
     void SetEnabled(bool enabled);
-    // 首次接管保留每屏原有的前台应用，先确认其余普通窗口是否已经收起。
+    // 首次接管保留每屏前台，已最小化的普通窗口优先由侧栏展示，退出时不自动展开。
     bool Prepare(std::span<const WindowItem> items,const GUID& desktop,HWND foreground,DesktopResults& results);
     bool Enabled() const;
     // 托盘操作可能先显示临时窗口，再异步激活主窗口。只记住操作前各屏的前台。

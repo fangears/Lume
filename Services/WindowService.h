@@ -35,7 +35,7 @@ struct WindowItem {
     std::wstring appId; // 仅保存系统确认的包应用身份，不从窗口名称推断。
     GUID desktopId{};
     int desktopIndex{}; // 其他虚拟桌面的实际序号从 1 开始，当前桌面为 0。
-    bool stageParked{}; // 仅本次台前调度主动收起，手动最小化留给程序坞。
+    bool stageParked{}; // 由台前调度收起或在启动时接入，运行期间手动最小化仍留给程序坞。
     bool isSettings{};
     bool operator==(const WindowItem&) const = default;
 };

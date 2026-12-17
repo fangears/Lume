@@ -49,6 +49,7 @@ struct Parked {
     Phase phase{Minimizing};
     unsigned outstanding{phase==Minimized?0u:1u};
     bool lastIconic{phase!=Minimizing};
+    bool inherited{}; // 启动前已经最小化，只代管入口，不能在退出时替用户展开。
 
     // 还原与主程序的还原检查保留同样的时间，允许抵消忙碌窗口尚未执行的命令。
     // 收起仍只在最初的 100 毫秒用于动画，确认最小化后不再重复提交。
@@ -283,7 +284,8 @@ struct StageManager::State {
     ~State() {
         Prune();
         for (const auto& [window, record] : parked) {
-            if (record.phase != Parked::Restoring && CanRestore(window, record)) Restore(window, record);
+            if (!record.inherited && record.phase!=Parked::Restoring && CanRestore(window,record))
+                Restore(window,record);
         }
     }
 };
@@ -304,6 +306,18 @@ bool StageManager::Prepare(std::span<const WindowItem> items,const GUID& desktop
     auto& state=*state_;
     std::unordered_map<HMONITOR,const WindowItem*> leads;
     for (const auto& item:items) {
+        if (item.isMinimized && item.monitor && item.handle!=foreground) {
+            // 仅启动时接入本桌面的普通窗口。无需投递最小化消息，也不算作待确认的收窗。
+            const Scope scope{item.monitor,desktop};
+            const auto thread=ThreadOf(item.handle,item.processId);
+            if (thread && Ordinary(item.handle) && state.InScope(item.handle,scope,true) &&
+                IsIconic(item.handle) && ThreadOf(item.handle,item.processId)==thread) {
+                Parked existing{item.processId,thread,scope,0,Parked::Minimized};
+                existing.inherited=true;
+                state.parked.try_emplace(item.handle,existing);
+            }
+            continue;
+        }
         if (!item.isMinimized && item.monitor && (item.isActive || item.stillOnStage))
             leads.try_emplace(item.monitor,&item);
     }
@@ -559,7 +573,7 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
             const auto held = state.parked.find(window);
             const bool ours = held != state.parked.end() && held->second.scope == scope &&
                               held->second.pid==item.processId;
-            if (ours && held->second.phase != Parked::Restoring) {
+            if (ours && !held->second.inherited && held->second.phase != Parked::Restoring) {
                 if (window == target) {
                     CancelPendingMinimize(item,desktop);
                 }
