@@ -142,8 +142,8 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi) {
     }
     rows.clear();
     groups.clear();
-    // 低高度时缩小导航间距，给底部项目链接保留独立的点击区域。
-    const int navTop=std::clamp(height-295,70,92);
+    // 常规和最小窗口保留首项的原位置，优先压缩各项间距。极矮屏再向上让出空间。
+    const int navTop=std::clamp(height-55-pageCount*36,70,92);
     const int navStep=std::clamp((height-navTop-55)/pageCount,29,45);
     for (int i=0;i<pageCount;++i)
         rows.push_back({{10,navTop+i*navStep,sidebar-20,navStep-5},Option::Navigate,i,names[i],{},i==int(page)});

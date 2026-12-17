@@ -170,16 +170,24 @@ void preferences() {
     using Opt=SettingsView::Option;
     Model m;
     SettingsView v;
+    v.agent.command=SettingsAgent::HelpCommand(LR"(D:\我的应用\微光桌面\Lume.exe)");
     m.stageDisplays={{nullptr,4,L"主屏"},{nullptr,5,L"屏幕 2"}};
     verify(m.ToggleReserve(1));
     for (const bool enabled:{false,true}) {
         m.stageMode=m.showZones=m.hideTaskbar=enabled;
-        for (auto page:{Page::Dock,Page::Stage,Page::Zones,Page::Mission}) {
+        for (auto page:{Page::Dock,Page::Stage,Page::Zones,Page::Mission,Page::Agent}) {
             v.page=page;
             for (int width:{480,609,610,761,762,824,1280}) for (int height:{370,480,540,589,610,900}) {
                 v.Arrange(m,width,height);
                 verify(v.groups.size()==2 && v.groups[0].area.bottom()<v.groups[1].area.y);
                 verify(v.rows[static_cast<int>(page)].checked);
+                if (page==Page::Agent) {
+                    const auto& copy=v.rows[SettingsView::navCount];
+                    verify(copy.enabled && copy.option==Opt::CopyAgentPrompt);
+                    std::wstring command;
+                    for (const auto& line:v.agentLines) command+=line;
+                    verify(command==v.agent.command);
+                }
                 const auto& project=v.rows[SettingsView::pageCount];
                 verify(project.option==Opt::Project && project.enabled && !project.checked);
                 verify(project.area.y>v.rows[int(Page::Updates)].area.bottom() && project.area.bottom()==height-12);
@@ -296,6 +304,11 @@ void preferences() {
     verify(v.limit>0 && v.Scroll(5000) && v.scroll==v.limit);
     verify(v.Scrollbar().bottom()==v.height-4);
     verify(v.Hit({34,111})==0);
+    for (int i=0;i<SettingsView::pageCount;++i) {
+        const auto area=v.rows[i].area;
+        verify(area.h>=30 && v.Hit({34,area.y+area.h/2})==i);
+        verify(area.bottom()<v.rows[i+1].area.y && v.Hit({34,area.bottom()})==-1);
+    }
     verify(v.Focus(static_cast<int>(v.rows.size())-1));
     m.stageDisplays.resize(2);
     m.stageMode=false;
