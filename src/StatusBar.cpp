@@ -3,6 +3,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <cmath>
 
 namespace lume {
 namespace {
@@ -21,6 +22,7 @@ void rounded(GraphicsPath& path,REAL x,REAL y,REAL w,REAL h,REAL d) {
 struct StatusPainter {
     Graphics& g;
     FontCache& cache;
+    int dpi;
     bool clear{},light{};
     Color ink(BYTE alpha=255) const {return Color((ARGB(alpha)<<24)|(light?0x101a28:0xf9fbff));}
     Color opposite(BYTE alpha=255) const {return Color((ARGB(alpha)<<24)|(light?0xf6f9ff:0x131a24));}
@@ -161,21 +163,44 @@ struct StatusPainter {
         GetLocalTime(&t);
         wchar_t date[32]{},time[8]{};
         swprintf_s(time,L"%02u:%02u",t.wHour,t.wMinute);
+        // 图标使用的半像素偏移会把细笔画分摊到相邻像素。时钟按屏幕实际像素
+        // 量字和定位，保留灰阶抗锯齿，避免在半透明底板上产生彩色边缘。
+        const auto state=g.Save();
+        g.ResetTransform();
+        g.SetPixelOffsetMode(PixelOffsetModeNone);
+        g.SetTextContrast(2);
+        const auto clip=r.pixels(dpi);
+        g.SetClip(Rect(clip.left,clip.top,clip.right-clip.left,clip.bottom-clip.top),CombineModeIntersect);
+        StringFormat format(StringFormat::GenericTypographic());
+        format.SetFormatFlags(format.GetFormatFlags()|StringFormatFlagsNoWrap);
+        SolidBrush color(Color(light?0xff091321:0xffffffff));
+        const auto line=[&](Box area,const wchar_t* value,int size,const wchar_t* family=L"Segoe UI Semibold") {
+            const auto box=area.pixels(dpi);
+            Font font(family,REAL(MulDiv(size,dpi,96)),FontStyleRegular,UnitPixel);
+            RectF bounds{};
+            g.MeasureString(value,-1,&font,PointF{},&format,&bounds);
+            const PointF at(std::round((box.left+box.right-bounds.Width)*.5f-bounds.X),
+                            std::round((box.top+box.bottom-bounds.Height)*.5f-bounds.Y));
+            if (clear) {
+                SolidBrush shadow(opposite(180));
+                g.DrawString(value,-1,&font,PointF(at.X,at.Y+1.f),&format,&shadow);
+            }
+            g.DrawString(value,-1,&font,at,&format,&color);
+        };
         if (bottom) {
             const bool twoLines=r.h>=40;
-            text({r.x,r.y-(twoLines?9:0),r.w,r.h},time,twoLines?15.f:13.f,L"Segoe UI Semibold");
+            line({r.x,r.y-(twoLines?9:0),r.w,r.h},time,twoLines?16:14);
             if (twoLines) {
                 if (r.w>=76) swprintf_s(date,L"%u/%u/%u",t.wYear,t.wMonth,t.wDay);
                 else swprintf_s(date,L"%u/%u",t.wMonth,t.wDay);
-                text({r.x,r.y+10,r.w,r.h},date,12);
+                line({r.x,r.y+10,r.w,r.h},date,13);
             }
-            return;
-        }
-        if (r.w>100) {
-            swprintf_s(date,L"%u月%u日  周%lc",t.wMonth,t.wDay,L"日一二三四五六"[t.wDayOfWeek]);
-            text({r.x+1,r.y,r.w-57,r.h},date,13,L"Microsoft YaHei UI");
-        }
-        text(r.w<60?r:Box{r.right()-57,r.y,51,r.h},time,15,L"Segoe UI Semibold");
+        } else if (r.w>100) {
+            swprintf_s(date,L"%u月%u日 周%lc",t.wMonth,t.wDay,L"日一二三四五六"[t.wDayOfWeek]);
+            line({r.x+1,r.y,r.w-57,r.h},date,14,L"Microsoft YaHei UI");
+            line({r.right()-57,r.y,51,r.h},time,16);
+        } else line(r,time,16);
+        g.Restore(state);
     }
     void draw(const Model& m,const Button& b,HICON logo,bool hot,bool down) const {
         const auto r=b.box;
@@ -213,7 +238,7 @@ void configure(Graphics& g,int dpi) {
 void PaintTray(HDC dc,int dpi,const Model& m,const Layout& layout,PointerState pointer,FontCache& fonts) {
     Graphics g(dc);
     configure(g,dpi);
-    StatusPainter painter{g,fonts};
+    StatusPainter painter{g,fonts,dpi};
     for (int i=0;i<int(layout.buttons.size());++i)
         painter.draw(m,layout.buttons[i],nullptr,i==pointer.hot,i==pointer.pressed);
 }
@@ -231,7 +256,7 @@ bool DockGlass::ComposeStatus(RECT bounds,int dpi,const Model& m,const Layout& l
     Graphics g(&bitmap);
     g.SetClip(Rect(left_,0,right_-left_,h_));
     configure(g,dpi);
-    StatusPainter painter{g,fonts,style_==DockStyle::Transparent};
+    StatusPainter painter{g,fonts,dpi,style_==DockStyle::Transparent};
     // 顶栏横跨桌面，按按钮取色。紧邻的底部系统图标统一用同一组前景色。
     const auto band=glass::find(palette.bands,{bounds.left+w_/2,bounds.top+h_/2});
     const auto brightness=[&](int x,int y) {
@@ -239,17 +264,25 @@ bool DockGlass::ComposeStatus(RECT bounds,int dpi,const Model& m,const Layout& l
         const Pixel color=painter.clear?glass::sample(band,bounds.left+x,bounds.top+y):plate_[y*w_+x];
         return (3*(color>>16&255)+6*(color>>8&255)+(color&255))*255/(10*std::max(1u,color>>24));
     };
+    bool dockLight=false;
     if (m.StatusAtDock()) {
         unsigned total=0;
         for (int i=1;i<8;++i) total+=brightness(w_*i/8,h_/2);
-        painter.light=total>7*137;
+        dockLight=total>7*137;
     }
     for (int i=0;i<int(layout.buttons.size());++i) {
         const auto& b=layout.buttons[i];
         const auto r=b.box.pixels(dpi);
         if (r.right<=left_ || r.left>=right_) continue;
         const int x=std::clamp<int>((r.left+r.right)/2,0,w_-1),y=std::clamp<int>((r.top+r.bottom)/2,0,h_-1);
-        if (!m.StatusAtDock()) painter.light=brightness(x,y)>133;
+        if (b.action==Action::Clock) {
+            // 日期横跨较宽，程序坞时钟又分两行，按文字所在区域选色，避开单个亮点和相邻图标的底色。
+            unsigned total=0;
+            for (int iy:{1,2,3}) for (int ix=1;ix<8;++ix)
+                total+=brightness(std::clamp<int>(r.left+(r.right-r.left)*ix/8,0,w_-1),
+                                  std::clamp<int>(r.top+(r.bottom-r.top)*iy/4,0,h_-1));
+            painter.light=total>21*121;
+        } else painter.light=m.StatusAtDock()?dockLight:brightness(x,y)>133;
         painter.draw(m,b,logo,pointer.hot==i,pointer.pressed==i);
     }
     return true;
