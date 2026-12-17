@@ -15,7 +15,7 @@ struct Windows {
         w.isSettings=settings;
         if (!settings) w.exePath=app;
         w.monitor=MonitorFromWindow(h,MONITOR_DEFAULTTONEAREST);
-        GetWindowThreadProcessId(h,&w.processId);
+        w.threadId=GetWindowThreadProcessId(h,&w.processId);
         return h;
     }
     void refresh(StageManager& stage) {
@@ -345,6 +345,37 @@ void snapGroups() {
 }
 
 // 同一个进程、相同标题与程序路径，只有实际窗口身份能区分两扇单窗和两组分屏。
+void staleBrowserSnapshot() {
+    Windows windows;
+    focus=windows.add(L"chrome.exe",60,80);
+    windows.add(L"chrome.exe",420,80);
+    auto& items=windows.items;
+    StageManager stage;
+    stage.SetEnabled(true);
+    windows.refresh(stage);
+    // 进程号和句柄与旧快照相同，但线程已经变化。旧前台不应收起任何窗口，
+    // 旧后台也不能替新窗口接收收起请求。使用最新快照后应仍然可以正常切换。
+    auto old=items;
+    ++old[0].threadId;
+    stage.Focus(old,focus,desktop,foreground);
+    windows.check(3);
+    old=items;
+    ++old[1].threadId;
+    stage.Select(old[0],old,desktop);
+    stage.Focus(old,focus,desktop,foreground);
+    windows.check(3);
+    stage.Select(items[0],items,desktop);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(1);
+    windows.refresh(stage);
+    require(items[1].stageParked);
+    old[1].isMinimized=true;
+    stage.MarkParked(old,desktop);
+    require(!old[1].stageParked);
+    stage.SetEnabled(false);
+    windows.check(3);
+}
+
 void browserWindows() {
     testTime=15000;
     Windows windows;
@@ -849,7 +880,7 @@ int main(int argc,char** argv) {
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
     try {
-        fixture::browserWindows();fixture::stalledPair();fixture::splitAfterClose();
+        fixture::staleBrowserSnapshot();fixture::browserWindows();fixture::stalledPair();fixture::splitAfterClose();
         fixture::run();fixture::startupMinimized();fixture::traySwitch();fixture::rapidFolders();
         fixture::snapGroups();fixture::pendingSnap();fixture::settingsLifecycle(name);
     }

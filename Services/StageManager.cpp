@@ -26,7 +26,7 @@ struct Member {
     HWND window;
     DWORD pid,thread;
     explicit Member(const WindowItem& item) : window(item.handle),pid(item.processId),
-        thread(GetWindowThreadProcessId(window,nullptr)) {}
+        thread(item.threadId?item.threadId:GetWindowThreadProcessId(window,nullptr)) {}
     bool Is(const WindowItem& item) const {
         return window==item.handle && pid==item.processId && (!item.threadId || thread==item.threadId);
     }
@@ -89,6 +89,12 @@ DWORD ThreadOf(HWND window, DWORD expectedPid) {
     DWORD pid{};
     const DWORD thread = GetWindowThreadProcessId(window, &pid);
     return pid && pid==expectedPid && (pid!=GetCurrentProcessId() || IsSettingsWindow(window)) ? thread : 0;
+}
+
+// 枚举和投递之间即使碰到同一进程复用句柄，旧快照也不能操作新线程的窗口。
+DWORD ThreadOf(const WindowItem& item) {
+    const auto actual=ThreadOf(item.handle,item.processId);
+    return item.threadId && actual!=item.threadId?0:actual;
 }
 
 bool Ordinary(HWND window,bool allowTopmostLead=false) {
@@ -161,7 +167,7 @@ bool DesktopReveal::Run(DesktopAction action, std::span<const WindowItem> items,
         // 仅在所有应用已经最小化且用户明确选择了“还原全部”时才走这里。
         if (!std::ranges::all_of(items,&WindowItem::isMinimized)) return false;
         for (auto it=items.rbegin();it!=items.rend();++it) {
-            if (ThreadOf(it->handle,it->processId) && IsIconic(it->handle) &&
+            if (ThreadOf(*it) && IsIconic(it->handle) &&
                 OnSpace(manager.Get(),it->handle,desktop) && ShowWindowAsync(it->handle,SW_SHOWNOACTIVATE))
                 first=it->handle;
         }
@@ -169,7 +175,7 @@ bool DesktopReveal::Run(DesktopAction action, std::span<const WindowItem> items,
         for (const auto& item:items) {
             auto h=item.handle;
             if (item.isMinimized || IsIconic(h)) continue;
-            auto thread=ThreadOf(h,item.processId);
+            auto thread=ThreadOf(item);
             if (thread && OnSpace(manager.Get(),h,desktop) && !IsIconic(h) &&
                 ShowWindowAsync(h,SW_SHOWMINNOACTIVE)) {
                 held_.push_back({h,item.processId,thread,desktop,GetTickCount64()});
@@ -193,7 +199,7 @@ bool DesktopReveal::Toggle(std::span<const WindowItem> items,const GUID& desktop
 bool DesktopReveal::Holds(const WindowItem& item,const GUID& desktop) const {
     return std::ranges::any_of(held_,[&](const Entry& e) {
         return e.handle==item.handle && e.pid==item.processId && e.desktop==desktop &&
-               ThreadOf(e.handle,e.pid)==e.thread;
+               ThreadOf(item)==e.thread;
     });
 }
 
@@ -216,6 +222,7 @@ struct StageManager::State {
     std::vector<Group> groups;
     std::unordered_map<HWND, Parked> parked;
     HWND last{};
+    DWORD lastPid{},lastThread{};
     Scope scope{};
     struct TrayOrigin { HWND window; DWORD pid,thread; Scope scope; };
     std::vector<TrayOrigin> trayOrigins;
@@ -273,7 +280,8 @@ struct StageManager::State {
             const bool iconic=IsIconic(window)!=FALSE;
             if (!snapshot.empty()) {
                 const auto item=std::ranges::find(snapshot,window,&WindowItem::handle);
-                if (item!=snapshot.end() && item->processId==record.pid) item->isMinimized=iconic;
+                if (item!=snapshot.end() && item->processId==record.pid &&
+                    (!item->threadId || item->threadId==record.thread)) item->isMinimized=iconic;
             }
             return record.Released(iconic);
         });
@@ -355,7 +363,7 @@ struct StageManager::State {
             const auto old=snapped.find(h);
             const bool known=old!=snapped.end() && old->second.scope==expected;
             auto pane=snap::Read(h,known);
-            if (!pane || !ThreadOf(h,item.processId) || !Ordinary(h) || !InScope(h,expected,true)) {
+            if (!pane || !ThreadOf(item) || !Ordinary(h) || !InScope(h,expected,true)) {
                 if (known && !IsIconic(h) && (IsZoomed(h) || !InScope(h,expected))) snapped.erase(h);
                 continue;
             }
@@ -418,7 +426,7 @@ struct StageManager::State {
                 })) id=++serial;
                 for (const auto& pane:group) {
                     const auto item=std::ranges::find(items,pane.window,&WindowItem::handle);
-                    const auto thread=ThreadOf(pane.window,item->processId);
+                    const auto thread=ThreadOf(*item);
                     if (!thread) continue;
                     snapped[pane.window]={{screen,desktop},item->processId,thread,id,pane.frame};
                 }
@@ -433,7 +441,7 @@ struct StageManager::State {
         for (auto& item:items) {
             const auto it=snapped.find(item.handle);
             if (it==snapped.end() || it->second.scope!=Scope{item.monitor,desktop} ||
-                it->second.pid!=item.processId) continue;
+                it->second.pid!=item.processId || (item.threadId && item.threadId!=it->second.thread)) continue;
             const auto& r=it->second.frame;
             item.snapGroup=it->second.group;
             item.snapBounds={r.left,r.top,r.right,r.bottom};
@@ -444,7 +452,7 @@ struct StageManager::State {
               ReadFocus foreground, bool desktopClick) {
         const auto window=item.handle;
         if (window==target || item.monitor!=expected.monitor) return false;
-        const auto thread=ThreadOf(window,item.processId);
+        const auto thread=ThreadOf(item);
         if (!thread) return false;
         const auto held=parked.find(window);
         const bool ours=held!=parked.end() && held->second.scope==expected &&
@@ -504,7 +512,7 @@ bool StageManager::Prepare(std::span<WindowItem> items,const GUID& desktop,HWND 
         if (item.isMinimized && item.monitor && item.handle!=foreground) {
             // 仅启动时接入本桌面的普通窗口。无需投递最小化消息，也不算作待确认的收窗。
             const Scope scope{item.monitor,desktop};
-            const auto thread=ThreadOf(item.handle,item.processId);
+            const auto thread=ThreadOf(item);
             if (thread && Ordinary(item.handle) && state.InScope(item.handle,scope,true) &&
                 IsIconic(item.handle) && ThreadOf(item.handle,item.processId)==thread) {
                 Parked existing{item.processId,thread,scope,0,Parked::Minimized};
@@ -542,6 +550,7 @@ void StageManager::MarkParked(std::span<WindowItem> items,const GUID& desktop) {
     for (auto& item:items) {
         const auto held=state_->parked.find(item.handle);
         item.stageParked=held!=state_->parked.end() && held->second.pid==item.processId &&
+            (!item.threadId || held->second.thread==item.threadId) &&
             held->second.scope==Scope{item.monitor,desktop} &&
             (item.isMinimized || held->second.phase==Parked::Minimizing);
     }
@@ -550,7 +559,7 @@ void StageManager::MarkParked(std::span<WindowItem> items,const GUID& desktop) {
 
 void StageManager::Select(const WindowItem& target,std::span<const WindowItem> items,
                           const GUID& desktop) {
-    if (!state_ || !target.monitor || !ThreadOf(target.handle,target.processId)) return;
+    if (!state_ || !target.monitor || !ThreadOf(target)) return;
     auto& state=*state_;
     const Scope scope{target.monitor,desktop};
     if (!state.InScope(target.handle,scope,true)) return;
@@ -561,7 +570,7 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
     // 后排窗口先还原，主窗口由调用方最后激活。已列在程序坞的最小化窗口不跟随。
     for (const auto& item:items) {
         if (item.handle==target.handle || !Together(target,item,desktop) ||
-            !ThreadOf(item.handle,item.processId)) continue;
+            !ThreadOf(item)) continue;
         const auto held=state.parked.find(item.handle);
         if (held!=state.parked.end() && held->second.pid==item.processId && held->second.scope==scope) {
             auto& record=held->second;
@@ -582,7 +591,7 @@ bool StageManager::JustParked(const WindowItem& item,const GUID& desktop) const 
     const auto it=state_->parked.find(item.handle);
     return it!=state_->parked.end() && it->second.phase==Parked::Minimizing &&
         it->second.pid==item.processId && it->second.scope==Scope{item.monitor,desktop} &&
-        GetTickCount64()-it->second.sent<100 && ThreadOf(item.handle,item.processId)==it->second.thread;
+        GetTickCount64()-it->second.sent<100 && ThreadOf(item)==it->second.thread;
 }
 
 void StageManager::RestoreSubmitted(const WindowItem& item,const GUID& desktop) {
@@ -591,7 +600,7 @@ void StageManager::RestoreSubmitted(const WindowItem& item,const GUID& desktop) 
     if (it==state_->parked.end()) return;
     auto& record=it->second;
     if (record.pid!=item.processId || record.scope!=Scope{item.monitor,desktop} ||
-        ThreadOf(item.handle,item.processId)!=record.thread || !IsIconic(item.handle)) return;
+        ThreadOf(item)!=record.thread || !IsIconic(item.handle)) return;
     // 还原仍在目标线程的队列中。立即切到另一张卡片时，需要给主窗也补一条
     // 收起命令，防止迟到的还原只把一半分屏带到新窗口上方。
     record.Released(true);
@@ -604,7 +613,7 @@ bool StageManager::CancelPendingMinimize(const WindowItem& item,const GUID& desk
     if (it==state_->parked.end()) return false;
     auto& record=it->second;
     if (record.phase!=Parked::Minimizing || !record.Pending() || record.pid!=item.processId ||
-        record.scope!=Scope{item.monitor,desktop} || IsIconic(item.handle) ||
+        record.scope!=Scope{item.monitor,desktop} || (item.threadId && record.thread!=item.threadId) || IsIconic(item.handle) ||
         !state_->CanRestore(item.handle,record,true)) return false;
     // 最小化已投递但对方的消息队列还未处理。按同一队列的顺序抵消，
     // 不能晚些再夺回焦点，也不能碰用户手动最小化的其他窗口。
@@ -741,7 +750,7 @@ void StageManager::BeginTraySwitch(std::span<const WindowItem> current,const GUI
             return SameStageCard(w,other) && (other.isActive || other.stillOnStage) && !other.isMinimized;
         });
         if (!w.isActive && !w.stillOnStage && !paired) continue;
-        if (const auto thread=ThreadOf(w.handle,w.processId))
+        if (const auto thread=ThreadOf(w))
             state.trayOrigins.push_back({w.handle,w.processId,thread,{w.monitor,desktop}});
     }
     state.trayUntil=GetTickCount64()+1500;
@@ -762,11 +771,13 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
     const auto lead = std::ranges::find(current, target, &WindowItem::handle);
     // 独立应用从托盘还原时可能临时置顶。它可以成为切换目标，但不主动收起置顶窗口。
     const bool tray=GetTickCount64()<state.trayUntil;
-    if (lead == current.end() || !lead->monitor || !ThreadOf(target, lead->processId) ||
-        !Ordinary(target,tray)) return;
+    if (lead==current.end() || !lead->monitor) return;
+    const auto thread=ThreadOf(*lead);
+    if (!thread || !Ordinary(target,tray)) return;
     const Scope scope{lead->monitor, desktop};
     if (!state.InScope(target, scope, true)) return;
-    const bool switched=state.last!=target || state.scope!=scope || state.lastGroup!=lead->snapGroup;
+    const bool switched=state.last!=target || state.lastPid!=lead->processId || state.lastThread!=thread ||
+                        state.scope!=scope || state.lastGroup!=lead->snapGroup;
     // 贴靠助手可能先激活新应用，随后才把它安排到余下的空间。只等尚未填满的
     // 贴靠窗口，普通应用切换及明确的托盘启动不受影响，同一目标不会连续推迟。
     const auto now=GetTickCount64();
@@ -830,6 +841,8 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
     }
     if (foreground()==target) {
         state.last=target;
+        state.lastPid=lead->processId;
+        state.lastThread=thread;
         state.lastGroup=lead->snapGroup;
     }
 }
