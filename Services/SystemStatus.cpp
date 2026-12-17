@@ -1,0 +1,232 @@
+#include "SystemStatus.h"
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
+#include <wrl.h>
+#include <winrt/Windows.Foundation.Collections.h>
+#include <winrt/Windows.Devices.Radios.h>
+#include <winrt/Windows.Networking.Connectivity.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <mutex>
+#include <utility>
+#include <vector>
+
+namespace lume {
+namespace {
+using namespace winrt::Windows::Devices::Radios;
+using namespace winrt::Windows::Networking::Connectivity;
+using Microsoft::WRL::ComPtr;
+enum Change : unsigned { Network=1, Radios=2, Volume=4, Devices=8, All=Network|Radios|Volume|Devices };
+
+void readNetwork(SystemStatus& status) {
+    status.bars=-1;
+    status.network=Connection::Unknown;
+    try {
+        const auto profile=NetworkInformation::GetInternetConnectionProfile();
+        if (!profile) {status.network=Connection::Offline;return;}
+        const auto level=profile.GetNetworkConnectivityLevel();
+        if (level!=NetworkConnectivityLevel::InternetAccess) {
+            status.network=level==NetworkConnectivityLevel::None?Connection::Offline:Connection::Local;
+        } else if (profile.IsWlanConnectionProfile()) {
+            status.network=Connection::Wireless;
+            if (const auto bars=profile.GetSignalBars()) status.bars=std::min<int>(5,bars.Value());
+        } else {
+            status.network=Connection::Online;
+            const auto adapter=profile.NetworkAdapter();
+            if (adapter && adapter.IanaInterfaceType()==6) status.network=Connection::Ethernet;
+        }
+    } catch (const winrt::hresult_error&) {}
+}
+
+struct Signals {
+    std::mutex mutex;
+    std::condition_variable ready;
+    unsigned changes{All};
+    bool stopped{};
+    void Wake(unsigned flags) {
+        std::lock_guard lock(mutex);
+        if (stopped) return;
+        changes|=flags;
+        ready.notify_one();
+    }
+};
+
+// 系统回调只唤醒后台读取，不在音频线程中调用系统接口或访问界面。
+struct AudioEvents final:Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+                                                     IMMNotificationClient,IAudioEndpointVolumeCallback> {
+    std::weak_ptr<Signals> signals;
+    HRESULT STDMETHODCALLTYPE OnNotify(PAUDIO_VOLUME_NOTIFICATION_DATA) override {
+        if (auto s=signals.lock()) s->Wake(Volume);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow flow,ERole role,LPCWSTR) override {
+        if (flow==eRender && role==eMultimedia)
+            if (auto s=signals.lock()) s->Wake(Devices|Volume);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR,DWORD) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR,const PROPERTYKEY) override {return S_OK;}
+};
+
+struct Audio {
+    ComPtr<AudioEvents> listener=Microsoft::WRL::Make<AudioEvents>();
+    ComPtr<IMMDeviceEnumerator> devices;
+    ComPtr<IAudioEndpointVolume> endpoint;
+    explicit Audio(const std::shared_ptr<Signals>& signal) {
+        if (listener) listener->signals=signal;
+    }
+    ~Audio() {
+        if (listener && endpoint) endpoint->UnregisterControlChangeNotify(listener.Get());
+        if (listener && devices) devices->UnregisterEndpointNotificationCallback(listener.Get());
+    }
+    void Connect() {
+        if (listener && endpoint) endpoint->UnregisterControlChangeNotify(listener.Get());
+        endpoint.Reset();
+        if (!devices && SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,
+                                                   IID_PPV_ARGS(&devices))) && listener)
+            devices->RegisterEndpointNotificationCallback(listener.Get());
+        ComPtr<IMMDevice> device;
+        if (devices && SUCCEEDED(devices->GetDefaultAudioEndpoint(eRender,eMultimedia,&device)) &&
+            SUCCEEDED(device->Activate(__uuidof(IAudioEndpointVolume),CLSCTX_ALL,nullptr,
+                                       reinterpret_cast<void**>(endpoint.GetAddressOf()))) && listener)
+            endpoint->RegisterControlChangeNotify(listener.Get());
+    }
+    void Read(SystemStatus& status) const {
+        float value{};
+        BOOL mute{};
+        const bool ok=endpoint && SUCCEEDED(endpoint->GetMasterVolumeLevelScalar(&value)) &&
+                      SUCCEEDED(endpoint->GetMute(&mute));
+        status.volume=ok?std::clamp<int>(std::lround(value*100),0,100):-1;
+        status.muted=ok && mute;
+    }
+};
+
+struct RadioList {
+    bool known{};
+    std::vector<Radio> devices;
+    std::vector<Radio::StateChanged_revoker> subscriptions;
+    void Load(const std::weak_ptr<Signals>& signal) {
+        try {
+            auto operation=Radio::GetRadiosAsync();
+            if (operation.wait_for(std::chrono::seconds(2))!=winrt::Windows::Foundation::AsyncStatus::Completed) {
+                operation.Cancel();
+                return;
+            }
+            const auto all=operation.GetResults();
+            subscriptions.clear();
+            devices.clear();
+            for (const auto& radio:all) {
+                if (radio.Kind()!=RadioKind::Bluetooth) continue;
+                devices.push_back(radio);
+                try {
+                    subscriptions.push_back(radio.StateChanged(winrt::auto_revoke,[signal](auto&&,auto&&) {
+                        if (auto s=signal.lock()) s->Wake(Radios);
+                    }));
+                } catch (const winrt::hresult_error&) {} // 仍可在时钟更新时读取开关状态。
+            }
+            known=true;
+        } catch (const winrt::hresult_error&) {known=false;}
+    }
+    Bluetooth Read() const {
+        if (!known) return Bluetooth::Unknown;
+        auto result=Bluetooth::Missing;
+        try {
+            for (const auto& device:devices) {
+                const auto state=device.State();
+                if (state==RadioState::On) return Bluetooth::On;
+                result=state==RadioState::Unknown?Bluetooth::Unknown:Bluetooth::Off;
+            }
+        } catch (const winrt::hresult_error&) {return Bluetooth::Unknown;}
+        return result;
+    }
+};
+} // namespace
+
+struct StatusService::Worker:Signals {
+    HWND host{};
+    UINT message{};
+    SystemStatus snapshot;
+    bool first{true};
+    void Publish(const SystemStatus& next) {
+        std::lock_guard lock(mutex);
+        if (stopped || (!first && next==snapshot)) return;
+        snapshot=next;
+        first=false;
+        PostMessageW(host,message,0,0);
+    }
+    void Watch(const std::shared_ptr<Signals>& self) {
+        SystemStatus next;
+        const std::weak_ptr<Signals> signal=self;
+        NetworkInformation::NetworkStatusChanged_revoker subscription;
+        try {
+            subscription=NetworkInformation::NetworkStatusChanged(winrt::auto_revoke,[signal](auto&&) {
+                if (auto s=signal.lock()) s->Wake(Network);
+            });
+        } catch (const winrt::hresult_error&) {}
+        Audio audio(self);
+        RadioList radios;
+        for (;;) {
+            std::unique_lock lock(mutex);
+            ready.wait(lock,[&]{return stopped || changes;});
+            if (stopped) return;
+            const auto flags=std::exchange(changes,0);
+            lock.unlock();
+            if (flags&Network) readNetwork(next);
+            if (flags&Devices) audio.Connect();
+            if (flags&Volume) audio.Read(next);
+            if (flags&Radios) {
+                // 无线设备枚举可能较慢。音量和网络先显示，不阻塞其他按钮。
+                if ((flags&Devices) || !radios.known) {
+                    Publish(next);
+                    radios.Load(signal);
+                }
+                next.bluetooth=radios.Read();
+            }
+            Publish(next);
+        }
+    }
+    static void CALLBACK Run(PTP_CALLBACK_INSTANCE instance,void* raw) noexcept {
+        std::unique_ptr<std::shared_ptr<Worker>> owner(static_cast<std::shared_ptr<Worker>*>(raw));
+        CallbackMayRunLong(instance);
+        const auto hr=RoInitialize(RO_INIT_MULTITHREADED);
+        if (FAILED(hr)) return;
+        try {(*owner)->Watch(*owner);} catch (...) {}
+        RoUninitialize();
+    }
+};
+
+StatusService::~StatusService() {Stop();}
+bool StatusService::Start(HWND host,UINT message) {
+    DWORD process{};
+    if (!message || !GetWindowThreadProcessId(host,&process) || process!=GetCurrentProcessId()) return false;
+    if (worker_ && worker_->host==host && worker_->message==message) return true;
+    Stop();
+    auto next=std::make_shared<Worker>();
+    next->host=host;
+    next->message=message;
+    auto input=std::make_unique<std::shared_ptr<Worker>>(next);
+    if (!TrySubmitThreadpoolCallback(Worker::Run,input.get(),nullptr)) return false;
+    input.release();
+    worker_=std::move(next);
+    return true;
+}
+void StatusService::Stop() {
+    auto old=std::move(worker_);
+    if (!old) return;
+    std::lock_guard lock(old->mutex);
+    old->stopped=true;
+    old->ready.notify_one();
+}
+void StatusService::Refresh(bool devices) {
+    if (worker_) worker_->Wake(devices?All:Network|Radios|Volume);
+}
+SystemStatus StatusService::Snapshot() const {
+    if (!worker_) return {};
+    std::lock_guard lock(worker_->mutex);
+    return worker_->snapshot;
+}
+} // namespace lume
