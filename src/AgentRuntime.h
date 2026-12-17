@@ -18,6 +18,7 @@ private:
     std::array<int,2> prepared{};
     bool binding{};
     bool WindowAction(agent::Verb,const agent::JsonObject&);
+    bool LookupAction(agent::Verb,const agent::JsonObject&,const WindowItem&,agent::JsonObject&);
     bool FileAction(agent::Verb,const agent::JsonObject&,agent::JsonObject& response);
     bool OpenSystem(const std::wstring& target);
 };

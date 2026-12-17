@@ -136,6 +136,7 @@ bool AgentRuntime::WindowAction(Verb verb,const JsonObject& plan) {
         if (PostMessageW(app.board_.hwnd,agentConfirm,0,0)) return true;
         app.agentEndTask_.reset();
         return false;
+    case Verb::Launch:return DockTarget::From(w).Launch(app.board_.hwnd);
     case Verb::NewWindow: case Verb::PrivateWindow:
         return DockTarget::From(w).Launch(app.board_.hwnd,verb==Verb::NewWindow?DockTask::NewWindow:DockTask::PrivateWindow);
     case Verb::RevealApp:return reveal(w.exePath);
@@ -254,9 +255,18 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
     }
     case Verb::Activate: case Verb::Minimize: case Verb::Recover: case Verb::Group: case Verb::Separate:
     case Verb::Close: case Verb::CloseAll: case Verb::EndTask: case Verb::NewWindow: case Verb::PrivateWindow:
-    case Verb::RevealApp: case Verb::DockMove:
+    case Verb::Launch: case Verb::RevealApp: case Verb::DockMove:
         accepted=WindowAction(verb,plan);break;
-    case Verb::LaunchPin: {
+    case Verb::WindowDocuments: case Verb::WindowDocument: case Verb::Tabs: case Verb::Tab: {
+        const auto i=FindWindowItem(m,String(plan,L"window"));
+        if ((verb==Verb::Tabs || verb==Verb::Tab) && size_t(i)>=m.windows.size())
+            throw Invalid{L"请先切换到该浏览器所在桌面。"};
+        const auto window=*m.DockItem(i);
+        accepted=LookupAction(verb,plan,window,output);
+        break;
+    }
+    case Verb::LaunchPin: case Verb::OpenPin: case Verb::NewPin: case Verb::PrivatePin:
+    case Verb::RevealPin: case Verb::PinDocuments: case Verb::PinDocument: {
         const auto name=String(plan,L"name");
         int slot=-1;
         for (int i=0;i<m.PinnedCount();++i) if (m.pins[i].target.name==name) {
@@ -264,11 +274,16 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
             slot=i;
         }
         if (slot==-1) throw Invalid{L"请使用当前常驻应用名称。"};
-        if (const auto i=m.DockWindow(slot);i>=0) accepted=app.SwitchTo(app.dock_,i,{},false,true);
-        else {
-            const auto target=m.pins[slot].target;
-            accepted=target.Launch(app.board_.hwnd);
-        }
+        const auto target=m.pins[slot].target;
+        const auto i=m.DockWindow(slot);
+        if (verb==Verb::LaunchPin && i>=0) accepted=app.SwitchTo(app.dock_,i,{},false,true);
+        else if (verb==Verb::RevealPin) accepted=reveal(target.path);
+        else if (verb==Verb::PinDocuments || verb==Verb::PinDocument) {
+            Button pin{{},Action::LaunchPin};
+            pin.dockSlot=slot;
+            accepted=LookupAction(verb,plan,menu::TaskItem(m,pin),output);
+        } else accepted=target.Launch(app.board_.hwnd,verb==Verb::NewPin?DockTask::NewWindow:
+            verb==Verb::PrivatePin?DockTask::PrivateWindow:DockTask::Open);
         break;
     }
     case Verb::DockPage:

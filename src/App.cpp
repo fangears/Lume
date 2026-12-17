@@ -162,6 +162,7 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
 
 App::~App() {
     closing_=true;
+    ClearAgentLookup();
     touchpad_.Stop();
     tabs_.Stop();
     if (selectionHook_) UnhookWinEvent(selectionHook_);
@@ -1257,6 +1258,13 @@ void App::CompleteTaskMenu(bool shown,bool timeout) {
 void App::Timer(UINT_PTR timer) {
     KillTimer(board_.hwnd,timer);
     switch (timer) {
+    case ForgetAgentLookup:
+        if (agentLookup_) {
+            const auto now=GetTickCount64();
+            if (now>=agentLookup_->expires) ClearAgentLookup();
+            else SetTimer(board_.hwnd,ForgetAgentLookup,UINT(agentLookup_->expires-now),nullptr);
+        }
+        break;
     case PreviewLeave: CheckPreview();break;
     case RecordTab:
         if (browser_.handle && browser_.handle==GetForegroundWindow() && browser_.Live() &&

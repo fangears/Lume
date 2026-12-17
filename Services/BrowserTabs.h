@@ -21,6 +21,7 @@ struct List {
     std::vector<Tab> items;
 };
 bool Supported(const WindowItem&);
+List ReadLabels(WindowIdentity);
 
 // 只保存前台实际显示过的标签。窗口身份和辅助功能运行时标识共同定位，
 // 不根据标签位置或文字猜测。标题、快照和选中状态均不进入布局文件。
@@ -60,7 +61,7 @@ public:
     void Observe(WindowIdentity);
     void Inspect(WindowIdentity,UINT_PTR token);
     bool Take(UINT_PTR token,List&);
-    void Select(WindowIdentity,Key);
+    bool Select(WindowIdentity,Key);
     void Stop();
 private:
     struct State;

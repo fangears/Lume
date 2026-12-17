@@ -6,6 +6,9 @@
 namespace lume {
 void App::SyncTabs(std::span<const WindowItem> windows) {
     WindowIdentity next;
+    if (agentLookup_ && agentLookup_->tabs && (!model_.showDock || !model_.tabPreviews ||
+        std::ranges::none_of(windows,[&](const auto& w){return w.Identity()==agentLookup_->window;})))
+        ClearAgentLookup();
     if (!closing_ && model_.showDock && model_.tabPreviews) {
         tabs_.Watch(board_.hwnd,tabsReady,windows);
         const auto fg=GetForegroundWindow();

@@ -84,7 +84,7 @@ private:
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
         TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
-        StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled,RecordTab,PreviewLeave
+        StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled,RecordTab,PreviewLeave,ForgetAgentLookup
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -209,6 +209,19 @@ private:
     bool agentBusy_{};
     bool agentInstall_{};
     std::optional<WindowItem> agentEndTask_;
+    struct AgentLookup {
+        std::atomic_bool canceled{},ready{};
+        bool tabs{},delivered{},failed{};
+        ULONGLONG expires{};
+        std::wstring token;
+        WindowIdentity window{};
+        DockTarget target;
+        std::vector<TaskbarDocument> documents;
+        tabs::List labels;
+    };
+    std::shared_ptr<AgentLookup> agentLookup_;
+    std::thread agentReader_;
+    void ClearAgentLookup();
     desktop::Result RunAgent(desktop::Operation,std::string_view);
     void SyncStageEnabled(bool enabled);
     void SyncBarRunning(bool dock);

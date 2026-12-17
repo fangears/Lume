@@ -294,6 +294,17 @@ std::shared_ptr<const Image> capture(const View& view) {
 }
 } // namespace
 
+// 仅处理明确指定的普通窗口。该查询不取缩略图，不读取或保存悬停缓存。
+List ReadLabels(WindowIdentity window) {
+    if (!previewAllowed(window)) return {};
+    const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+    if (FAILED(hr)) return {};
+    struct Scope {~Scope(){CoUninitialize();}} scope;
+    auto view=Reader{}.Read(window);
+    if (!view.profileButton || view.privateWindow || view.list.window!=window || !previewAllowed(window)) return {};
+    return std::move(view.list);
+}
+
 struct Service::State {
     struct Job {WindowIdentity window; UINT_PTR token{}; Key key;};
     std::mutex mutex;
@@ -448,11 +459,14 @@ bool Service::Take(UINT_PTR token,List& result) {
     s.ready=0;
     return true;
 }
-void Service::Select(WindowIdentity window,Key key) {
-    if (!state_ || key.empty()) return;
+bool Service::Select(WindowIdentity window,Key key) {
+    if (!state_ || key.empty()) return false;
     auto& s=*state_;
     std::lock_guard lock(s.mutex);
-    if (s.Allows(window)) {s.selection={window,0,std::move(key)};s.signal.notify_one();}
+    if (!s.Allows(window)) return false;
+    s.selection={window,0,std::move(key)};
+    s.signal.notify_one();
+    return true;
 }
 void Service::Stop() {
     if (!state_) return;
