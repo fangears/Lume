@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <filesystem>
 #include <set>
 #include <source_location>
 #include <stdexcept>
@@ -135,6 +136,75 @@ struct Window {
     ~Window() {DestroyWindow(handle);}
 };
 
+// 单张 32 位图标。只给右上角填不同颜色，模拟浏览器按账号登记图标文件。
+#pragma pack(push,2)
+struct ProfileIcon {
+    WORD reserved{},type{1},count{1};
+    BYTE width{32},height{32},colors{},unused{};
+    WORD planes{1},depth{32};
+    DWORD size{sizeof(BITMAPINFOHEADER)+32*32*4+32*4},offset{22};
+    BITMAPINFOHEADER bitmap{sizeof(BITMAPINFOHEADER),32,64,1,32,BI_RGB};
+    DWORD data[32][32]{},mask[32]{};
+};
+#pragma pack(pop)
+struct ProfileFile {
+    std::wstring path;
+    void create(const std::wstring& file,DWORD color) {
+        ProfileIcon icon;
+        for (int y=0;y<32;++y) for (int x=0;x<32;++x)
+            icon.data[y][x]=x>=20 && y>=20?color:0xff5599cc;
+        FILE* out{};
+        require(_wfopen_s(&out,file.c_str(),L"wbx")==0 && out);
+        path=file;
+        const auto written=std::fwrite(&icon,sizeof(icon),1,out);
+        require(std::fclose(out)==0 && written==1);
+    }
+    ~ProfileFile() {if (!path.empty()) DeleteFileW(path.c_str());}
+};
+
+void taskbarResources() {
+    const auto folder=std::filesystem::temp_directory_path();
+    const auto image=(folder/L"Lume.Browser.exe").wstring();
+    Host host;
+    std::array<Window,5> windows;
+    std::array<ProfileFile,5> files;
+    constexpr DWORD colors[]{0xffdd4422,0xff5533ee,0xff11aa88,0xffffbb11,0xff992277};
+    std::vector<Request> jobs;
+    for (size_t index=0;index<windows.size();++index) {
+        const auto name=L"Lume.Icon."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(index)+L".ico";
+        files[index].create((folder/name).wstring(),colors[index]);
+        const auto h=windows[index].handle;
+        SendMessageW(h,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(LoadIconW(nullptr,IDI_INFORMATION)));
+        Microsoft::WRL::ComPtr<IPropertyStore> store;
+        require(SUCCEEDED(SHGetPropertyStoreForWindow(h,IID_PPV_ARGS(&store))) && store);
+        auto set=[&](REFPROPERTYKEY key,std::wstring value) {
+            PROPVARIANT v{};
+            v.vt=VT_LPWSTR;
+            v.pwszVal=value.data();
+            require(SUCCEEDED(store->SetValue(key,v)));
+        };
+        set(PKEY_AppUserModel_RelaunchIconResource,files[index].path+L",0");
+        set(PKEY_AppUserModel_ID,L"Lume.Test.Profile."+std::to_wstring(index));
+        require(SUCCEEDED(store->Commit()));
+        jobs.push_back({h,GetCurrentProcessId(),GetCurrentThreadId(),jobs.size()+1,image,{},true});
+    }
+    host.queue.Submit(jobs);
+    const auto results=host.wait(jobs.size());
+    std::set<std::vector<DWORD>> distinct;
+    for (size_t i=0;i<jobs.size();++i) {
+        require(results[i].window==jobs[i].window);
+        require(results[i].source==Source::Taskbar && results[i].icon);
+        // 缩放会有颜色舍入，直接与系统按同样大小提取出的图像逐像素比较。
+        HICON resource{};
+        require(PrivateExtractIconsW(files[i].path.c_str(),0,128,128,&resource,nullptr,1,0)==1 && resource);
+        Icon expected(resource,DestroyIcon);
+        auto sample=pixels(results[i].icon.get());
+        require(sample==pixels(expected.get()));
+        distinct.insert(std::move(sample));
+    }
+    require(distinct.size()==windows.size());
+}
+
 void windows() {
     Host host;
     std::array<Window,5> windows;
@@ -176,8 +246,10 @@ int main(int argc,char** argv) {
     const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
-    try {paths();windows();}
+    if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 2;
+    try {paths();windows();taskbarResources();}
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
+    CoUninitialize();
     SetThreadDesktop(previous);
     CloseDesktop(desktop);
     if (!code) std::puts("窗口图标测试通过。");
