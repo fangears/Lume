@@ -11,6 +11,7 @@ constexpr const wchar_t* names[]={L"程序坞与顶栏",L"台前调度",L"桌面
 static_assert(std::size(names)==SettingsView::pageCount);
 constexpr int screenHeight=58;
 constexpr int appearanceHeight=56;
+constexpr int dockSelectorHeight=46;
 constexpr int groupTitleHeight=26,plainRowHeight=48,detailRowHeight=59;
 struct DisplayRow {
     Box selector,space;
@@ -82,15 +83,15 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     const int margin=width>=762?30:18;
     const int span=std::max(1,std::min(660,width-sidebar-2*margin));
     const int left=sidebar+(width-sidebar-span)/2;
-    const int top=height>=520?69:53;
+    const int top=height<520?53:page==Page::Dock?61:69;
     hero={left,top,span,height>=590?126:height>=540?96:0};
     if (page==Page::Mission && hero.h) hero.h=std::clamp(height-451,80,126);
     if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
     // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
     if (page==Page::Zones) hero.h=height>=590?92:height>=552?68:56;
-    if (page==Page::Dock && hero.h) hero.h=std::clamp(height-505,76,96);
-    const int gap=height>=420?22:14;
-    const int padding=page==Page::Dock?18:page==Page::Mission && height<420?10:height>=420 && (page!=Page::Zones || height>=590)?26:(page==Page::Updates?10:12);
+    if (page==Page::Dock && hero.h) hero.h=std::clamp(height-515,76,96);
+    const int gap=height>=420 && page!=Page::Dock?22:14;
+    const int padding=page==Page::Dock?12:page==Page::Mission && height<420?10:height>=420 && (page!=Page::Zones || height>=590)?26:(page==Page::Updates?10:12);
     if (page==Page::Updates) {
         const bool note=!update.detail.empty() && update.phase!=UpdatePhase::Downloading;
         const int options=gap+groupTitleHeight+detailRowHeight+plainRowHeight+padding;
@@ -101,15 +102,15 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     for (int i=0;i<pageCount;++i)
         rows.push_back({{10,92+i*45,sidebar-20,40},Option::Navigate,i,names[i],{},i==int(page)});
     rows.push_back({{10,height-52,sidebar-20,40},Option::Project,0,sidebar<180?L"GitHub 收藏":L"在 GitHub 收藏"});
-    int y=hero.bottom()+(hero.h?22:6);
+    int y=hero.bottom()+(!hero.h?6:page==Page::Dock?12:22);
     auto group=[&](std::wstring title) {
         if (!groups.empty()) y+=gap;
         y+=groupTitleHeight;
         groups.push_back({{left,y,span,0},std::move(title)});
     };
     auto row=[&](Option kind,std::wstring name,std::wstring detail,bool on,bool enabled=true,int index=0) {
-        const bool dense=page==Page::Dock || (page==Page::Mission && height<420);
-        const int size=dense?(detail.empty()?42:56):(detail.empty()?plainRowHeight:detailRowHeight);
+        const int size=page==Page::Dock?(detail.empty()?40:54):
+            page==Page::Mission && height<420?(detail.empty()?42:56):(detail.empty()?plainRowHeight:detailRowHeight);
         rows.push_back({{left,y,span,size},kind,index,std::move(name),std::move(detail),on,enabled});
         y+=size;
         groups.back().area.h+=size;
@@ -120,9 +121,27 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         row(Option::MenuBar,L"显示顶部状态栏",{},m.showMenuBar);
         row(Option::SystemBar,L"同时显示系统任务栏",{},!m.HideNativeTaskbar(),m.showDock);
         group(L"程序坞");
+        // 背景选项和放大倍率共用左右边界，倍率开关保留独立命中区。
+        const int right=left+span-17;
+        const int step=std::clamp((span-152)/int(dockZoomLevels.size()),44,68);
+        const int controls=step*int(dockZoomLevels.size())+52;
+        Box segment{right-3*(controls/3),y+7,controls/3,32};
+        for (auto style:{DockStyle::Transparent,DockStyle::Frosted,DockStyle::Opaque}) {
+            const auto name=style==DockStyle::Transparent?L"全透明":style==DockStyle::Frosted?L"毛玻璃":L"不透明";
+            rows.push_back({segment,Option::DockBackground,int(style),name,{},style==m.dockStyle,m.showDock});
+            segment.x+=segment.w;
+        }
+        y+=dockSelectorHeight;
+        segment={right-controls,y+7,step,32};
+        for (int zoom:dockZoomLevels) {
+            rows.push_back({segment,Option::DockZoom,zoom,std::to_wstring(zoom)+L"%",{},zoom==m.dockZoom,m.showDock && m.dockMagnify});
+            segment.x+=step;
+        }
+        rows.push_back({{right-49,y,66,dockSelectorHeight},Option::Magnify,0,L"悬停放大",{},m.dockMagnify,m.showDock});
+        y+=dockSelectorHeight;
+        groups.back().area.h+=2*dockSelectorHeight;
         row(Option::Screens,L"显示其他屏幕上的应用",{},m.dockScreens,m.showDock);
         row(Option::Desktops,L"显示其他虚拟桌面上的应用",L"按住 Shift（上档键）右击应用，可按桌面选择窗口。",m.dockDesktops,m.showDock);
-        row(Option::Magnify,L"指针悬停时放大图标",{},m.dockMagnify,m.showDock);
         row(Option::Genie,L"最小化时使用神奇效果",{},m.genieEffect,m.showDock);
     } else if (page==Page::Mission) {
         group(L"快捷键");
@@ -496,17 +515,25 @@ struct Pencil {
         wave(30,0x400a2f68);
         wave(60,0x2910275c);
         if (page==Page::Dock) {
-            const int b=y+29;
-            fill({x-119,b-47,238,55},16,0x2207224c);
-            fill({x-119,b-50,238,55},16,0xa5ffffff,0x4de6f5ff);
-            edge({x-119,b-50,238,55},16,0xbde7f7ff);
-            line(x+24,b-42,x+24,b-4,0x550d395b);
-            const int extra=m.dockMagnify?15:0;
-            art(artCache,Action::Directory,x-93,b-5,36,dpi);
-            art(artCache,Action::Start,x-46,b-5,36+extra/4,dpi);
-            art(artCache,Action::Mission,x+1,b-5-extra/3,36+extra,dpi);
-            art(artCache,Action::Downloads,x+51,b-5,36,dpi);
-            art(artCache,Action::Trash,x+94,b-5,36,dpi);
+            const int b=area.bottom()-10,size=std::min(34,(area.h-22)/2);
+            const int extra=m.dockMagnify?MulDiv(size,m.dockZoom-100,100):0;
+            const int nearIcon=size+10+extra/2,farIcon=nearIcon+size+10;
+            const int half=farIcon+size/2+13;
+            const Box plate{x-half,b-size-13,2*half,size+18};
+            if (m.dockStyle!=DockStyle::Transparent) {
+                fill({plate.x,plate.y+3,plate.w,plate.h},16,0x2207224c);
+                if (m.dockStyle==DockStyle::Frosted) {
+                    fill(plate,16,view.dark?0xb22b3952:0xa5ffffff,view.dark?0x70324563:0x4de6f5ff);
+                    edge(plate,16,view.dark?0x65e7f7ff:0xbde7f7ff);
+                } else fill(plate,16,view.dark?0xff20242a:0xffe6ebf2);
+            }
+            const int divider=x+nearIcon/2+extra/4;
+            line(divider,plate.y+8,divider,b-4,view.dark?0x66ffffff:0x550d395b);
+            art(artCache,Action::Directory,x-farIcon,b-5,size,dpi);
+            art(artCache,Action::Start,x-nearIcon,b-5,size+extra/4,dpi);
+            art(artCache,Action::Mission,x,b-5-extra/6,size+extra,dpi);
+            art(artCache,Action::Downloads,x+nearIcon,b-5,size,dpi);
+            art(artCache,Action::Trash,x+farIcon,b-5,size,dpi);
             const Point arrow[]={{x+5,b-21},{x+5,b-1},{x+10,b-6},{x+14,b+2},{x+18,b},{x+14,b-8},{x+21,b-8}};
             SolidBrush cursor(Color(0xff162437));
             Pen rim(Color(0xffffffff),1.5f);
@@ -648,16 +675,25 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
             } else if (row.option==Option::RetryReserve) {
                 if (over) p.fill({r.x,y-15,r.w,30},8,down?0x221181ff:0x0f1181ff);
                 p.text(r,row.name,13,blue,true,false,true);
-            } else if (row.option==Option::Position || row.option==Option::Appearance) {
+            } else if (row.option==Option::Position || row.option==Option::Appearance ||
+                       row.option==Option::DockBackground || row.option==Option::DockZoom) {
                 const bool appearance=row.option==Option::Appearance;
+                const bool background=row.option==Option::DockBackground;
+                const bool zoom=row.option==Option::DockZoom;
+                const bool first=zoom?row.index==dockZoomLevels.front():
+                                 row.option==Option::Position?row.side==StageSide::Auto:row.index==0;
                 if (appearance && row.index==int(ZoneStyle::Frosted)) {
                     const auto group=groups.front().area;
                     for (const int dy:{-appearanceHeight/2,appearanceHeight/2})
                         p.line(group.x+16,y+dy,group.right()-16,y+dy,separator);
                     p.text({group.x+17,y-12,r.x-group.x-24,24},L"分区外观",14,ink);
                 }
-                if (appearance?row.index==int(ZoneStyle::Frosted):row.side==StageSide::Auto)
-                    p.fill({r.x,r.y,3*r.w,r.h},8,dark?0xff1e1f23:0xffedeef2);
+                if ((background || zoom) && first) {
+                    const auto group=groups.back().area;
+                    if (zoom) p.line(group.x+16,y-dockSelectorHeight/2,group.right()-16,y-dockSelectorHeight/2,separator);
+                    p.text({group.x+17,y-12,r.x-group.x-24,24},background?L"背景样式":L"悬停放大",14,m.showDock?ink:faint);
+                }
+                if (first) p.fill({r.x,r.y,(zoom?int(dockZoomLevels.size()):3)*r.w,r.h},8,dark?0xff1e1f23:0xffedeef2);
                 const Box segment{r.x+2,r.y+2,r.w-4,r.h-4};
                 if (row.checked) {
                     p.fill({segment.x,segment.y+1,segment.w,segment.h},6,0x23000000);
@@ -702,7 +738,7 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     p.line(r.x+16,r.y,r.right()-16,r.y,separator);
                 if (over) p.fill({r.x+3,r.y+3,r.w-6,r.h-6},10,down?0x221181ff:0x0f1181ff);
                 const bool action=row.option==Option::Manage || row.option==Option::NewZone || row.option==Option::TryMission || row.option==Option::ReleaseNotes;
-                if (!display) {
+                if (!display && row.option!=Option::Magnify) {
                     const int span=r.w-(action?55:86);
                     p.text({r.x+17,y-(row.detail.empty()?12:22),span,24},row.name,14,row.enabled?ink:faint);
                     p.text({r.x+17,y+1,span,19},row.detail,12,row.enabled?muted:faint);

@@ -209,9 +209,21 @@ void App::ApplySetting(SettingsView::Row row) {
             RefreshWindows();
         else if (IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,m.Dock(),true);
         return;
+    case Opt::DockBackground:
+        if (row.checked) return;
+        m.dockStyle=static_cast<DockStyle>(row.index);
+        if (m.dockStyle==DockStyle::Frosted && palette_.bands.empty() && !glassWorker_.joinable()) RefreshGlass();
+        if (IsWindowVisible(dock_.hwnd)) PresentDock(dock_);
+        break;
+    case Opt::DockZoom:
     case Opt::Magnify:
-        m.dockMagnify=!m.dockMagnify;
-        dock_.motion.Clear();
+        if (row.option==Opt::Magnify) {
+            m.dockMagnify=!m.dockMagnify;
+            dock_.motion.Clear();
+        } else {
+            if (row.checked) return;
+            m.dockZoom=row.index;
+        }
         if (IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,m.Dock(),true);
         break;
     case Opt::MissionKey:
@@ -425,10 +437,10 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
         case VK_LEFT:case VK_RIGHT: {
             using Opt=SettingsView::Option;
             const auto option=v.focus>=0?v.rows[v.focus].option:Opt::Navigate;
-            if (option==Opt::Position || option==Opt::Appearance) {
+            if (option==Opt::Position || option==Opt::Appearance || option==Opt::DockZoom || option==Opt::DockBackground) {
                 const auto next=v.focus+(w==VK_RIGHT?1:-1);
                 if (next>=0 && next<int(v.rows.size()) && v.rows[next].option==option &&
-                    (option==Opt::Appearance || v.rows[next].index==v.rows[v.focus].index) && v.Focus(next))
+                    (option!=Opt::Position || v.rows[next].index==v.rows[v.focus].index) && v.Focus(next))
                     ApplySetting(v.rows[next]);
             } else v.Focus(w==VK_LEFT?static_cast<int>(v.page):SettingsView::navCount);
             break;

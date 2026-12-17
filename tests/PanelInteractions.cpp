@@ -212,9 +212,10 @@ struct PanelTest {
                 return r.option==option && r.index==index && r.side==side;
             });
             expect(it!=v.rows.end());
-            if (option==Opt::Position || option==Opt::Appearance) expect(v.Focus(static_cast<int>(it-v.rows.begin())));
+            if (option==Opt::Position || option==Opt::Appearance || option==Opt::DockBackground || option==Opt::DockZoom)
+                expect(v.Focus(static_cast<int>(it-v.rows.begin())));
             auto rect=it->area;
-            if (option!=Opt::Navigate) rect.y-=v.scroll;
+            if (option!=Opt::Navigate && option!=Opt::Project) rect.y-=v.scroll;
             auto p=rect.pixels(GetDpiForWindow(h));
             const auto at=MAKELPARAM((p.left+p.right)/2,(p.top+p.bottom)/2);
             SendMessageW(h,WM_MOUSEMOVE,0,at);
@@ -222,12 +223,38 @@ struct PanelTest {
             SendMessageW(h,WM_LBUTTONUP,0,cancel?0:at);
             UpdateWindow(h);
         };
+        press(Opt::Project,0,true);
+        expect(v.rows[v.focus].option==Opt::Project && !app.dirty_);
         press(Opt::Magnify,0,true);
         expect(m.dockMagnify && !app.dirty_);
         press(Opt::Magnify);
         expect(!m.dockMagnify && app.dirty_);
+        for (const auto& row:v.rows) if (row.option==Opt::DockZoom)
+            expect(!row.enabled && row.checked==(row.index==defaultDockZoom));
         SendMessageW(h,WM_KEYDOWN,VK_SPACE,0);
         expect(m.dockMagnify);
+        press(Opt::DockBackground,int(DockStyle::Opaque),true);
+        expect(m.dockStyle==DockStyle::Frosted);
+        press(Opt::DockBackground,int(DockStyle::Transparent));
+        expect(m.dockStyle==DockStyle::Transparent && v.rows[v.focus].checked);
+        const auto allow=app.palette_.transparent;
+        app.palette_.transparent=false; // 离屏测试不读取桌面壁纸。
+        SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
+        expect(m.dockStyle==DockStyle::Frosted && v.rows[v.focus].checked);
+        app.palette_.transparent=allow;
+        SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
+        expect(m.dockStyle==DockStyle::Opaque && v.rows[v.focus].checked);
+        press(Opt::DockZoom,125,true);
+        expect(m.dockZoom==defaultDockZoom);
+        press(Opt::DockZoom,125);
+        SendMessageW(h,WM_KEYDOWN,VK_LEFT,0);
+        expect(m.dockZoom==125 && v.rows[v.focus].checked);
+        SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
+        expect(m.dockZoom==150 && v.rows[v.focus].checked);
+        press(Opt::DockZoom,200);
+        press(Opt::Magnify);
+        press(Opt::Magnify);
+        expect(m.dockZoom==200 && m.dockMagnify);
         press(Opt::Screens);
         expect(!m.dockScreens);
         press(Opt::Desktops);
@@ -235,7 +262,10 @@ struct PanelTest {
         app.Save();
         Model restored;
         expect(!app.dirty_ && restored.Load(app.settings_) && !restored.dockScreens && !restored.dockDesktops &&
-               restored.dockMagnify);
+               restored.dockMagnify && restored.dockZoom==200 && restored.dockStyle==DockStyle::Opaque);
+        press(Opt::DockZoom,200);
+        press(Opt::DockBackground,int(DockStyle::Opaque));
+        expect(!app.dirty_);
         press(Opt::Screens);
         press(Opt::Desktops);
         expect(m.dockScreens && m.dockDesktops);

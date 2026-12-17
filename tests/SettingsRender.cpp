@@ -149,6 +149,18 @@ bool draw(const std::filesystem::path& out) {
     m.missionKeys[1]={};
     if (!save(out/L"mission-long.png",m,Page::Mission,480,370,120,false)) return false;
     m.missionKeys=defaultMissionKeys;
+    m.dockStyle=DockStyle::Transparent;
+    m.dockZoom=200;
+    if (!save(out/L"dock-clear.png",m,Page::Dock,824,610,120,false) ||
+        !save(out/L"dock-scrolled.png",m,Page::Dock,480,370,120,false,999)) return false;
+    m.dockStyle=DockStyle::Opaque;
+    m.dockZoom=125;
+    if (!save(out/L"dock-solid.png",m,Page::Dock,610,590,144,true)) return false;
+    m.dockStyle=DockStyle::Frosted;
+    m.dockZoom=defaultDockZoom;
+    m.dockMagnify=false;
+    if (!save(out/L"dock-off.png",m,Page::Dock,824,610,96,false)) return false;
+    m.dockMagnify=true;
     return taskMenu(out/L"task-menu.png",96,false) && taskMenu(out/L"task-menu-night.png",144,true) &&
            updates(out,m) &&
            save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&

@@ -119,6 +119,10 @@ void preferences() {
                 if (height>=590 || (page==Page::Zones && height>=540)) verify(!v.limit && v.Scrollbar()==Box{});
                 if (page==Page::Mission)
                     verify(std::ranges::count(v.rows,Opt::MissionKey,&SettingsView::Row::option)==2);
+                if (page==Page::Dock) {
+                    verify(std::ranges::count(v.rows,Opt::DockBackground,&SettingsView::Row::option)==3);
+                    verify(std::ranges::count(v.rows,Opt::DockZoom,&SettingsView::Row::option)==int(dockZoomLevels.size()));
+                }
                 if (page==Page::Zones) {
                     verify(v.hero.h>0 && v.hero.bottom()<v.groups.front().area.y);
                     verify(std::ranges::count(v.rows,Opt::Appearance,&SettingsView::Row::option)==3);
@@ -129,6 +133,11 @@ void preferences() {
                     verify(area.x>=0 && area.right()<=width && area.w>0 && area.h>0);
                     if (row.option==Opt::Reserve) verify(row.checked==(row.index==0));
                     if (row.option==Opt::Position) verify(row.checked==(row.side==StageSide::Auto));
+                    if (row.option==Opt::DockBackground || row.option==Opt::DockZoom) {
+                        verify(row.checked==(row.index==(row.option==Opt::DockZoom?m.dockZoom:int(m.dockStyle))));
+                        verify(area.x>=v.groups[1].area.x+80 && area.w>=50 && area.right()<=v.groups[1].area.right()-16);
+                        if (v.rows[i-1].option==row.option) verify(v.rows[i-1].area.right()==area.x);
+                    }
                     if (row.option==Opt::Appearance) {
                         verify(row.enabled && row.checked==(row.index==int(m.zoneStyle)) && area.w>=88);
                         verify(area.x-v.groups[0].area.x>=86 && area.right()<=v.groups[0].area.right()-16);

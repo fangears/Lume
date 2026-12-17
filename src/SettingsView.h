@@ -10,7 +10,8 @@ struct SettingsView {
     static constexpr int pageCount=static_cast<int>(Page::Updates)+1;
     static constexpr int navCount=pageCount+1; // 页面与固定在侧栏底部的项目链接
     enum class Option {
-        Navigate, Project, Dock, MenuBar, AutoZones, Screens, Desktops, Magnify, SystemBar, Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
+        Navigate, Project, Dock, MenuBar, AutoZones, Screens, Desktops, DockBackground, DockZoom, Magnify, SystemBar,
+        Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
         Zones, Appearance, Counts, Manage, NewZone, Genie, MissionKey, MissionMotion, TryMission,
         AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes
     };
