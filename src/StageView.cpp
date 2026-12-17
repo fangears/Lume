@@ -62,8 +62,19 @@ bool StageView::Pane::Valid() const {
 // 即使合成器按矩形绘制，四角也不会露出窗口底色。补位和重排复用同一批注册。
 void StageView::Pane::Round(HWND host,int radius,bool moving) {
     SIZE size{};
-    if (!thumb || radius<2 || FAILED(DwmQueryThumbnailSourceSize(thumb.get(),&size)) ||
-        size.cx<2 || size.cy<2) {edges.clear();return;}
+    if (!thumb || FAILED(DwmQueryThumbnailSourceSize(thumb.get(),&size)) ||
+        size.cx<2 || size.cy<2) {
+        edges.clear();
+        // 查询暂时不可用时不能沿用旧的中间裁剪区域。
+        if (thumb && !IsRectEmpty(&whole)) {
+            HTHUMBNAIL fresh{};
+            if (SUCCEEDED(DwmRegisterThumbnail(host,source,&fresh)) && fresh) {
+                thumb.reset(fresh);
+                whole={};
+            }
+        }
+        return;
+    }
     const int w=frame.right-frame.left,h=frame.bottom-frame.top;
     RECT src{0,0,size.cx,size.cy},window{},client{};
     if (!IsIconic(source) && GetWindowRect(source,&window) && GetClientRect(source,&client)) {
@@ -74,11 +85,16 @@ void StageView::Pane::Round(HWND host,int radius,bool moving) {
             if (IntersectRect(&visible,&src,&client)) src=visible;
         }
     }
-    if (src.right-src.left<w || src.bottom-src.top<h) {edges.clear();return;}
+    whole=src;
+    if (radius<2 || w<2 || h<2) {edges.clear();return;}
     auto map=[&](RECT r) {
         auto x=[&](LONG v) {return src.left+MulDiv(v-frame.left,src.right-src.left,w);};
         auto y=[&](LONG v) {return src.top+MulDiv(v-frame.top,src.bottom-src.top,h);};
-        return RECT{x(r.left),y(r.top),x(r.right),y(r.bottom)};
+        // 小于预览区域的源窗口放大时，上下相邻两段可能映射到同一像素行。
+        RECT part{x(r.left),y(r.top),x(r.right),y(r.bottom)};
+        part.top=std::min(part.top,src.bottom-1);
+        part.bottom=std::max(part.bottom,part.top+1);
+        return part;
     };
     size_t n=0;
     auto add=[&](RECT dest) {
@@ -134,7 +150,7 @@ void StageView::Pane::Present(int shift,BYTE alpha) {
         break;
     }
     if (edges.empty()) {
-        if (!draw(thumb.get(),frame,nullptr)) thumb.reset();
+        if (!draw(thumb.get(),frame,IsRectEmpty(&whole)?nullptr:&whole)) thumb.reset();
     } else if (!draw(thumb.get(),middle,&crop)) {
         edges.clear();
         thumb.reset();
@@ -306,6 +322,7 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
                 if (prior.source!=p.source || prior.pid!=p.pid || prior.thread!=p.thread) continue;
                 p.thumb=std::move(prior.thumb);
                 p.edges=std::move(prior.edges);
+                p.whole=prior.whole;
                 shared=true;
             }
             if (animate && shared && c.group==cache.group) {

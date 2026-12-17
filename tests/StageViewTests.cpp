@@ -5,6 +5,26 @@
 
 namespace lume {
 struct StageViewTest {
+    static bool Resize(HWND host,HWND window) {
+        StageView::Pane p;
+        p.source=window;
+        HTHUMBNAIL thumbnail{};
+        if (FAILED(DwmRegisterThumbnail(host,window,&thumbnail)) || !thumbnail) return false;
+        p.thumb.reset(thumbnail);
+        // 复用同一个源，先将小窗放大，再切到高度不足以分段的狭长窗格，随后恢复。
+        for (int height:{512,2,192}) {
+            p.frame={0,0,720,height};
+            p.Round(host,std::min(height/2,18),false);
+            p.Present(0,255);
+            if (!p.thumb || p.whole.right!=400 || p.whole.bottom!=240 ||
+                p.edges.empty()!=(height==2)) return false;
+            for (const auto& strip:p.edges) {
+                RECT clipped{};
+                if (!IntersectRect(&clipped,&p.whole,&strip.from) || !EqualRect(&clipped,&strip.from)) return false;
+            }
+        }
+        return true;
+    }
     static bool Rounded(const StageView& view,HWND window) {
         for (const auto& card:view.cards_) for (const auto& p:card.Panes()) {
             if (p.source!=window) continue;
@@ -309,6 +329,7 @@ void ExerciseSplit(int dpi,bool right) {
 void Exercise(int dpi,bool right) {
     PrivateWindow sources[]{PrivateWindow(0),PrivateWindow(1),PrivateWindow(2),PrivateWindow(3)};
     PrivateWindow host;
+    CheckCard(StageViewTest::Resize(host.window,sources[0].window));
     DockPalette palette;
     StageView stage;
     Model model;

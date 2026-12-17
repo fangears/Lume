@@ -62,7 +62,7 @@ private:
         Thumbnail thumb;
         struct Strip { Thumbnail thumb; RECT from{},to{}; };
         std::vector<Strip> edges;
-        RECT middle{},crop{};
+        RECT middle{},crop{},whole{};
         void Round(HWND host,int radius,bool moving);
         void Present(int shift,BYTE alpha);
     };
