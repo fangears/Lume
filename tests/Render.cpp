@@ -98,14 +98,19 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     app(L"照片",picture,main);
     app(L"音乐",player,side);
     if (panel==12) {
-        // 三组分别有四个、两个、一个窗口。使用产品布局和绘制代码核对偏移与顶部留白。
+        // 同一应用的六扇窗口。两组左右分屏各占一张，另两扇独立显示。
         m.stageMode=m.showZones=true;
-        app(L"概览",chart,main);
-        app(L"概览",chart,main);
-        app(L"概览",chart,main);
-        app(L"备忘录",notes,main);
-        for (auto& window:apps) if (window.monitor==main)
-            window.stageParked=window.isMinimized=true;
+        apps.clear();
+        for (int i=0;i<6;++i) {
+            app(L"概览",chart,main);
+            auto& item=apps.back();
+            item.processId=42;
+            item.stageParked=item.isMinimized=true;
+            if (i>=4) continue;
+            item.snapGroup=1+i/2;
+            const int mid=i<2?960:1280;
+            item.snapBounds={i%2?mid:0,0,i%2?1920:mid,1080};
+        }
     }
     if (panel==4 || panel==1 || panel==5 || batteries) {
         apps[0].isActive=true;
@@ -118,6 +123,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         }
     }
     m.SetWindows(std::move(apps));
+    if (panel==12 && m.Rail(true,main,m.height).count!=4) return 8;
     m.MoveDockItem(0,{0,true});
     m.stageMode=true;
     m.stageDisplays={{nullptr,1,L"主屏"},{nullptr,2,L"屏幕 2"}};
@@ -176,6 +182,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         colors.push_back(static_cast<const Pixel*>(bits)[cy*w+cx]|0xff000000);
     }
     if (rows) palette.bands.push_back(GlassSource::Blur({0,0,w,h},step,rows,columns,std::move(colors)));
+    unsigned previews{};
     auto draw=[&](View view,Layout layout,int hot=-1) {
         auto r=layout.bounds.pixels(dpi);
         if (view==View::Dock) {
@@ -184,12 +191,22 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         }
         if (view==View::Rail) {
             POINT at{r.left,r.top+MulDiv(28,dpi,96)};
-            for (auto& b:layout.buttons) {
-                auto preview=PreviewArea(b.box).pixels(dpi);
-                OffsetRect(&preview,at.x,at.y);
-                sample::Miniature(dc,preview,b.index);
-            }
+            // 先构建侧栏遮罩与预览坐标，再将每扇示例窗口填到自己的位置，最后叠上角标。
+            auto state=SaveDC(dc);
+            IntersectClipRect(dc,0,0,0,0);
             stage.DrawTo(dc,at,layout,m,dpi,{hot},palette);
+            RestoreDC(dc,state);
+            for (int i=0;i<static_cast<int>(m.windows.size());++i) {
+                auto preview=stage.Origin(m.windows[i].handle);
+                if (IsRectEmpty(&preview)) continue;
+                OffsetRect(&preview,at.x,at.y);
+                sample::Miniature(dc,preview,i);
+                ++previews;
+            }
+            state=SaveDC(dc);
+            SetViewportOrgEx(dc,at.x,at.y,nullptr);
+            stage.CopyOverlay(dc);
+            RestoreDC(dc,state);
             return;
         }
         int state=SaveDC(dc);
@@ -226,7 +243,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         draw(View::Downloads,m.Downloads(dock.bounds.x+downloads->box.x+downloads->box.w/2));
     }
     GdiFlush();
-    int result=0;
+    int result=panel==12 && previews!=6?9:0;
     {
         Gdiplus::Bitmap bitmap(w,h,w*4,PixelFormat32bppRGB,static_cast<BYTE*>(bits));
         constexpr CLSID png{0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
