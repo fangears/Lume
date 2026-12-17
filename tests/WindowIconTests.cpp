@@ -1,6 +1,8 @@
 #include "Services/WindowIcon.h"
+#include "src/DockArt.h"
 #include <shlobj.h>
 #include <shellapi.h>
+#include <gdiplus.h>
 #include <propkey.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -39,6 +41,66 @@ void paths() {
             L"https://example.invalid/icon.ico,0",L"relative.ico,0",L"D:\\Other\\item.ico,0",
             L"%LOCALAPPDATA%\\icon.ico,0",L"C:\\Windows\\System32\\shell32.dll,-42"})
         require(!Resolve(image,path,local));
+}
+
+void dockIcons() {
+    using lume::Action;
+    using lume::DockArt;
+    using lume::DockTile;
+    struct GraphicsScope {
+        ULONG_PTR token{};
+        GraphicsScope() {
+            Gdiplus::GdiplusStartupInput input;
+            require(Gdiplus::GdiplusStartup(&token,&input,nullptr)==Gdiplus::Ok);
+        }
+        ~GraphicsScope() {Gdiplus::GdiplusShutdown(token);}
+    } graphics;
+    wchar_t windows[MAX_PATH]{},system[MAX_PATH]{};
+    require(GetSystemWindowsDirectoryW(windows,MAX_PATH) && GetSystemDirectoryW(system,MAX_PATH));
+    const auto explorer=std::filesystem::path(windows)/L"explorer.exe";
+    const auto resources=std::filesystem::path(system)/L"imageres.dll";
+    const auto logo=std::filesystem::path(system)/L"@WLOGO_96x96.png";
+    SHSTOCKICONINFO trash{sizeof(trash)},app{sizeof(app)},folder{sizeof(folder)};
+    require(SUCCEEDED(SHGetStockIconInfo(SIID_RECYCLER,SHGSI_ICONLOCATION,&trash)));
+    require(SUCCEEDED(SHGetStockIconInfo(SIID_APPLICATION,SHGSI_ICONLOCATION,&app)));
+    require(SUCCEEDED(SHGetStockIconInfo(SIID_FOLDER,SHGSI_ICONLOCATION,&folder)));
+
+    DockArt cache;
+    for (int dpi:{96,144,192}) {
+        const int side=dpi==96?96:dpi==144?128:160;
+        auto same=[&](Action action,const std::filesystem::path& file,int index) {
+            HICON image{};
+            if (PrivateExtractIconsW(file.c_str(),index,side,side,&image,nullptr,1,0)!=1 || !image) return false;
+            Icon owner(image,DestroyIcon);
+            DockTile expected;
+            expected.Build(Action::Switch,image,side);
+            const auto& actual=cache.Get(action,nullptr,dpi);
+            require(actual.full==expected.full && actual.half==expected.half);
+            return true;
+        };
+        // 系统版本缺少某项资源时仍可使用系统文件夹或窗口切换器。
+        require(same(Action::Directory,explorer,0) || same(Action::Directory,folder.szPath,folder.iIcon));
+        require(same(Action::Trash,trash.szPath,trash.iIcon));
+        require(same(Action::Switch,app.szPath,app.iIcon));
+        require(same(Action::Downloads,resources,-184) || same(Action::Downloads,folder.szPath,folder.iIcon));
+        require(same(Action::Mission,resources,-1021) || same(Action::Mission,explorer,-258));
+        const auto& start=cache.Get(Action::Start,nullptr,dpi);
+        require(start.size==side*5/4);
+        require(start.full!=cache.Get(Action::Switch,nullptr,dpi).full);
+        if (!std::filesystem::exists(logo)) require(same(Action::Start,resources,-5308));
+        else if (dpi==96) {
+            // 仅比较原图内部的不透明色块，忽略图标附带的外阴影和缩放边缘。
+            Gdiplus::Bitmap source(logo.c_str());
+            require(source.GetLastStatus()==Gdiplus::Ok);
+            for (int y:{24,72}) for (int x:{24,72}) {
+                Gdiplus::Color c;
+                require(source.GetPixel(x,y,&c)==Gdiplus::Ok && c.GetA()==255);
+                require(start.full[(y+side/8)*start.size+x+side/8]==c.GetValue());
+            }
+        }
+        const auto icon=LoadIconW(nullptr,IDI_WARNING);
+        require(cache.Get(Action::Switch,icon,dpi).full!=cache.Get(Action::Switch,nullptr,dpi).full);
+    }
 }
 
 constexpr UINT ready=WM_APP+1;
@@ -247,7 +309,7 @@ int main(int argc,char** argv) {
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
     if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 2;
-    try {paths();windows();taskbarResources();}
+    try {paths();dockIcons();windows();taskbarResources();}
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     CoUninitialize();
     SetThreadDesktop(previous);
