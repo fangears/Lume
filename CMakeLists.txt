@@ -8,7 +8,7 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc
 
 add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/DesktopService.cpp Services/WindowService.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
-  Services/TrayService.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp
+  Services/TrayService.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp Services/AutoStart.cpp
   Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   src/Model.cpp src/MissionKey.cpp src/MissionLayout.cpp src/MissionView.cpp src/MissionControl.cpp src/Zones.cpp src/Motion.cpp src/Genie.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/DockPreview.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/TaskMenu.cpp src/ContextMenu.cpp src/SettingsView.cpp)
@@ -57,6 +57,10 @@ if(BUILD_TESTING)
   target_include_directories(LumeVirtualDesktopIsolation PRIVATE .)
   target_link_libraries(LumeVirtualDesktopIsolation PRIVATE oleacc oleaut32)
   add_test(NAME virtual-desktop-isolation COMMAND LumeVirtualDesktopIsolation)
+  add_executable(LumeAutoStartTests tests/AutoStartTests.cpp Services/AutoStart.cpp)
+  target_include_directories(LumeAutoStartTests PRIVATE .)
+  target_link_libraries(LumeAutoStartTests PRIVATE advapi32)
+  add_test(NAME auto-start COMMAND LumeAutoStartTests)
   add_executable(LumePanels tests/PanelInteractions.cpp ${LUME_UI} src/Lume.rc)
   target_link_options(LumePanels PRIVATE /MANIFEST:NO)
   target_compile_definitions(LumePanels PRIVATE LUME_PANEL_TEST)
