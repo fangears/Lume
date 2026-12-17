@@ -704,6 +704,8 @@ void App::ChangeSpace() {
     if (next.id!=space_.id) {
         KillTimer(board_.hwnd,TrayFocusCheck);
         KillTimer(board_.hwnd,SnapSettled);
+        KillTimer(board_.hwnd,RestoreCheck);
+        restoring_={};
         dockPreview_.Hide();
         dockThumbnails_.Clear();
         dockDirty_=true;
@@ -721,7 +723,7 @@ void App::ChangeSpace() {
         StopTransition();
         active_=false;
         SyncDesktop();
-        framedWindow_=nullptr;
+        framedWindow_={};
         dock_.motion.Clear();
         model_.recent.clear();
         model_.selectedFile.clear();
@@ -802,7 +804,7 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     // 自己的日历等临时面板获得焦点时，保留其下方的应用身份和侧栏筛选。
     if (fg && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd || fg==trayPanel_.hwnd) && !active_) {
         for (const auto& old:model_.windows) if (old.isActive && !old.isMinimized) {
-            for (auto& w:next) if (w.handle==old.handle && w.processId==old.processId && !w.isMinimized)
+            for (auto& w:next) if (w.Identity()==old.Identity() && !w.isMinimized)
                 w.isActive=true;
             break;
         }
@@ -812,14 +814,12 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     if (desktopRevealed_ && (active_ || (!parkResults_.Pending() && focus!=next.end())))
         desktopRevealed_=false;
     const auto priorWindow=framedWindow_;
-    const auto priorPid=framedPid_;
     const auto priorRect=lastFrame_;
     if (focus!=next.end() && !IsIconic(focus->handle)) {
         RECT bounds{};
         if ((SUCCEEDED(DwmGetWindowAttribute(focus->handle,DWMWA_EXTENDED_FRAME_BOUNDS,&bounds,sizeof(bounds))) ||
              GetWindowRect(focus->handle,&bounds)) && !IsRectEmpty(&bounds)) {
-            framedWindow_=focus->handle;
-            framedPid_=focus->processId;
+            framedWindow_=focus->Identity();
             lastFrame_=bounds;
         }
     }
@@ -844,28 +844,28 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
         previewsDirty_=dockDirty_=true;
         fonts_.icons.clear();
     }
-    HWND previous{};
+    WindowIdentity previous{};
     RECT previousFrame{},arrival{};
     bool wasMinimized=false;
     const auto target=focus==next.end()?nullptr:focus->handle;
     if (!returning && stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_ && (!screen || fitted) && !active_) {
         const auto local=clicked?clicked:target?focus->monitor:nullptr;
         for (const auto& item:model_.windows) {
-            if ((item.isActive || (clicked && item.stillOnStage && item.handle==priorWindow)) &&
+            if ((item.isActive || (clicked && item.stillOnStage && item.Identity()==priorWindow)) &&
                 (!local || item.monitor==local) && !item.isMinimized && item.handle!=target) {
-                previous=item.handle;
-                if (priorWindow==previous && priorPid==item.processId) previousFrame=priorRect;
+                previous=item.Identity();
+                if (priorWindow==previous) previousFrame=priorRect;
             }
-            if (item.handle==target && !item.isActive) {
+            if (target && item.Identity()==focus->Identity() && !item.isActive) {
                 wasMinimized=item.isMinimized;
                 arrival=item.isMinimized && !item.stageParked?MinimizedIcon(item.handle):CardFor(item);
             }
         }
         if (local && stage_.Enabled()) {
-            if (const auto* top=model_.FrontOn(local);top && top->handle!=target && top->handle!=previous) {
-                previous=top->handle;
+            if (const auto* top=model_.FrontOn(local);top && top->handle!=target && top->Identity()!=previous) {
+                previous=top->Identity();
                 previousFrame={};
-                if (priorWindow==previous && priorPid==top->processId) previousFrame=priorRect;
+                if (priorWindow==previous) previousFrame=priorRect;
             }
         }
     }
@@ -876,7 +876,7 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     if (shrinking>=0) {
         const auto& app=next[shrinking];
         if (reveal_.Holds(app,space_.id)) shrinking=-1;
-        else if (app.handle==priorWindow && app.processId==priorPid) shrinkFrame=priorRect;
+        else if (app.Identity()==priorWindow) shrinkFrame=priorRect;
     }
     model_.SetWindows(std::move(next),std::move(others));
     if (shrinking>=0) model_.RevealMinimized(shrinking);
@@ -894,7 +894,7 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
             }
         }
         if (canFocus) applyFocus(model_.windows);
-        if (shrinking<0 && (previous || wasMinimized)) AnimateStageChange(previous,previousFrame,arrival,wasMinimized);
+        if (shrinking<0 && (previous.handle || wasMinimized)) AnimateStageChange(previous,previousFrame,arrival,wasMinimized);
     }
     Render(force || surfaceChange);
     if (shrinking>=0) AnimateMinimize(shrinking,shrinkFrame);
@@ -1256,10 +1256,9 @@ void App::Timer(UINT_PTR timer) {
         SetTimer(board_.hwnd,StageLayout,60,nullptr);
         break;
     case RestoreCheck: {
-        DWORD pid{};
-        GetWindowThreadProcessId(restoring_,&pid);
-        if (pid==restorePid_) windows_.Recover(restoring_);
-        restoring_=nullptr;
+        const auto target=restoring_;
+        restoring_={};
+        if (!switchingSpace_ && target.handle && target.Live()) windows_.Recover(target.handle);
         break;
     }
     case TaskMenuTimeout: CompleteTaskMenu(false,true);break;

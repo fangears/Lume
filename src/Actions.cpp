@@ -692,8 +692,7 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
         else if (minimized && !switchingSpace_) stage_.RestoreSubmitted(item,space_.id);
     }
     if (minimized) {
-        restoring_=item.handle;
-        restorePid_=item.processId;
+        restoring_=item.Identity();
         SetTimer(board_.hwnd,RestoreCheck,300,nullptr);
     }
     if (active_) Board(false);

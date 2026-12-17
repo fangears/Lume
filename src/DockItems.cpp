@@ -241,7 +241,7 @@ int Model::NewlyMinimized(std::span<const WindowItem> next) const {
         const auto& item=next[i];
         if (!MinimizedInDock(item) || !item.handle || !item.processId) continue;
         const auto before=std::ranges::find(windows,item.handle,&WindowItem::handle);
-        if (before==windows.end() || before->processId!=item.processId || before->isMinimized || before->stageParked) continue;
+        if (before==windows.end() || before->Identity()!=item.Identity() || before->isMinimized || before->stageParked) continue;
         if (found>=0) return -1;
         found=i;
     }

@@ -357,6 +357,7 @@ void staleBrowserSnapshot() {
     // 旧后台也不能替新窗口接收收起请求。使用最新快照后应仍然可以正常切换。
     auto old=items;
     ++old[0].threadId;
+    require(items[0].Identity().Live() && !old[0].Identity().Live());
     stage.Focus(old,focus,desktop,foreground);
     windows.check(3);
     old=items;

@@ -44,9 +44,7 @@ void include(HRGN mask,RECT r,int d) {
 } // namespace
 
 bool StageView::Pane::Valid() const {
-    DWORD current{};
-    const auto owner=GetWindowThreadProcessId(source,&current);
-    return owner && pid && current==pid && (!thread || thread==owner);
+    return WindowIdentity{source,pid,thread}.Live();
 }
 
 StageView::Card::Card(const Model& model,const Button& button,int buttonRow):buttonIndex(buttonRow) {

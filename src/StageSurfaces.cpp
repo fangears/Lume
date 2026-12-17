@@ -16,8 +16,7 @@ int bandHeight(const Surface& s) {
     return MulDiv(b.bounds.bottom-b.bounds.top,96,std::max(1,b.dpi));
 }
 bool valid(const WindowItem* item) {
-    DWORD pid{};
-    return item && GetWindowThreadProcessId(item->handle,&pid) && item->processId==pid;
+    return item && item->Identity().Live();
 }
 }
 
@@ -340,16 +339,16 @@ void App::TransitionTo(const WindowItem* old,RECT from,const WindowItem* next,RE
     }
     rail->strip.Handoff(effect.Compositing());
 }
-void App::AnimateStageChange(HWND previous,RECT previousFrame,RECT arrival,bool wasMinimized) {
+void App::AnimateStageChange(WindowIdentity previous,RECT previousFrame,RECT arrival,bool wasMinimized) {
     const auto& apps=model_.windows;
-    const auto old=std::ranges::find(apps,previous,&WindowItem::handle);
+    const auto old=std::ranges::find(apps,previous,&WindowItem::Identity);
     const auto next=std::ranges::find_if(apps,[](const auto& item) {return item.isActive && !item.isMinimized;});
     const auto monitor=next!=apps.end()?next->monitor:old!=apps.end()?old->monitor:nullptr;
     if (const auto* rail=RailFor(monitor);rail && rail->strip.transition.Active()) {
         const auto& current=rail->strip.transition;
         // 系统先报告正在退场的窗口最小化，随后才报告新焦点。只去重同一次切换。
         if ((next!=apps.end() && next->handle==current.Arriving()) ||
-            (next==apps.end() && previous && previous==current.Departing())) return;
+            (next==apps.end() && old!=apps.end() && previous.handle==current.Departing())) return;
     }
     const bool parked=old!=apps.end() && stage_.Enabled() && stage_.JustParked(*old,space_.id);
     // 仅替台前调度自己收起的窗口播放侧栏转场。主动最小化由程序坞处理。

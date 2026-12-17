@@ -112,8 +112,7 @@ private:
     std::vector<HWINEVENTHOOK> hooks_;
     HWINEVENTHOOK resizeHook_{};
     DWORD foregroundThread_{};
-    HWND restoring_{};
-    DWORD restorePid_{};
+    WindowIdentity restoring_{};
     Model model_;
     DesktopService desktop_;
     WindowService windows_;
@@ -205,8 +204,7 @@ private:
         bool aboveBoard{};
     } input_;
     FrameClock clock_;
-    HWND framedWindow_{};
-    DWORD framedPid_{};
+    WindowIdentity framedWindow_{};
     RECT lastFrame_{};
     HMONITOR frameScreen_{};
     int presents_{},presentFailures_{},pairs_{};
@@ -307,7 +305,7 @@ private:
     void Timer(UINT_PTR timer);
     void Fire(Surface&,Button button);
     void SwitchTo(Surface&,int index,Box source,bool join=false,bool exact=false,bool fromMission=false);
-    void AnimateStageChange(HWND previous,RECT previousFrame,RECT arrival,bool wasMinimized);
+    void AnimateStageChange(WindowIdentity previous,RECT previousFrame,RECT arrival,bool wasMinimized);
     RECT CardFor(const WindowItem&,HWND target=nullptr);
     RECT DockOrigin(const Surface&,const WindowItem&,Box fallback={}) const;
     void TransitionTo(const WindowItem* old,RECT from,const WindowItem* next,RECT to,RECT previousFrame={});

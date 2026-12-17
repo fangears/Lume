@@ -25,6 +25,18 @@ inline bool IsSettingsWindow(HWND h) {
            GetClassNameW(h,name,64) && !lstrcmpW(name,settingsClass);
 }
 
+// 跨刷新保存轻量身份。窗口切换动效和延迟还原均只使用同一扇窗口的记录。
+struct WindowIdentity {
+    HWND handle{};
+    DWORD process{},thread{};
+    bool operator==(const WindowIdentity&) const=default;
+    bool Live() const {
+        DWORD pid{};
+        const auto owner=GetWindowThreadProcessId(handle,&pid);
+        return owner && process && pid==process && (!thread || thread==owner);
+    }
+};
+
 struct WindowItem {
     HWND handle{};
     DWORD processId{};
@@ -44,6 +56,7 @@ struct WindowItem {
     unsigned long long snapGroup{};
     std::array<int,4> snapBounds{};
     DWORD threadId{};
+    WindowIdentity Identity() const {return {handle,processId,threadId};}
     bool operator==(const WindowItem&) const = default;
 };
 

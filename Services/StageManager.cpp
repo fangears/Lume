@@ -221,8 +221,7 @@ struct StageManager::State {
     Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
     std::vector<Group> groups;
     std::unordered_map<HWND, Parked> parked;
-    HWND last{};
-    DWORD lastPid{},lastThread{};
+    WindowIdentity last{};
     Scope scope{};
     struct TrayOrigin { HWND window; DWORD pid,thread; Scope scope; };
     std::vector<TrayOrigin> trayOrigins;
@@ -563,7 +562,7 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
     auto& state=*state_;
     const Scope scope{target.monitor,desktop};
     if (!state.InScope(target.handle,scope,true)) return;
-    state.last=nullptr;
+    state.last={};
     if (!target.snapGroup) return;
     // 没有新窗口事件时，用户也可能再次点击上次未能还原的同一组。
     state.Prune();
@@ -654,7 +653,7 @@ void StageManager::Join(const WindowItem& lead, const WindowItem& other, const G
         a->members.insert(a->members.end(), b->members.begin(), b->members.end());
         groups.erase(b);
     }
-    state_->last = nullptr;
+    state_->last={};
 }
 
 void StageManager::Separate(const WindowItem& item, const GUID& desktop) {
@@ -663,7 +662,7 @@ void StageManager::Separate(const WindowItem& item, const GUID& desktop) {
     if (group == state_->groups.end()) return;
     std::erase_if(group->members, [&](const auto& app) { return app.Is(item); });
     if (group->members.size() < 2) state_->groups.erase(group);
-    state_->last = nullptr;
+    state_->last={};
 }
 
 void StageManager::DesktopResults::Observe() {
@@ -709,7 +708,7 @@ bool StageManager::ParkDesktop(std::span<const WindowItem> current, HMONITOR mon
         else ++results->empty;
     }
     // 用户点回原应用也算一次切换，需要同时还原同屏的组合窗口。
-    if (sent && state.scope==scope) state.last=nullptr;
+    if (sent && state.scope==scope) state.last={};
     return sent;
 }
 
@@ -728,7 +727,7 @@ bool StageManager::ShowDesktop(std::span<const WindowItem> items,const GUID& des
         sent=true;
     }
     if (sent) {
-        state.last=nullptr;
+        state.last={};
         if (const auto shell=GetShellWindow()) SetForegroundWindow(shell);
     }
     return sent;
@@ -776,8 +775,8 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
     if (!thread || !Ordinary(target,tray)) return;
     const Scope scope{lead->monitor, desktop};
     if (!state.InScope(target, scope, true)) return;
-    const bool switched=state.last!=target || state.lastPid!=lead->processId || state.lastThread!=thread ||
-                        state.scope!=scope || state.lastGroup!=lead->snapGroup;
+    const WindowIdentity identity{target,lead->processId,thread};
+    const bool switched=state.last!=identity || state.scope!=scope || state.lastGroup!=lead->snapGroup;
     // 贴靠助手可能先激活新应用，随后才把它安排到余下的空间。只等尚未填满的
     // 贴靠窗口，普通应用切换及明确的托盘启动不受影响，同一目标不会连续推迟。
     const auto now=GetTickCount64();
@@ -818,7 +817,7 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
         return;
     }
     // 短暂失焦可能中断同组处理，只有整次遍历完成后才能去重相同的前台通知。
-    state.last=nullptr;
+    state.last={};
     for (const auto& item : current) {
         if (item.monitor != scope.monitor) continue;
         HWND window = item.handle;
@@ -840,9 +839,7 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
         if (switched) state.Park(item,scope,target,foreground,false);
     }
     if (foreground()==target) {
-        state.last=target;
-        state.lastPid=lead->processId;
-        state.lastThread=thread;
+        state.last=identity;
         state.lastGroup=lead->snapGroup;
     }
 }

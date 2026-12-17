@@ -157,6 +157,9 @@ void CheckMinimizedLanding(HMONITOR a,HMONITOR b) {
         next[22].processId++;
         CheckScreen(m.NewlyMinimized(next)<0);
         next[22].processId--;
+        next[22].threadId++;
+        CheckScreen(m.NewlyMinimized(next)<0);
+        next[22].threadId--;
         next[26].isMinimized=true;
         CheckScreen(m.NewlyMinimized(next)<0);
         next[26].isMinimized=false;
