@@ -11,11 +11,13 @@ namespace {
 using namespace lume;
 constexpr CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
 bool save(std::filesystem::path path,const Model& m,SettingsView::Page page,int w,int h,int dpi,bool dark,
-          int scroll=0,UpdateStatus update={},bool keyboard=false) {
+          int scroll=0,UpdateStatus update={},bool keyboard=false,std::optional<bool> autoStart=true,bool autoStartError=false) {
     SettingsView v;
     v.page=page;
     v.dark=dark;
     v.update=std::move(update);
+    v.autoStart=autoStart;
+    v.autoStartError=autoStartError;
     v.Arrange(m,w,h);
     if (keyboard) v.Focus(SettingsView::navCount);
     v.Scroll(scroll);
@@ -50,7 +52,10 @@ bool updates(const std::filesystem::path& out,const Model& m) {
         u.phase=phase;
         return save(out/file,m,Page::Updates,w,h,dpi,dark,scroll,u,keyboard);
     };
-    if (!sample(L"updates-idle.png",Idle) || !sample(L"updates-checking.png",Checking,480,370,120)) return false;
+    if (!sample(L"updates-idle.png",Idle) ||
+        !save(out/L"startup-unavailable.png",m,Page::Updates,480,370,120,true,999,u,false,std::nullopt) ||
+        !save(out/L"startup-denied.png",m,Page::Updates,610,540,144,false,0,u,false,false,true) ||
+        !sample(L"updates-checking.png",Checking,480,370,120)) return false;
     u.checked=L"今天  10:36";
     u.installed=true;
     if (!sample(L"updates-current.png",Current)) return false;

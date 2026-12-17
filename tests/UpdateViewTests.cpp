@@ -27,6 +27,7 @@ void layouts() {
     };
     for (auto [phase,primary,version]:states) for (bool dark:{false,true}) {
         view.dark=dark;
+        view.autoStart=dark;
         view.update.phase=phase;
         view.update.installed=dark;
         view.update.automatic=!dark;
@@ -34,19 +35,21 @@ void layouts() {
         view.update.detail=phase==Failed?L"暂时无法完成操作，请稍后重试。":L"";
         for (int w:{480,609,610,761,762,824,1280}) for (int h:{370,419,420,519,520,540,610,900}) {
             view.Arrange(m,w,h);
-            expect(view.rows.size()==action+3 && view.rows[int(Page::Updates)].checked);
-            expect(view.groups.size()==2 && view.groups.front().area==view.hero);
-            expect(view.hero.bottom()<view.groups.back().area.y);
-            expect(view.rows[action].option==primary && view.rows[action+1].option==Option::AutoUpdate);
-            expect(view.rows[action+1].checked==view.update.automatic);
-            expect(view.rows[action+2].option==Option::ReleaseNotes);
-            if (h>=540 || view.update.detail.empty()) expect(!view.limit);
+            expect(view.rows.size()==action+4 && view.rows[int(Page::Updates)].checked);
+            expect(view.groups.size()==3 && view.groups.front().area==view.hero);
+            expect(view.hero.bottom()<view.groups[1].area.y && view.groups[1].area.bottom()<view.groups.back().area.y);
+            expect(view.rows[action].option==primary && view.rows[action+1].option==Option::AutoStart);
+            expect(view.rows[action+1].checked==dark);
+            expect(view.rows[action+2].option==Option::AutoUpdate && view.rows[action+2].checked==view.update.automatic);
+            expect(view.rows[action+3].option==Option::ReleaseNotes);
+            if (h>=540) expect(!view.limit);
             for (int i=0;i<int(view.rows.size());++i) {
                 const auto& row=view.rows[i];
                 const auto b=row.area;
                 expect(b.x>=0 && b.right()<=w && b.w>0 && b.h>=28);
                 expect(row.enabled==(i<action || phase!=Applying));
                 if (row.enabled) expect(view.Focus(i) && view.focus==i);
+                else view.Scroll(b.y-view.scroll-12);
                 const int y=b.y-(i<action?0:view.scroll);
                 expect(y>=0 && y+b.h<=h);
                 for (int dpi:{96,120,144,168,192}) {
@@ -65,6 +68,8 @@ void stateChanges() {
     view.Navigate(Page::Updates);
     for (const int h:{370,540,610}) {
         view.update.phase=Available;
+        view.autoStart=false;
+        view.autoStartError=false;
         view.Arrange(m,480,h);
         expect(view.Focus(action));
         const auto button=view.rows[action].area;
@@ -79,6 +84,17 @@ void stateChanges() {
             view.Arrange(m,480,h);
             expect(view.rows==before && view.pressed==action && view.hot==action && view.focus==action);
         }
+        // 下载期间也能切换登录启动，异常状态不应显示为关闭或挪动取消按钮。
+        view.autoStart=true;
+        view.Arrange(m,480,h);
+        expect(view.rows[action+1].checked && view.rows[action].area==button);
+        view.autoStartError=true;
+        view.Arrange(m,480,h);
+        expect(view.rows[action+1].enabled && view.rows[action+1].detail.find(L"重试")!=std::wstring::npos);
+        view.autoStart.reset();
+        view.Arrange(m,480,h);
+        expect(!view.rows[action+1].enabled && view.rows[action+1].detail.find(L"同名")!=std::wstring::npos);
+        expect(view.rows[action].area==button && view.rows[action+2].enabled);
         view.update.phase=Ready;
         view.Arrange(m,480,h);
         expect(view.pressed==-1 && view.hot==-1 && view.rows[action].area==button);

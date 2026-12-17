@@ -1,6 +1,7 @@
 #pragma once
 #include "DockGlass.h"
 #include "Services/Update.h"
+#include <optional>
 
 namespace lume {
 
@@ -13,7 +14,7 @@ struct SettingsView {
         Navigate, Project, Dock, MenuBar, AutoZones, Screens, Desktops, DockBackground, DockZoom, Magnify, SystemBar,
         Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
         Zones, Appearance, Counts, Manage, NewZone, Genie, MissionKey, MissionMotion, TryMission,
-        AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes
+        AutoStart, AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes
     };
     struct Row {
         Box area;
@@ -27,6 +28,8 @@ struct SettingsView {
     struct Group {Box area;std::wstring title;};
     Page page{Page::Dock};
     UpdateStatus update;
+    std::optional<bool> autoStart;
+    bool autoStartError{};
     std::vector<Row> rows;
     std::vector<Group> groups;
     Box hero;
@@ -51,6 +54,8 @@ struct SettingsView {
     void Draw(HDC dc,int dpi,const Model&,HICON logo,FontCache&,DockPalette&);
 private:
     UpdatePhase lastPhase_{};
+    std::optional<bool> lastAutoStart_;
+    bool lastAutoStartError_{};
     int logoSize_{};
     std::unique_ptr<HICON__,decltype(&DestroyIcon)> logo_{nullptr,DestroyIcon};
 };

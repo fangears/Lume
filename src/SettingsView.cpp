@@ -7,7 +7,7 @@ namespace lume {
 namespace {
 using Option=SettingsView::Option;
 using Page=SettingsView::Page;
-constexpr const wchar_t* names[]={L"程序坞与顶栏",L"台前调度",L"桌面分区",L"调度中心",L"软件更新"};
+constexpr const wchar_t* names[]={L"程序坞与顶栏",L"台前调度",L"桌面分区",L"调度中心",L"启动与更新"};
 static_assert(std::size(names)==SettingsView::pageCount);
 constexpr int screenHeight=58;
 constexpr int appearanceHeight=56;
@@ -72,11 +72,14 @@ struct UpdateCard {
 void SettingsView::Arrange(const Model& m,int w,int h) {
     // 下载进度只影响绘制。避免重建相同的控件，也不打断用户按住的取消按钮。
     if (page==Page::Updates && width==w && height==h && rows.size()>=navCount && rows[int(page)].checked &&
-        lastPhase_==UpdatePhase::Downloading && update.phase==lastPhase_) {
+        lastPhase_==UpdatePhase::Downloading && update.phase==lastPhase_ &&
+        lastAutoStart_==autoStart && lastAutoStartError_==autoStartError) {
         for (auto& r:rows) if (r.option==Option::AutoUpdate) r.checked=update.automatic;
         return;
     }
     lastPhase_=update.phase;
+    lastAutoStart_=autoStart;
+    lastAutoStartError_=autoStartError;
     width=std::max(w,1);
     height=std::max(h,1);
     sidebar=width>=762?196:width>=610?160:62;
@@ -91,10 +94,11 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     if (page==Page::Zones) hero.h=height>=590?92:height>=552?68:56;
     if (page==Page::Dock && hero.h) hero.h=std::clamp(height-515,76,96);
     const int gap=height>=420 && page!=Page::Dock?22:14;
-    const int padding=page==Page::Dock?12:page==Page::Mission && height<420?10:height>=420 && (page!=Page::Zones || height>=590)?26:(page==Page::Updates?10:12);
+    const int padding=page==Page::Dock || page==Page::Updates?12:page==Page::Mission && height<420?10:
+                      height>=420 && (page!=Page::Zones || height>=590)?26:12;
     if (page==Page::Updates) {
         const bool note=!update.detail.empty() && update.phase!=UpdatePhase::Downloading;
-        const int options=gap+groupTitleHeight+detailRowHeight+plainRowHeight+padding;
+        const int options=2*(gap+groupTitleHeight+detailRowHeight)+plainRowHeight+padding;
         hero.h=std::clamp(height-top-options,note?196:160,286);
     }
     rows.clear();
@@ -220,6 +224,10 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         groups.push_back({hero,{}});
         rows.push_back({UpdateCard(hero).button,action.option,0,action.label,{},false,enabled});
         y=hero.bottom();
+        group(L"启动");
+        const auto detail=!autoStart?L"无法读取启动项或已存在同名项。":
+                          autoStartError?L"未能更改启动项，请检查权限后重试。":L"仅对当前账户生效。";
+        row(Option::AutoStart,L"登录时自动启动微光桌面",detail,autoStart.value_or(false),enabled && autoStart.has_value());
         group(L"更新选项");
         row(Option::AutoUpdate,L"自动检查更新",L"每 24 小时检查一次，由你决定何时更新。",update.automatic,enabled);
         row(Option::ReleaseNotes,L"版本说明",{},false,enabled);
@@ -613,7 +621,7 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
             p.fill(r,13,dark?0xff2b2c30:0xffffffff);
             if (page==Page::Updates) {
                 if (&group==&groups.front()) p.updateCard(r,update,dark,ink,muted);
-                else {
+                else if (&group==&groups.back()) {
                     const auto checked=update.checked.empty()?L"尚未检查":L"上次检查  "+update.checked;
                     p.captions.push_back({{r.x+80,r.y-28,r.w-82,25},checked,12,muted,false,false,DT_RIGHT});
                 }
@@ -715,6 +723,7 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 p.text(label,row.name,13,row.enabled?(row.checked?ink:muted):faint,row.checked,false,true);
             } else {
                 const bool display=row.option==Option::Reserve && size_t(row.index)<m.stageDisplays.size();
+                const bool startup=row.option==Option::AutoStart;
                 const auto state=display?m.Reservation(row.index):ReservationState::Normal;
                 const bool failed=state==ReservationState::Unavailable;
                 if (display) {
@@ -741,9 +750,12 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 if (!display && row.option!=Option::Magnify) {
                     const int span=r.w-(action?55:86);
                     p.text({r.x+17,y-(row.detail.empty()?12:22),span,24},row.name,14,row.enabled?ink:faint);
-                    p.text({r.x+17,y+1,span,19},row.detail,12,row.enabled?muted:faint);
+                    const auto detail=startup && (!autoStart || autoStartError)?(dark?0xffffbf63:0xffa45106):row.enabled?muted:faint;
+                    p.text({r.x+17,y+1,span,19},row.detail,12,detail);
                 }
-                if (failed) {
+                if (startup && !autoStart) {
+                    p.text({r.right()-66,r.y,60,r.h},L"不可用",13,muted,false,false,true);
+                } else if (failed) {
                     p.text(r,L"关闭",13,muted,false,false,true);
                 } else if (state==ReservationState::Checking) {
                     p.text(r,L"确认中",12,muted,false,false,true);

@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Services/AutoStart.h"
 #include "Services/Dpi.h"
 #include <algorithm>
 #include <dwmapi.h>
@@ -23,6 +24,10 @@ void titleTheme(HWND window,bool dark) {
     const COLORREF color=dark?RGB(31,32,36):RGB(246,246,248);
     DwmSetWindowAttribute(window,DWMWA_USE_IMMERSIVE_DARK_MODE,&mode,sizeof(mode));
     DwmSetWindowAttribute(window,DWMWA_CAPTION_COLOR,&color,sizeof(color));
+}
+void readAutoStart(SettingsView& view) {
+    view.autoStart=AutoStart::Enabled();
+    view.autoStartError=false;
 }
 }
 
@@ -70,6 +75,7 @@ void App::OpenSettings(std::optional<SettingsView::Page> page) {
         preferences_->Navigate(*page);
         preferences_->keyboard=false;
     }
+    readAutoStart(*preferences_);
     if (IsIconic(settingsWindow_)) ShowWindow(settingsWindow_,SW_RESTORE);
     RefreshSettings();
     // 静默启动时，首次 ShowWindow 的显示状态可能受启动参数控制。
@@ -127,7 +133,7 @@ void App::UpdateChanged() {
         data.uFlags=NIF_INFO|NIF_REALTIME;
         data.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME;
         wcscpy_s(data.szInfoTitle,(L"微光桌面 "+updates_.Status().version+L" 已发布").c_str());
-        wcscpy_s(data.szInfo,L"点此打开「软件更新」，查看版本说明或更新。");
+        wcscpy_s(data.szInfo,L"点此打开「启动与更新」，查看版本说明或更新。");
         Shell_NotifyIconW(NIM_MODIFY,&data);
     }
     if (event==Event::Downloaded && here && !busy) updates_.Apply();
@@ -184,6 +190,7 @@ void App::ApplySetting(SettingsView::Row row) {
     switch (row.option) {
     case Opt::Navigate:
         v.Navigate(static_cast<SettingsView::Page>(row.index));
+        if (v.page==SettingsView::Page::Updates) readAutoStart(v);
         RefreshSettings();
         return;
     case Opt::Project:
@@ -259,6 +266,15 @@ void App::ApplySetting(SettingsView::Row row) {
     case Opt::Counts: m.zoneCounts=!m.zoneCounts;Changed();return;
     case Opt::Manage: DestroyWindow(settingsWindow_);Board(true);return;
     case Opt::NewZone: ZoneName();return;
+    case Opt::AutoStart: {
+        if (!v.autoStart) return;
+        const bool desired=!*v.autoStart;
+        const bool changed=AutoStart::Set(desired);
+        v.autoStart=AutoStart::Enabled();
+        v.autoStartError=!changed || v.autoStart!=desired;
+        RefreshSettings();
+        return;
+    }
     case Opt::AutoUpdate:
         m.autoUpdate=!m.autoUpdate;
         updates_.Automatic(m.autoUpdate);
@@ -307,7 +323,16 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
     switch (msg) {
     case WM_ACTIVATE:
         if (LOWORD(w)==WA_INACTIVE && v.recording>=0) {v.EndRecording();redraw();}
-        if (LOWORD(w)!=WA_INACTIVE && !HIWORD(w)) SettingsForeground();
+        if (LOWORD(w)!=WA_INACTIVE && !HIWORD(w)) {
+            SettingsForeground();
+            if (v.page==SettingsView::Page::Updates) {
+                if (const auto current=AutoStart::Enabled();current!=v.autoStart) {
+                    v.autoStart=current;
+                    v.autoStartError=false;
+                    RefreshSettings();
+                }
+            }
+        }
         QueueRefresh(true);
         break;
     case WM_EXITSIZEMOVE:

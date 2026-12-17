@@ -2,6 +2,8 @@
 // 替换前台请求及菜单弹出，测试不会控制用户应用、改变系统设置或移动鼠标。
 #include "src/App.h"
 #include "src/ZoneNameView.h"
+#include "Services/AutoStart.h"
+#include "IsolatedProfile.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <imm.h>
@@ -195,6 +197,8 @@ struct PanelTest {
         expect(!app.settingsWindow_ && !app.preferences_ && !IsWindow(h));
     }
     void settingsInteraction() {
+        test::Profile profile;
+        profile.open();
         auto& m=app.model_;
         auto& panel=app.control_;
         click(app.bar_,Action::Control);
@@ -213,7 +217,8 @@ struct PanelTest {
                 return r.option==option && r.index==index && r.side==side;
             });
             expect(it!=v.rows.end());
-            if (option==Opt::Position || option==Opt::Appearance || option==Opt::DockBackground || option==Opt::DockZoom)
+            if (option==Opt::Position || option==Opt::Appearance || option==Opt::DockBackground || option==Opt::DockZoom ||
+                option==Opt::AutoStart || option==Opt::AutoUpdate)
                 expect(v.Focus(static_cast<int>(it-v.rows.begin())));
             auto rect=it->area;
             if (option!=Opt::Navigate && option!=Opt::Project) rect.y-=v.scroll;
@@ -325,6 +330,32 @@ struct PanelTest {
         expect(v.page==SettingsView::Page::Updates && v.update.automatic && m.autoUpdate);
         SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);
         expect(v.rows[v.focus].option==Opt::CheckUpdate);
+        expect(v.autoStart==false && AutoStart::Enabled()==false);
+        app.Save();
+        press(Opt::AutoStart,0,true);
+        expect(v.autoStart==false && AutoStart::Enabled()==false);
+        press(Opt::AutoStart);
+        expect(v.autoStart==true && v.rows[v.focus].checked && AutoStart::Enabled()==true);
+        expect(!app.dirty_ && !v.autoStartError && m.autoUpdate);
+        SendMessageW(h,WM_KEYDOWN,VK_SPACE,0);
+        expect(v.autoStart==false && !v.rows[v.focus].checked && AutoStart::Enabled()==false);
+        expect(!app.dirty_ && !v.autoStartError && m.autoUpdate);
+        // 页面打开后才出现的同名项也不能覆盖。模拟冲突解除，重新激活时应自动恢复开关。
+        expect(RegOpenKeyExW(profile.root,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,
+                             KEY_QUERY_VALUE|KEY_SET_VALUE,&profile.key)==ERROR_SUCCESS);
+        const DWORD unrelated=42;
+        expect(RegSetValueExW(profile.key,L"fangears.Lume",0,REG_DWORD,
+                              reinterpret_cast<const BYTE*>(&unrelated),sizeof(unrelated))==ERROR_SUCCESS);
+        press(Opt::AutoStart);
+        expect(!v.autoStart && v.autoStartError && !AutoStart::Enabled());
+        const auto startup=std::ranges::find(v.rows,Opt::AutoStart,&SettingsView::Row::option);
+        expect(startup!=v.rows.end() && !startup->enabled);
+        DWORD value{},bytes=sizeof(value);
+        expect(RegGetValueW(profile.key,nullptr,L"fangears.Lume",RRF_RT_REG_DWORD,nullptr,&value,&bytes)==ERROR_SUCCESS &&
+               value==unrelated);
+        expect(RegDeleteValueW(profile.key,L"fangears.Lume")==ERROR_SUCCESS);
+        SendMessageW(h,WM_ACTIVATE,WA_ACTIVE,0);
+        expect(v.autoStart==false && !v.autoStartError && !app.dirty_);
         press(Opt::AutoUpdate,0,true);
         expect(v.update.automatic && m.autoUpdate);
         press(Opt::AutoUpdate);
