@@ -22,17 +22,17 @@
 
 回到桌面后，点顶栏左端的微光图标打开设置。顶栏已关闭时，可从控制中心进入设置。设置窗口也可从程序坞和台前调度切换。更新后会逐屏复核侧栏预留。[两组分屏和两个单窗的侧栏示例](docs/stage-cards-0.16.png) · [预留失败时重试](docs/reserve-0.13.1.png)
 
-0.18.1 全新配置默认开启各模块和当前账户的登录启动，已有配置保留原开关。可在「[启动与更新](docs/startup-0.15.png)」调整登录启动。Windows 10 兼容性仍需实机核对。下面的下载与快速上手对应已发布的 0.14.0。
+0.18.1 全新配置默认开启各模块和当前账户的登录启动，已有配置保留原开关。可在「[启动与更新](docs/startup-0.15.png)」调整登录启动。Windows 10 兼容性仍需实机核对。
 
-**[0.14.0 快捷版 · 下载即用](https://github.com/fangears/Lume/releases/download/v0.14.0/Lume-0.14.0-Portable-x64.exe)**　·　[安装版](https://github.com/fangears/Lume/releases/download/v0.14.0/Lume-0.14.0-Setup-x64.exe)　·　[文件校验清单](https://github.com/fangears/Lume/releases/download/v0.14.0/SHA256SUMS.txt)　·　[版本记录](https://github.com/fangears/Lume/releases)
+**[0.18.1 快捷版 · 下载即用](https://github.com/fangears/Lume/releases/download/v0.18.1/Lume-0.18.1-Portable-x64.exe)**　·　[安装版](https://github.com/fangears/Lume/releases/download/v0.18.1/Lume-0.18.1-Setup-x64.exe)　·　[文件校验清单](https://github.com/fangears/Lume/releases/download/v0.18.1/SHA256SUMS.txt)　·　[版本记录](https://github.com/fangears/Lume/releases)
 
 ![微光桌面十秒演示，拖动图标到程序坞常驻，点侧栏预览连续切换窗口，从顶栏打开控制中心和日历](docs/motion.gif)
 
 [下载原视频（每秒 60 帧）](https://github.com/fangears/Lume/raw/refs/heads/main/docs/motion.mp4) · [桌面分区](docs/preview.png) · [控制中心](docs/control.png) · [日历](docs/calendar.png) · [下载叠放](docs/downloads.png)
 
-## 0.14.0 安装与首次启动
+## 0.18.1 安装与首次启动
 
-[0.14.0](https://github.com/fangears/Lume/releases/tag/v0.14.0) 适用于 Windows 11 `x64`（64 位处理器架构）。快捷版双击即可运行。安装版为当前用户添加开始菜单快捷方式和卸载入口。两版功能相同。
+[0.18.1](https://github.com/fangears/Lume/releases/tag/v0.18.1) 适用于 Windows 11 `x64`（64 位处理器架构）。快捷版双击即可运行。安装版为当前用户添加开始菜单快捷方式和卸载入口。两版功能相同。
 
 **从 0.11.0 或更早版本升级**　这次需要手动更新。请先退出微光桌面。使用快捷版时，用新下载的程序替换原文件。使用安装版时，直接运行新版安装包。两种方式均保留个人设置。
 
@@ -42,21 +42,21 @@
 把校验清单和下载的程序放在同一文件夹。在该文件夹打开 `PowerShell`（命令行工具），运行下面两行，核对同名文件的 `SHA-256`（安全散列算法）校验值。忽略字母大小写，若数值不一致，请勿运行程序。
 
 ```powershell
-Get-FileHash -Path .\Lume-0.14.0-*-x64.exe -Algorithm SHA256 | Format-List Path, Hash
+Get-FileHash -Path .\Lume-0.18.1-*-x64.exe -Algorithm SHA256 | Format-List Path, Hash
 Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 
 </details>
 
-**首次运行默认隐藏系统任务栏。** 右击顶栏空白处，选择「设置…」打开[独立设置](docs/settings.png)。在「程序坞与顶栏」页打开「同时显示系统任务栏」即可恢复任务栏。要退出微光，请点时钟左侧的控制中心图标，选择底部的「退出微光并恢复系统桌面」。
+**首次运行默认隐藏系统任务栏。** 右击顶栏空白处，选择「设置…」打开[独立设置](docs/dock-0.18.1.png)。在「程序坞与顶栏」页关闭「隐藏系统任务栏」即可恢复任务栏。要退出微光，请点时钟左侧的控制中心图标，选择底部的「退出微光并恢复系统桌面」。
 
-## 0.14.0 快速上手
+## 0.18.1 快速上手
 
-- **程序坞**　主屏默认汇总各屏幕和虚拟桌面的应用，同一应用共用一个图标。按住上档键右击图标可选择具体窗口，或切换「常驻程序坞」和「取消常驻」。拖动图标时分隔线始终可见，拖到左侧出现绿色加号后松手即可常驻，拖回右侧取消常驻。
+- **程序坞**　主屏默认汇总各屏幕和虚拟桌面的应用，每扇窗口都可单独切换。悬停查看同一应用的窗口，按住上档键右击图标可切换「常驻程序坞」和「取消常驻」。拖动图标时分隔线始终可见，拖到左侧出现绿色加号后松手即可常驻，拖回右侧取消常驻。
 - **台前调度**　在设置的「台前调度」页打开同名开关，在同一块屏幕上打开两个不同的应用。点侧栏预览切换应用，同屏的其他应用会自动收起。侧栏只预览本屏的后台应用，收起后将指针停在边缘细条上即可展开。在「显示器」下为每块屏幕选择「自动」「左侧」或「右侧」。想让副屏的最大化窗口覆盖侧栏，只需关闭副屏的「预留空间」。
 - **桌面分区**　按 `Ctrl + Alt + D` 打开或收起分区管理面板。拖动标题或任意边角时，相邻分区会[自动对齐](docs/zone-snap.png)。右击标题可[新建](docs/zone-new.png)、[重命名](docs/zone-rename.png)、删除分区或单独排序。拖放文件只改变归类。选择「桌面分区设置…」可将[分区外观](docs/zone-settings.png)从默认的毛玻璃切换为普通浅色或普通深色。
 - **顶部状态栏**　右侧显示托盘图标，空间不足时自动折叠。点时钟打开日历，点控制中心快速开关台前调度和桌面分区。系统能读取[电池电量](docs/battery.png)时，悬停可查看充电和节能状态，右击可打开系统电源设置。
-- **软件更新**　右击顶栏空白处，选择「设置… → [软件更新](docs/updates.png)」。默认每 24 小时检查一次，可关闭自动检查或随时手动检查。确认「更新并重启」后，微光会下载对应的快捷版或安装版，校验通过后更新并重启。
+- **软件更新**　右击顶栏空白处，选择「设置… → [启动与更新](docs/startup-0.15.png)」。默认每 24 小时检查一次，可关闭自动检查或随时手动检查。确认「更新并重启」后，微光会下载对应的快捷版或安装版，校验通过后更新并重启。
 
 ## 和 Windows 11 自带功能有什么区别？
 
