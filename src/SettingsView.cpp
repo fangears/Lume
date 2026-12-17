@@ -157,7 +157,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         row(Option::TryMission,L"打开调度中心",height<420?L"":L"选择窗口回到前台，点按空白处返回。",false);
     } else if (page==Page::Stage) {
         group(L"窗口切换");
-        row(Option::Stage,L"台前调度",L"切换应用时，自动收起同一屏幕上的其他应用。",m.stageMode);
+        row(Option::Stage,L"台前调度",span<450?L"分屏窗口一起切换。":L"自动收起同屏其他应用，贴靠的分屏窗口一起切换。",m.stageMode);
         row(Option::DesktopTap,L"点按桌面空白处收起窗口",{},m.parkOnDesktop,m.stageMode);
         row(Option::StageMotion,L"切换窗口时播放动画",{},m.stageAnimations,m.stageMode);
         group(L"显示器");
