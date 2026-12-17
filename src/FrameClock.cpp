@@ -11,7 +11,6 @@ namespace {
 double refreshRate(HMONITOR screen) {
     MONITORINFOEXW monitor{};
     monitor.cbSize=sizeof(monitor);
-    if (!screen) screen=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
     if (!GetMonitorInfoW(screen,&monitor)) return 60.;
     constexpr UINT flags=QDC_ONLY_ACTIVE_PATHS;
     for (int retry=0;retry<2;++retry) {
@@ -48,7 +47,14 @@ FrameClock::~FrameClock() {
 }
 
 void FrameClock::Refresh(HMONITOR screen) {
-    const double rate=std::clamp(refreshRate(screen),48.,144.);
+    if (!screen) screen=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
+    // 桌面边界变化和跨屏动效都可能频繁切换目标屏。只在显示配置失效后重新查询。
+    auto [it,first]=rates_.try_emplace(screen);
+    if (first) {
+        ++displayReads_;
+        it->second=std::clamp(refreshRate(screen),48.,144.);
+    }
+    const auto rate=it->second;
     hz_=static_cast<int>(std::lround(rate));
     interval_=std::chrono::nanoseconds(std::llround(1e9/rate));
 }

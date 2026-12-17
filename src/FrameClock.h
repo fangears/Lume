@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <chrono>
+#include <map>
 
 namespace lume {
 
@@ -23,6 +24,8 @@ public:
     FrameClock& operator=(const FrameClock&)=delete;
 
     void Refresh(HMONITOR screen=nullptr);
+    void InvalidateDisplays() { rates_.clear(); }
+    unsigned DisplayReads() const { return displayReads_; }
     void Request();
     bool Pending() const { return pending_; }
     int Hz() const { return hz_; }
@@ -33,6 +36,8 @@ private:
     std::chrono::nanoseconds interval_{16666667};
     HANDLE timer_{};
     int hz_{60};
+    std::map<HMONITOR,double> rates_;
+    unsigned displayReads_{};
     bool initialized_{},pending_{},armed_{},afterPulse_{};
 
     bool Emit(MSG& msg);

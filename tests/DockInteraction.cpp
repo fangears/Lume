@@ -630,6 +630,12 @@ struct PanelTest {
         verify(app.refreshQueued_ && early<=due && app.refreshDue_==early);
         app.Timer(App::WindowsRefresh);
         verify(!app.refreshQueued_);
+        m.showMenuBar=true;
+        for (int i=0;i<64;++i) app.ScheduleTray();
+        verify(app.trayScheduled_);
+        app.Timer(App::TrayRefresh);
+        verify(!app.trayScheduled_ && app.trayReloads_==1);
+        m.showMenuBar=false;
         // 不注册应用栏，用独立桌面上没有实际占位的显示器模拟升级后丢失边界。
         m.stageMode=true;
         app.stage_.SetEnabled(true);
@@ -646,6 +652,8 @@ struct PanelTest {
         verify(m.Reservation(1)==ReservationState::Normal && !m.ReserveStage(1));
         app.Timer(App::StartupSideCheck);
         verify(!app.dirty_ && app.areas_==areas && !m.showDock && !m.showMenuBar);
+        for (int i=0;i<8;++i) app.Timer(App::StartupSideCheck);
+        verify(app.startupSidePass_==3 && app.areas_==areas);
         app.rail_.strip.pinned=false;
         verify(app.ReadReservations(true) && m.Reservation(0)==ReservationState::Collapsed);
         m.stageMode=false;

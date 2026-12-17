@@ -115,7 +115,7 @@ private:
     ShellVisibility shell_;
     TrayService trayService_;
     BluetoothMenu bluetoothMenu_;
-    bool trayPending_{};
+    bool trayPending_{},trayScheduled_{};
     std::optional<BatteryState> pendingBattery_;
     ULONGLONG trayRead_{};
     unsigned trayReloads_{};
@@ -235,7 +235,7 @@ private:
     Startup launch_{Startup::Normal};
     DWORD preparingSince_{};
     bool startupAreaChanged_{},pauseSideSpace_{},desktopRevealed_{};
-    unsigned startupResets_{},startupSidePass_{};
+    unsigned startupResets_{},startupSidePass_{},startupFocusChecks_{};
     StageManager::DesktopResults startupParks_;
     void CheckStartup();
     void NotifyProblem(const wchar_t* message);

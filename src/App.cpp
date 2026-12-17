@@ -228,7 +228,12 @@ void App::SyncDesktop() {
     watchingFiles_=need;
     desktop_.Watch(need?board_.hwnd:nullptr,need?filesChanged:0);
     model_.desktopReady=false;
-    if (need) ScanFiles();
+    if (need) {
+        ScanFiles();
+        // 全透明和纯色程序坞可跳过壁纸取色，后来打开的分区仍需自己的底图。
+        if (preparing_==Preparing::Ready && palette_.bands.empty() && !glassWorker_.joinable())
+            RefreshGlass();
+    }
     else {
         KillTimer(board_.hwnd,FileRefresh);
         desktopDirty_=scanAgain_=false;
@@ -280,16 +285,24 @@ void App::CheckStartup() {
             if (retry()) return;
         }
         if (ReadReservations(true)) SyncSurfaceBounds();
-        preparing_=Preparing::Windows;
-        stage_.SetEnabled(model_.stageMode);
         if (model_.stageMode) {
             const auto foreground=GetForegroundWindow();
             auto items=windows_.Snapshot();
+            const auto current=windows_.CurrentDesktop();
+            const bool changed=current.id!=space_.id;
+            // 登录时桌面、前台和外壳依次就绪。先等身份稳定，不能拿旧快照收起新桌面的窗口。
+            if ((!foreground || foreground!=GetForegroundWindow() || changed || current.id==GUID{}) &&
+                startupFocusChecks_<6) {
+                ++startupFocusChecks_;
+                if (changed) ChangeSpace();
+                if (SetTimer(board_.hwnd,StartupCheck,100,nullptr)) return;
+            }
+            stage_.SetEnabled(true);
             model_.PreserveFront(items,nullptr,true);
-            if (space_.id!=windows_.CurrentDesktop().id ||
-                !stage_.Prepare(items,space_.id,foreground,startupParks_))
+            if (changed || !stage_.Prepare(items,space_.id,foreground,startupParks_))
                 ++startupParks_.unconfirmed;
         }
+        preparing_=Preparing::Windows;
     }
     if (startupParks_.Pending()) {
         startupParks_.Observe();
@@ -314,7 +327,7 @@ void App::CheckStartup() {
     }
     preparing_=Preparing::Ready;
     // 升级重启时，前一个实例的异步还原和外壳重算可能晚于首帧。仅在交接期补查。
-    const bool sideRequested=model_.stageMode && !pauseSideSpace_ &&
+    const bool sideRequested=model_.stageMode &&
         std::ranges::any_of(model_.stageDisplays,[&](const auto& d){return d.key && !model_.useFullWidth.contains(d.key);});
     if (model_.showMenuBar || model_.showDock || sideRequested)
         SetTimer(board_.hwnd,StartupWindowCheck,420,nullptr);
@@ -356,7 +369,6 @@ void App::DropReservations() {
     SetBarRunning(true,false);
     SetBarRunning(false,false);
     pauseSideSpace_=true;
-    KillTimer(board_.hwnd,StartupSideCheck);
     stageSpace_.Restore();
     bars_.Restore();
     ApplyVisibility();
@@ -515,6 +527,7 @@ void App::SetBarRunning(bool dock,bool enabled) {
         rightPress_={};
         KillTimer(board_.hwnd,TrayStart);
         KillTimer(board_.hwnd,TrayRefresh);
+        trayScheduled_=false;
         bluetoothMenu_.Cancel();
         trayService_.Stop();
         model_.trayItems.clear();
@@ -1043,9 +1056,9 @@ void App::Save() {
 
 void App::ScheduleTray() {
     // 同一次应用启动会连续创建窗口和图标，稍候等外壳排好位置再读取，最多每 2.5 秒一次。
-    if (closing_ || !model_.showMenuBar) return;
+    if (closing_ || !model_.showMenuBar || trayScheduled_) return;
     const auto age=GetTickCount64()-trayRead_;
-    SetTimer(board_.hwnd,TrayRefresh,age<2200?static_cast<UINT>(2500-age):300,nullptr);
+    trayScheduled_=SetTimer(board_.hwnd,TrayRefresh,age<2200?static_cast<UINT>(2500-age):300,nullptr)!=0;
 }
 
 void App::UpdateBattery(BatteryState next) {
@@ -1172,6 +1185,7 @@ void App::Timer(UINT_PTR timer) {
         trayService_.Start(board_.hwnd,trayChanged,trayInvalidated);
         break;
     case TrayRefresh:
+        trayScheduled_=false;
         if (!model_.showMenuBar) break;
         ++trayReloads_;
         trayRead_=GetTickCount64();
@@ -1245,9 +1259,15 @@ void App::Timer(UINT_PTR timer) {
         if (preparing_!=Preparing::Ready || closing_) break;
         if (drag_.source || menuOpen_) {SetTimer(board_.hwnd,timer,100,nullptr);break;}
         if (timer==StartupSideCheck) {
-            if (!model_.stageMode || pauseSideSpace_ || startupSidePass_>=std::size(startupSideDelays)) break;
+            if (!model_.stageMode || startupSidePass_>=std::size(startupSideDelays)) break;
             if (++startupSidePass_<std::size(startupSideDelays))
                 SetTimer(board_.hwnd,timer,startupSideDelays[startupSidePass_],nullptr);
+            if (pauseSideSpace_) {
+                // 首轮因上下栏适配超时而整体撤回时，仍可按最新偏好单独恢复侧栏。
+                pauseSideSpace_=false;
+                UpdateStageSpace();
+                break;
+            }
         }
         shell_.SyncWorkArea();
         if (timer==StartupSideCheck?bars_.SettleStartupSides():bars_.Settle(timer==StartupWindowCheck)) {
@@ -1354,6 +1374,10 @@ void App::Benchmark(bool status) {
                 firstPaint_,readyMs_,model_.files.size(),model_.windows.size(),model_.dockApps.size()+(model_.explorer>=0?1:0)+
                 std::ranges::count_if(model_.pins,[](const auto& p){return p.window>=0;}),thumbnails,dpi_,model_.shortcut,railKey_);
         fprintf(output,R"("dockPins":%zu,"dockSlots":%d,"dockItems":%zu,)",model_.pins.size(),model_.DockCount(),dock_.layout.buttons.size());
+        const char* background=model_.dockStyle==DockStyle::Transparent?"transparent":
+                               model_.dockStyle==DockStyle::Opaque?"opaque":"frosted";
+        fprintf(output,R"("dockStyle":"%s","dockZoom":%d,"displayReads":%u,"startupSideChecks":%u,"startupFocusChecks":%u,)",
+                background,model_.dockZoom,clock_.DisplayReads(),startupSidePass_,startupFocusChecks_);
         const auto& update=updates_.Status();
         fprintf(output,R"("autoUpdate":%d,"updatePhase":%d,"updateInstalled":%d,"updateProgress":%d,"updatePage":%d,)",
             model_.autoUpdate,int(update.phase),update.installed,update.progress,
@@ -1714,6 +1738,10 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         return 0;
     case WM_TIMECHANGE: if (s.view==View::Board) ClockTick(); break;
     case WM_POWERBROADCAST:
+        if (s.view==View::Board && !closing_ && (w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND)) {
+            clock_.InvalidateDisplays();
+            SetTimer(board_.hwnd,ShellRefresh,500,nullptr);
+        }
         if (s.view==View::Board && model_.showMenuBar && !closing_ &&
             (w==PBT_POWERSETTINGCHANGE || w==PBT_APMPOWERSTATUSCHANGE ||
              w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND))
@@ -1729,6 +1757,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             const bool change=message==WM_DISPLAYCHANGE || message==WM_DPICHANGED ||
                 (message==WM_SETTINGCHANGE && (w==SPI_SETDESKWALLPAPER || palette_.ReadSettings()));
             const bool displays=message==WM_DISPLAYCHANGE || message==WM_DPICHANGED;
+            if (displays) clock_.InvalidateDisplays();
             if (preparing_!=Preparing::Ready && displays) startupAreaChanged_=true;
             if (change) SetTimer(board_.hwnd,GlassRefresh,200,nullptr);
             SetTimer(board_.hwnd,displays?ShellRefresh:DisplayRefresh,160,nullptr);
@@ -1818,7 +1847,11 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_APP+13: DownloadsReady(); return 0;
     case spaceChanged: SetTimer(board_.hwnd,DesktopChanged,24,nullptr); return 0;
     case filesChanged:
-        if (watchingFiles_) {desktopDirty_=true;SetTimer(board_.hwnd,FileRefresh,140,nullptr);}
+        // 持续复制文件时以第一条通知为准，后续变化合并到同一批，不无限推迟。
+        if (watchingFiles_ && !desktopDirty_) {
+            desktopDirty_=true;
+            if (!SetTimer(board_.hwnd,FileRefresh,140,nullptr)) ScanFiles();
+        }
         return 0;
     case filesReady: {
         if (!worker_.joinable()) return 0;

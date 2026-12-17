@@ -28,6 +28,12 @@ void TestFrameClock() {
     FrameClock clock;
     clock.Refresh();
     CheckClock(!clock.Pending() && clock.Hz()>=48 && clock.Hz()<=144);
+    const auto primary=MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY);
+    for (int i=0;i<64;++i) clock.Refresh(i%2?primary:nullptr);
+    CheckClock(clock.DisplayReads()==1);
+    clock.InvalidateDisplays();
+    clock.Refresh(primary);
+    CheckClock(clock.DisplayReads()==2);
     auto post=[](WPARAM value) {
         CheckClock(PostThreadMessageW(GetCurrentThreadId(),event,value,79)!=FALSE);
     };
