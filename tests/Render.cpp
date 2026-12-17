@@ -52,7 +52,7 @@ std::vector<TrayItem> currentIcons() {
 int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     const bool control=panel==1;
     const bool previewPanel=panel==13 || panel==14;
-    const bool status=panel>=15 && panel<=19,overview=panel==18;
+    const bool status=panel>=15 && panel<=19,overview=panel==18,pages=panel==20;
     constexpr BatteryState power[]={{74},{48,true,true},{100,true},{62,false,false,true},{8}};
     const bool batteries=panel==11,barOnly=batteries || panel==6;
     Model m;
@@ -164,11 +164,24 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
             m.trayItems.push_back(std::move(item));
         }
     }
+    if (pages) {
+        m.showDock=m.showMenuBar=false;
+        m.barHeight=0;
+        m.width=636;
+        m.height=448;
+        apps.clear();
+        for (int i=0;i<7;++i) {
+            if (i%3==0) app(L"概览",chart,main);
+            else if (i%3==1) app(L"备忘录",notes,main);
+            else app(L"照片",picture,main);
+            apps.back().stageParked=apps.back().isMinimized=true;
+        }
+    }
     m.SetWindows(std::move(apps));
     if (panel==12 && m.Rail(true,main,m.height).count!=4) return 8;
     m.MoveDockItem(0,{0,true});
     m.stageMode=true;
-    m.stageDisplays={{nullptr,1,L"主屏"},{nullptr,2,L"屏幕 2"}};
+    m.stageDisplays={{main,1,L"主屏"},{side,2,L"屏幕 2"}};
     if (panel==10) {
         // 使用真实拖动算法，从右侧仅剩 6 像素、顶边差 5 像素的位置吸附。
         const int id=m.AddZone(L"设计项目");
@@ -202,7 +215,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     }
     if (batteries) m.width=narrow?214:520;
     const int top=MulDiv(m.barHeight,dpi,96);
-    int w=MulDiv(m.width,dpi,96),h=MulDiv(barOnly?28:m.height+68+m.barHeight,dpi,96);
+    int w=MulDiv(m.width,dpi,96),h=MulDiv(barOnly?28:m.height+(m.showDock?68:0)+m.barHeight,dpi,96);
     if (batteries) h*=static_cast<int>(std::size(power));
     BITMAPINFO info{};
     info.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
@@ -268,9 +281,19 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
             RestoreDC(dc,state);
             y+=MulDiv(28,dpi,96);
         }
-    } else draw(View::MenuBar,m.MenuBar());
+    } else if (m.HasStatus()) draw(View::MenuBar,m.MenuBar());
     if (m.overlay) draw(View::Board,m.Board());
-    if (overview) {
+    if (pages) {
+        // 同一组交错创建的窗口，分别查看最上端、中间、最下端。
+        for (int i=0;i<3;++i) {
+            palette.dark=i==1;
+            m.SetStagePosition(0,i==2?StageSide::Right:StageSide::Left);
+            auto page=m.Rail(true,main,m.height-32,2*i);
+            page.bounds.x=16+i*212;
+            page.bounds.y+=16;
+            draw(View::Rail,page);
+        }
+    } else if (overview) {
         draw(View::Rail,m.Rail(true,main,m.height,3));
         draw(View::Calendar,CalendarPanel(m));
     } else if (panel==19) draw(View::TrayPanel,m.TrayPanel());
@@ -289,7 +312,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         const auto zoom=m.Dock(1.,index);
         const auto r=zoom.bounds.pixels(dpi);
         if (!PreviewSample{}.Draw(dc,{r.left,r.top+top},dpi,m,zoom,index,palette,fonts)) return 11;
-    } else if (!barOnly) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
+    } else if (!barOnly && m.showDock) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
     if (control) draw(View::Control,m.Control());
     if (panel==4) draw(View::Calendar,CalendarPanel(m));
     if (panel==2) {
@@ -297,7 +320,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         draw(View::Downloads,m.Downloads(dock.bounds.x+downloads->box.x+downloads->box.w/2));
     }
     GdiFlush();
-    int result=panel==12 && previews!=6?9:0;
+    int result=(panel==12 && previews!=6) || (pages && previews!=9)?9:0;
     {
         Gdiplus::Bitmap bitmap(w,h,w*4,PixelFormat32bppRGB,static_cast<BYTE*>(bits));
         constexpr CLSID png{0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0,0,0xf8,0x1e,0xf3,0x2e}};
