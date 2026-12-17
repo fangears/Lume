@@ -163,28 +163,30 @@ void run() {
     ShowWindow(manual,SW_SHOWMINNOACTIVE);
     windows.refresh(stage);
     require(!items[3].stageParked);
-    auto choose=[&](int i,bool single) {
+    auto choose=[&](int i) {
         windows.refresh(stage);
-        stage.Select(items[i],items,desktop,single);
+        stage.Select(items[i],items,desktop);
         focus=items[i].handle;
         ShowWindow(focus,SW_SHOWNOACTIVATE);
         windows.refresh(stage);
         stage.Focus(items,focus,desktop,foreground);
         windows.refresh(stage);
     };
-    choose(0,false);
-    windows.check(0b10011);
+    choose(0);
+    windows.check(0b10001);
     RECT first{},second{};
-    require(GetWindowRect(a,&first) && GetWindowRect(b,&second) &&
-            EqualRect(&left,&first) && EqualRect(&right,&second));
-    choose(2,false);
+    require(GetWindowRect(a,&first) && EqualRect(&left,&first) && items[1].stageParked);
+    choose(1);
+    windows.check(0b10010);
+    require(GetWindowRect(b,&second) && EqualRect(&right,&second) && items[0].stageParked);
+    choose(2);
     windows.check(0b10100);
     // 用户从程序坞还原手动最小化的第三扇窗口，两扇调度中的窗口必须留在侧栏。
-    choose(3,true);
+    choose(3);
     windows.check(0b11000);
     require(items[0].stageParked && items[1].stageParked && !items[3].stageParked);
     ShowWindow(manual,SW_SHOWMINNOACTIVE);
-    choose(1,true);
+    choose(1);
     windows.check(0b10010);
     require(items[0].stageParked && !items[1].stageParked && !items[3].stageParked);
     StageManager::DesktopResults clear;
@@ -264,15 +266,18 @@ void startupMinimized() {
     prepare();
     stage.SetEnabled(false);
     windows.check(1);
-    // 显式选择整组才展开启动时已经最小化的同应用窗口。
+    // 选择其中一个启动时已最小化的文件夹，其余仍然有侧栏入口。
     prepare();
-    stage.Select(items[1],items,desktop,false);
+    stage.Select(items[1],items,desktop);
+    focus=second;
     ShowWindow(second,SW_SHOWNOACTIVATE);
-    windows.check(0b00111);
     windows.refresh(stage);
-    require(!items[1].stageParked && !items[2].stageParked);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(0b00010);
+    windows.refresh(stage);
+    require(items[0].stageParked && !items[1].stageParked && items[2].stageParked);
     stage.SetEnabled(false);
-    windows.check(0b00111);
+    windows.check(0b00011);
     remote=nullptr;
 }
 
@@ -390,7 +395,7 @@ void snapGroups() {
         stage.EndTraySwitch();
         require(items[0].stageParked && items[1].stageParked && items[0].snapGroup==group &&
                 items[1].snapGroup==group && !items[2].snapGroup);
-        if (n%2) stage.Select(items[n%2],items,desktop,false);
+        if (n%2) stage.Select(items[n%2],items,desktop);
         activate(n%2?right:left);
         windows.check(0b0011);
         windows.refresh(stage);
@@ -421,6 +426,55 @@ void snapGroups() {
     remote=nullptr;
     stage.SetEnabled(false);
     windows.check(0b1111);
+    panes.clear();
+    testTime=0;
+}
+
+// 同一个进程、相同标题与程序路径，只有实际窗口身份能区分两扇单窗和两组分屏。
+void browserWindows() {
+    testTime=15000;
+    Windows windows;
+    for (int i=0;i<6;++i) windows.add(L"chrome.exe",90+40*i,80);
+    auto& items=windows.items;
+    MONITORINFO info{sizeof(info)};
+    require(GetMonitorInfoW(items[0].monitor,&info)!=FALSE);
+    const auto r=info.rcWork;
+    const auto x=(r.left+r.right)/2;
+    for (int i=0;i<4;++i) {
+        const auto h=items[i].handle;
+        panes[h]={h,i%2?RECT{x,r.top,r.right,r.bottom}:RECT{r.left,r.top,x,r.bottom},true};
+    }
+    StageManager stage;
+    stage.SetEnabled(true);
+    focus=items[0].handle;
+    windows.refresh(stage);
+    const auto first=items[0].snapGroup,second=items[2].snapGroup;
+    auto verify=[&] {
+        require(first && second && first!=second);
+        for (int i=0;i<6;++i) {
+            require(items[i].snapGroup==(i<2?first:i<4?second:0));
+            require(items[i].stageParked==items[i].isMinimized);
+        }
+    };
+    verify();
+    // 另一组的右窗在枚举中先出现，仍不能顶替本组原来的右窗。
+    std::swap(items[1],items[3]);
+    windows.refresh(stage);
+    std::swap(items[1],items[3]);
+    verify();
+    auto choose=[&](int index) {
+        stage.Select(items[index],items,desktop);
+        focus=items[index].handle;
+        ShowWindow(focus,SW_SHOWNOACTIVATE);
+        windows.refresh(stage);
+        stage.Focus(items,focus,desktop,foreground);
+        windows.check(index<2?3u:index<4?12u:1u<<index);
+        windows.refresh(stage);
+        verify();
+        testTime+=17;
+    };
+    for (int round=0;round<12;++round)
+        for (const auto i:{0,4,2,1,5,3,4,5}) choose(i);
     panes.clear();
     testTime=0;
 }
@@ -504,6 +558,14 @@ void rapidFolders() {
     ShowWindow(manual,SW_SHOWMINNOACTIVE);
     focus=other;
     auto& items=windows.items;
+    // 只有明确贴靠的三扇文件夹会一起切换。第四扇手动最小化的同程序窗口始终独立。
+    MONITORINFO info{sizeof(info)};
+    require(GetMonitorInfoW(items[0].monitor,&info)!=FALSE);
+    const auto r=info.rcWork;
+    for (int i=0;i<3;++i) {
+        const auto h=items[i].handle;
+        panes[h]={h,{r.left+(r.right-r.left)*i/3,r.top,r.left+(r.right-r.left)*(i+1)/3,r.bottom},true};
+    }
     StageManager stage;
     stage.SetEnabled(true);
     auto refresh=[&] {
@@ -511,7 +573,7 @@ void rapidFolders() {
         require(items[3].isMinimized && !items[3].stageParked);
     };
     auto switchTo=[&](int i) {
-        stage.Select(items[i],items,desktop,false);
+        stage.Select(items[i],items,desktop);
         focus=items[i].handle;
         ShowWindow(focus,SW_SHOWNOACTIVATE);
         refresh();
@@ -567,7 +629,7 @@ void rapidFolders() {
     testTime+=600;
     require(items[1].isMinimized && items[1].stageParked);
     // 未收到新的系统事件时，用户点击仍须结算已经超时的请求。
-    stage.Select(items[0],items,desktop,false);
+    stage.Select(items[0],items,desktop);
     require(queued==std::vector<int>{SW_SHOWNOACTIVATE});
     delayed=nullptr;
     ShowWindow(slow,queued.front());
@@ -579,6 +641,7 @@ void rapidFolders() {
     require(items[1].isMinimized && !items[1].stageParked);
     stage.SetEnabled(false);
     windows.check(0b10101);
+    panes.clear();
     testTime=0;
 }
 
@@ -681,7 +744,7 @@ void settingsLifecycle(std::wstring& name) {
     windows.check(0b011);
     windows.refresh(stage);
     require(windows.items[2].stageParked && !windows.items[0].stageParked);
-    stage.Select(windows.items[2],windows.items,desktop,false);
+    stage.Select(windows.items[2],windows.items,desktop);
     require(ShowWindowAsync(peer.window,SW_SHOWNOACTIVATE)!=FALSE);
     windows.check(0b111);
     focus=peer.window;
@@ -690,7 +753,7 @@ void settingsLifecycle(std::wstring& name) {
     windows.check(0b110);
     windows.refresh(stage);
     require(windows.items[0].stageParked && !windows.items[1].stageParked);
-    stage.Select(windows.items[0],windows.items,desktop,false);
+    stage.Select(windows.items[0],windows.items,desktop);
     ShowWindow(settings,SW_RESTORE);
     focus=settings;
     windows.refresh(stage);
@@ -710,6 +773,7 @@ int main(int argc,char** argv) {
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
     try {
+        fixture::browserWindows();
         fixture::run();fixture::startupMinimized();fixture::traySwitch();fixture::rapidFolders();
         fixture::snapGroups();fixture::pendingSnap();fixture::settingsLifecycle(name);
     }

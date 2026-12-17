@@ -105,27 +105,16 @@ bool Model::MinimizedInDock(const WindowItem& item) const {
     return item.isMinimized && !item.stageParked && showDock && (dockScreens || OnScreen(item,nullptr));
 }
 
-std::vector<int> Model::Applications(HMONITOR screen,HWND stack) const {
-    const auto selected=stack?std::ranges::find(windows,stack,&WindowItem::handle):windows.end();
+std::vector<int> Model::StageCards(HMONITOR screen) const {
     std::vector<int> apps;
     apps.reserve(windows.size());
     auto add=[&](int index) {
         const auto& item=windows[index];
         if (!OnScreen(item,screen) || MinimizedInDock(item)) return;
-        if (selected!=windows.end()) {
-            if (SameStageCard(item,*selected) && std::ranges::find(apps,index)==apps.end()) apps.push_back(index);
-            return;
-        }
-        const auto previous=std::ranges::find_if(apps,[&](int i){return SameStageCard(item,windows[i]);});
-        if (previous==apps.end()) apps.push_back(index);
-        else if (!item.snapGroup) {
-            const auto& prior=windows[*previous];
-            // 同一应用在前台时，仍须用一张卡片代表没有程序坞入口的已收起窗口。
-            if ((item.stageParked && !prior.stageParked) ||
-                (item.isMinimized && !prior.isMinimized && !prior.stageParked)) *previous=index;
-        }
+        if (std::ranges::none_of(apps,[&](int i){return i==index || SameStageCard(item,windows[i]);}))
+            apps.push_back(index);
     };
-    // 先按最近激活记录选择同屏代表，再补上本次启动后尚未激活的应用。
+    // 分屏用最后激活的成员作为代表。其余窗口逐扇保留，包含从未激活的新窗口。
     for (auto handle:recent) {
         const auto it=std::ranges::find(windows,handle,&WindowItem::handle);
         if (it!=windows.end()) add(static_cast<int>(it-windows.begin()));
@@ -334,18 +323,14 @@ Box BadgeArea(Box card,bool right) {
     return {right?card.right()-inset-size:card.x+inset,card.bottom()-size-std::min(1,card.h-size),size,size};
 }
 
-Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,HWND foregroundOverride,HWND stack) const {
+Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,HWND foregroundOverride) const {
     Layout out;
     out.collapsed=!expanded;
     if (!stageMode || availableHeight<=0) return out;
     const auto display=screen?std::ranges::find(stageDisplays,screen,&StageDisplay::screen):stageDisplays.begin();
     const auto index=static_cast<size_t>(display-stageDisplays.begin());
     out.rightRail=StageOnRight(index);
-    if (stack && std::ranges::none_of(windows,[&](const auto& w) {
-        return w.handle==stack && !w.snapGroup && OnScreen(w,screen) && !MinimizedInDock(w);
-    })) stack=nullptr;
-    auto apps=Applications(screen,stack);
-    out.membersOnly=stack!=nullptr;
+    auto apps=StageCards(screen);
     // 切换目标即便已最小化，也按即将恢复处理。目标已消失时沿用真实前台。
     auto foreground=foregroundOverride
         ?std::ranges::find(windows,foregroundOverride,&WindowItem::handle):windows.end();
@@ -359,10 +344,9 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
             return item.isActive && !item.isMinimized && OnScreen(item,screen);
         });
     }
-    // 分屏中任一成员在台前时整组退出侧栏。普通应用单独挑选后仍被收起的兄弟窗口要继续有入口。
+    // 仅移除这扇前台窗口所在的卡片。独立窗口始终有各自的入口。
     auto covered=[&](int i,const WindowItem& front) {
-        const auto& w=windows[i];
-        return SameStageCard(w,front) && (w.snapGroup || foregroundOverride || (!w.stageParked && !w.isMinimized));
+        return SameStageCard(windows[i],front);
     };
     if (foreground!=windows.end() && OnScreen(*foreground,screen))
         std::erase_if(apps,[&](int i){return covered(i,*foreground);});
@@ -394,17 +378,7 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
     for (int row=0;row<show;++row) {
         const Box card{out.viewport.x,row*(cardHeight+gap),cardWidth,cardHeight};
         const auto app=apps[out.offset+row];
-        const auto& item=windows[app];
-        out.buttons.push_back({card,Action::Switch,app,stack?item.title:std::wstring{}});
-        if (!stack && !item.snapGroup) {
-            const int members=static_cast<int>(std::ranges::count_if(windows,[&](const auto& w) {
-                return OnScreen(w,screen) && SameStageCard(w,item) && !MinimizedInDock(w) &&
-                       !((w.isActive || w.stillOnStage) && !w.isMinimized && !foregroundOverride);
-            }));
-            out.buttons.back().stackSize=std::max(1,members);
-            // 左栏向内借用预留区末端的空白，右栏原有边距足够。首张卡片与角标不移位。
-            if (members>1 && !out.rightRail && cardHeight>=48) out.bounds.w=StageSpace::width;
-        }
+        out.buttons.push_back({card,Action::Switch,app});
     }
     return out;
 }

@@ -5,9 +5,11 @@
 namespace lume {
 
 bool SameApp(const WindowItem& a, const WindowItem& b);
-// 分屏按具体窗口组合，避免唤回同应用在其他分屏或独立卡片中的窗口。
+// 程序坞按应用归类。侧栏只有系统分屏共用卡片，标题、程序路径和枚举顺序都不是窗口身份。
 inline bool SameStageCard(const WindowItem& a,const WindowItem& b) {
-    return a.snapGroup || b.snapGroup ? a.snapGroup==b.snapGroup && a.monitor==b.monitor : SameApp(a,b);
+    if (a.monitor!=b.monitor || a.desktopId!=b.desktopId) return false;
+    if (a.snapGroup || b.snapGroup) return a.snapGroup==b.snapGroup;
+    return a.handle && a.handle==b.handle && a.processId==b.processId;
 }
 
 // 每个桌面单独保存本次收起的普通窗口。仅记录身份，绝不复制应用内容。
@@ -65,8 +67,7 @@ public:
     bool Together(const WindowItem& a, const WindowItem& b, const GUID& desktop) const;
     bool CancelPendingMinimize(const WindowItem& item,const GUID& desktop);
     void MarkParked(std::span<WindowItem> items,const GUID& desktop);
-    void Select(const WindowItem& target,std::span<const WindowItem> items,const GUID& desktop,bool single,
-                bool includeMinimized=false);
+    void Select(const WindowItem& target,std::span<const WindowItem> items,const GUID& desktop);
     bool JustParked(const WindowItem& item, const GUID& desktop) const;
 
 private:

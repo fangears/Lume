@@ -22,11 +22,12 @@ bool Matches(DWORD pid, const std::wstring& path,const std::wstring& appId,const
     return pid && pid == item.processId;
 }
 
-struct AppKey {
-    DWORD pid;
-    std::wstring path,appId;
-    explicit AppKey(const WindowItem& item) : pid(item.processId), path(item.exePath),appId(item.appId) {}
-    bool Is(const WindowItem& item) const { return Matches(pid,path,appId,item); }
+struct Member {
+    HWND window;
+    DWORD pid,thread;
+    explicit Member(const WindowItem& item) : window(item.handle),pid(item.processId),
+        thread(GetWindowThreadProcessId(window,nullptr)) {}
+    bool Is(const WindowItem& item) const {return window==item.handle && pid==item.processId;}
 };
 
 struct Scope {
@@ -37,7 +38,7 @@ struct Scope {
 
 struct Group {
     Scope scope;
-    std::vector<AppKey> members;
+    std::vector<Member> members;
     bool Contains(const WindowItem& item) const {
         return std::ranges::any_of(members, [&](const auto& app) { return app.Is(item); });
     }
@@ -212,8 +213,7 @@ struct StageManager::State {
     Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
     std::vector<Group> groups;
     std::unordered_map<HWND, Parked> parked;
-    HWND last{},single{};
-    DWORD singlePid{};
+    HWND last{};
     Scope scope{};
     struct TrayOrigin { HWND window; DWORD pid,thread; Scope scope; };
     std::vector<TrayOrigin> trayOrigins;
@@ -252,6 +252,13 @@ struct StageManager::State {
     }
 
     void Prune() {
+        for (auto& group:groups) {
+            std::erase_if(group.members,[&](const Member& m) {
+                return !m.thread || ThreadOf(m.window,m.pid)!=m.thread ||
+                    MonitorFromWindow(m.window,MONITOR_DEFAULTTONEAREST)!=group.scope.monitor;
+            });
+        }
+        std::erase_if(groups,[](const Group& group){return group.members.size()<2;});
         std::erase_if(parked, [](auto& pair) {
             auto& [window, record] = pair;
             return ThreadOf(window, record.pid) != record.thread || !IsWindowVisible(window) ||
@@ -299,9 +306,27 @@ struct StageManager::State {
         for (auto& [screen,panes]:screens) {
             MONITORINFO info{sizeof(info)};
             if (!GetMonitorInfoW(screen,&info)) continue;
+            // 组内窗口会分多次收起或还原。成员尚未到齐时不能拿另外一组的同位置
+            // 窗口补位，也不能用剩下的几扇窗口重新触发贴靠助手等待。
+            std::vector<ULONGLONG> partial;
+            for (const auto& [h,record]:snapped)
+                if (record.scope==Scope{screen,desktop} &&
+                    std::ranges::find(panes,h,&snap::Pane::window)==panes.end())
+                    partial.push_back(record.group);
+            std::erase_if(panes,[&](const snap::Pane& p) {
+                const auto it=snapped.find(p.window);
+                return it!=snapped.end() && std::ranges::find(partial,it->second.group)!=partial.end();
+            });
+            if (panes.empty()) continue;
             const auto scale=dpi::Window(panes.front().window);
             while (!panes.empty()) {
                 const auto first=panes.front();
+                // 两组窗口可以占用相同的分屏位置。切换前后层次变化不代表重新贴靠。
+                if (const auto lead=snapped.find(first.window);lead!=snapped.end())
+                    std::stable_partition(panes.begin()+1,panes.end(),[&](const auto& p) {
+                        const auto peer=snapped.find(p.window);
+                        return peer!=snapped.end() && peer->second.group==lead->second.group;
+                    });
                 const auto group=snap::Group(panes,first.window,info.rcWork,scale);
                 if (group.empty()) {
                     // 同组的另一扇若还在还原队列中，保留原有分屏。两者已经可见但不再
@@ -460,21 +485,18 @@ void StageManager::MarkParked(std::span<WindowItem> items,const GUID& desktop) {
 }
 
 void StageManager::Select(const WindowItem& target,std::span<const WindowItem> items,
-                          const GUID& desktop,bool single,bool includeMinimized) {
+                          const GUID& desktop) {
     if (!state_ || !target.monitor || !ThreadOf(target.handle,target.processId)) return;
     auto& state=*state_;
     const Scope scope{target.monitor,desktop};
     if (!state.InScope(target.handle,scope,true)) return;
-    if (target.snapGroup) single=false;
-    state.single=single?target.handle:nullptr;
-    state.singlePid=single?target.processId:0;
     state.last=nullptr;
-    if (single) return;
+    if (!target.snapGroup) return;
     // 没有新窗口事件时，用户也可能再次点击上次未能还原的同一组。
     state.Prune();
     // 后排窗口先还原，主窗口由调用方最后激活。已列在程序坞的最小化窗口不跟随。
     for (const auto& item:items) {
-        if (item.handle==target.handle || item.monitor!=target.monitor || !SameStageCard(target,item) ||
+        if (item.handle==target.handle || !Together(target,item,desktop) ||
             !ThreadOf(item.handle,item.processId)) continue;
         const auto held=state.parked.find(item.handle);
         if (held!=state.parked.end() && held->second.pid==item.processId && held->second.scope==scope) {
@@ -483,9 +505,6 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
                 State::Restore(item.handle,record)) {
                 record.Reverse(Parked::Restoring);
             }
-        } else if (includeMinimized && item.isMinimized && IsIconic(item.handle) &&
-                   Ordinary(item.handle) && state.InScope(item.handle,scope,true)) {
-            ShowWindowAsync(item.handle,SW_SHOWNOACTIVATE);
         } else if (!item.isMinimized && !IsIconic(item.handle) && Ordinary(item.handle) &&
                    state.InScope(item.handle,scope,true)) {
             SetWindowPos(item.handle,HWND_TOP,0,0,0,0,SWP_NOACTIVATE|SWP_NOOWNERZORDER|
@@ -519,12 +538,15 @@ bool StageManager::CancelPendingMinimize(const WindowItem& item,const GUID& desk
 
 bool StageManager::Together(const WindowItem& a, const WindowItem& b, const GUID& desktop) const {
     if (!a.monitor || a.monitor != b.monitor) return false;
-    if (state_ && (a.snapGroup || b.snapGroup)) {
-        const auto group=state_->snapped.find(a.handle);
-        return SameStageCard(a,b) && group!=state_->snapped.end() && group->second.scope.desktop==desktop &&
-               group->second.group==a.snapGroup;
+    if (a.snapGroup || b.snapGroup) {
+        const auto matches=[&](const WindowItem& item) {
+            const auto found=state_->snapped.find(item.handle);
+            return found!=state_->snapped.end() && found->second.scope==Scope{item.monitor,desktop} &&
+                   found->second.pid==item.processId && found->second.group==item.snapGroup;
+        };
+        return state_ && SameStageCard(a,b) && matches(a) && matches(b);
     }
-    if (SameApp(a, b)) return true;
+    if (SameStageCard(a,b)) return true;
     if (!state_) return false;
     const auto group = state_->Find(a, desktop);
     return group != state_->groups.end() && group->Contains(b);
@@ -532,13 +554,13 @@ bool StageManager::Together(const WindowItem& a, const WindowItem& b, const GUID
 
 void StageManager::Join(const WindowItem& lead, const WindowItem& other, const GUID& desktop) {
     if (!state_ || desktop == GUID{} || !lead.monitor || lead.monitor != other.monitor || lead.snapGroup || other.snapGroup ||
-        (!lead.processId && lead.exePath.empty()) || (!other.processId && other.exePath.empty()) ||
+        !lead.handle || !other.handle || !lead.processId || !other.processId ||
         Together(lead, other, desktop)) return;
     auto& groups = state_->groups;
     auto a = state_->Find(lead, desktop);
     auto b = state_->Find(other, desktop);
     if (a == groups.end() && b == groups.end())
-        groups.push_back({{lead.monitor, desktop}, {AppKey(lead), AppKey(other)}});
+        groups.push_back({{lead.monitor, desktop}, {Member(lead), Member(other)}});
     else if (a == groups.end()) b->members.emplace_back(lead);
     else if (b == groups.end()) a->members.emplace_back(other);
     else {
@@ -619,7 +641,7 @@ bool StageManager::ShowDesktop(std::span<const WindowItem> items,const GUID& des
         sent=true;
     }
     if (sent) {
-        state.last=state.single=nullptr;
+        state.last=nullptr;
         if (const auto shell=GetShellWindow()) SetForegroundWindow(shell);
     }
     return sent;
@@ -698,7 +720,6 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
         }
         return;
     }
-    const bool single=state.single==target && state.singlePid==lead->processId;
     // 短暂失焦可能中断同组处理，只有整次遍历完成后才能去重相同的前台通知。
     state.last=nullptr;
     for (const auto& item : current) {
@@ -706,7 +727,6 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
         HWND window = item.handle;
         if (foreground() != target) return;
         if (Together(*lead, item, desktop)) {
-            if (single && window!=target && SameApp(*lead,item)) continue;
             const auto held = state.parked.find(window);
             const bool ours = held != state.parked.end() && held->second.scope == scope &&
                               held->second.pid==item.processId;
@@ -725,7 +745,6 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
     if (foreground()==target) {
         state.last=target;
         state.lastGroup=lead->snapGroup;
-        state.single=nullptr;
     }
 }
 

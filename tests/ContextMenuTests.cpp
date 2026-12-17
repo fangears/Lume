@@ -218,6 +218,10 @@ void TestContextMenus() {
     };
     check(View::Dock,Action::Switch,0,0,{C::Window,C::Window,C::Window,C::Minimize,C::Reveal});
     check(View::Rail,Action::Switch,3,0,{C::Window,C::Minimize,C::Reveal});
+    check(View::Rail,Action::Switch,1,0,{C::Window,C::Minimize,C::Reveal});
+    model.windows[1].snapGroup=model.windows[3].snapGroup=24;
+    check(View::Rail,Action::Switch,1,0,{C::Window,C::Window,C::Minimize,C::Reveal});
+    model.windows[1].snapGroup=model.windows[3].snapGroup=0;
     check(View::MenuBar,Action::Windows,0,0,{C::Window,C::Window,C::Minimize,C::Reveal});
     check(View::MenuBar,Action::Clock,0,0,{C::Clock,C::DateSettings});
     check(View::MenuBar,Action::Battery,0,0,{});

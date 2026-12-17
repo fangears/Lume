@@ -966,7 +966,7 @@ void App::SetHot(Surface& s,int index) {
     const int previous=s.pointer.hot;
     s.pointer.hot=index;
     if (s.view==View::DockEdge) return;
-    if (index>=0 && (s.view!=View::Rail || s.stack) && s.view!=View::Calendar && s.view!=View::Control) SetTimer(board_.hwnd,TipDelay,s.view==View::Zone?630:320,nullptr);
+    if (index>=0 && s.view!=View::Rail && s.view!=View::Calendar && s.view!=View::Control) SetTimer(board_.hwnd,TipDelay,s.view==View::Zone?630:320,nullptr);
     if (s.view==View::Dock) {
         auto arrow=[&](int i){return i>=0 && size_t(i)<s.layout.buttons.size() && s.layout.buttons[i].icon.w==0;};
         if (!arrow(index) && !arrow(previous)) return;
@@ -1679,7 +1679,6 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             if (ClientToScreen(s.hwnd,&p)) Menu(p,&dock_,-1);
             return 0;
         }
-        if (ToggleStack(s,index)) return 0;
         if (ClientToScreen(s.hwnd,&p) && (&s!=&dock_ || !RequestTaskMenu(p,index))) Menu(p,&s,index);
         return 0;
     }

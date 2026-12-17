@@ -128,19 +128,19 @@ void Layouts() {
     m.displays={a.monitor,c.monitor};
     m.SetWindows({a,b,c});
     auto main=m.Rail(true,a.monitor,m.height);
-    CHECK(m.dockApps.size()==1 && main.count==1 && main.buttons.size()==1);
+    CHECK(m.dockApps.size()==1 && main.count==2 && main.buttons.size()==2);
     CHECK(main.buttons.front().action==Action::Switch && main.buttons.front().tip.empty());
     auto d=Window(4),e=Window(5);
     m.SetWindows({a,b,c,d,e});
-    CHECK(m.Rail(true,a.monitor,m.height).count==3);
+    CHECK(m.Rail(true,a.monitor,m.height).count==4);
     m.SetWindows({a,b,c});
     auto secondary=m.Rail(true,c.monitor,m.height);
     CHECK(secondary.count==1 && secondary.buttons.back().index==2);
     a.isActive=true;
     m.SetWindows({a,b,c});
-    CHECK(!m.Rail(true,a.monitor,m.height).count);
+    CHECK(m.Rail(true,a.monitor,m.height).count==1 && m.Rail(true,a.monitor,m.height).buttons[0].index==1);
     m.stageMode=true;
-    CHECK(!m.Rail(true,a.monitor,m.height).count && m.Rail(true,c.monitor,m.height).count==1);
+    CHECK(m.Rail(true,a.monitor,m.height).count==1 && m.Rail(true,c.monitor,m.height).count==1);
     m.SetWindows({});
     CHECK(m.order.empty() && m.dockApps.empty());
 }

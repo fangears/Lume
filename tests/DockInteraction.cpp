@@ -551,7 +551,7 @@ struct PanelTest {
                 std::printf("monitor=%zu dpi=%d %s edge=%ld width=%ld\n",i,s.band.dpi,right?"right":"left",p.x,edge.right-edge.left);
             }
         }
-        // 保持一个实时预览，右键后才展开另一个同应用窗口，并暂时收起其他组。
+        // 同应用的每个独立窗口都可以直接命中。关闭一扇后其他卡片仍指向原窗口。
         auto& rail=app.rail_;
         auto sibling=items.front(),other=sibling;
         sibling.handle=host;
@@ -561,22 +561,21 @@ struct PanelTest {
         rail.strip.open=true;
         m.SetWindows({items.front(),sibling,other});
         app.RenderRail(rail,true);
-        verify(rail.layout.count==2 && rail.layout.buttons[0].stackSize==2);
-        auto rightClick=[&] {
-            const auto rect=rail.strip.Origin(items.front().handle);
-            POINT cursor{(rect.left+rect.right)/2,(rect.top+rect.bottom)/2};
-            verify(!IsRectEmpty(&rect) && ScreenToClient(rail.hwnd,&cursor));
-            app.Dispatch(rail,WM_RBUTTONUP,0,MAKELPARAM(cursor.x,cursor.y));
+        auto checkCards=[&](int count) {
+            verify(rail.layout.count==count);
+            for (const auto& b:rail.layout.buttons) {
+                const auto rect=rail.strip.Origin(m.windows[b.index].handle);
+                POINT cursor{(rect.left+rect.right)/2,(rect.top+rect.bottom)/2};
+                verify(!IsRectEmpty(&rect) && ScreenToClient(rail.hwnd,&cursor));
+                const int row=app.IndexAt(rail,cursor);
+                verify(row>=0 && rail.layout.buttons[row].index==b.index);
+            }
         };
-        rightClick();
-        verify(rail.layout.membersOnly && rail.layout.count==2 && rail.layout.buttons[1].index==1);
-        rightClick();
-        verify(!rail.layout.membersOnly && rail.layout.buttons[1].index==2);
-        rightClick();
+        checkCards(3);
         DestroyWindow(host);
         m.SetWindows({items.front(),other});
         app.RenderRail(rail,true);
-        verify(!rail.stack && !rail.layout.membersOnly && rail.layout.count==2);
+        checkCards(2);
         rail.strip.pinned=false;
         app.desktopRevealed_=true;
         app.AutoRails();

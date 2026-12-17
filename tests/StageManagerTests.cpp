@@ -16,6 +16,7 @@ void CheckStage(bool condition, std::source_location where = std::source_locatio
 
 WindowItem App(DWORD pid, const wchar_t* path, HMONITOR screen) {
     WindowItem item;
+    item.handle=reinterpret_cast<HWND>(static_cast<UINT_PTR>(pid));
     item.processId = pid;
     item.exePath = path;
     item.monitor = screen;
@@ -105,7 +106,13 @@ void TestStageManager() {
     stages.Join(a, b, home);
     CheckStage(!stages.Together(a, b, home));
     stages.SetEnabled(true);
-    CheckStage(stages.Enabled() && stages.Together(a, a2, home));
+    CheckStage(stages.Enabled() && stages.Together(a,a,home) && !stages.Together(a,a2,home));
+    auto sibling=a;
+    sibling.handle=reinterpret_cast<HWND>(UINT_PTR{90});
+    CheckStage(SameApp(a,sibling) && !SameStageCard(a,sibling) && !stages.Together(a,sibling,home));
+    auto reused=a;
+    ++reused.processId;
+    CheckStage(!SameStageCard(a,reused) && !stages.Together(a,reused,home));
     // 不把空焦点、切屏间隙、空快照或应用本身当成桌面点击。
     CheckStage(!stages.ParkDesktop(sample,main,home,nullptr,ReadDesktopFocus));
     CheckStage(!stages.ParkDesktop(sample,nullptr,home,wallpaper,ReadDesktopFocus));
@@ -127,6 +134,8 @@ void TestStageManager() {
     CheckStage(!stages.Together(a, b, home) && !stages.Together(a, b, {}));
 
     stages.Join(a, b, home);
+    CheckStage(stages.Together(a,b,home) && !stages.Together(a2,b,home) &&
+               !stages.Together(sibling,b,home) && !stages.Together(reused,b,home));
     stages.SetEnabled(true);
     stages.Join(a2, b, home);
     CheckStage(stages.Together(b, a2, home) && !stages.Together(b, a2, work));
@@ -136,8 +145,10 @@ void TestStageManager() {
     CheckStage(stages.Together(b, d, home));
     stages.Join(a, d, work);
     stages.Separate(a2, home);
-    CheckStage(!stages.Together(a, b, home) && stages.Together(b, c, home));
+    CheckStage(!stages.Together(a2,b,home) && stages.Together(a,b,home) && stages.Together(b,c,home));
     CheckStage(stages.Together(a, d, work));
+    stages.Separate(a,home);
+    CheckStage(!stages.Together(a,b,home) && stages.Together(a,d,work));
     stages.Separate(b, home);
     stages.Separate(c, home);
     CheckStage(!stages.Together(c, d, home));

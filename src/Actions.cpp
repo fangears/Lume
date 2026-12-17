@@ -353,7 +353,7 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         b.index>=0 && size_t(b.index)<apps.size() && space_.id!=GUID{}) {
         const auto& candidate=apps[b.index];
         const auto active=std::ranges::find_if(apps,[&](const auto& w) {
-            return w.isActive && !w.isMinimized && w.monitor==candidate.monitor && !SameApp(w,candidate);
+            return w.isActive && !w.isMinimized && w.monitor==candidate.monitor && w.handle!=candidate.handle;
         });
         if (active!=apps.end() && !active->snapGroup && !candidate.snapGroup) {
             query.canGroup=true;
@@ -674,13 +674,7 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
     // 从程序坞点击单张缩略图或菜单里指定的窗口，也只还原所选窗口。
     if ((s.view==View::Rail || (s.view==View::Dock && exact)) && !join && !minimize &&
         stage_.Enabled() && !switchingSpace_) {
-        const bool inDock=model_.showDock && (model_.dockScreens || model_.OnScreen(item,nullptr));
-        stage_.Select(item,apps,space_.id,exact || s.stack,!inDock);
-        if (s.stack) {
-            s.stack=nullptr;
-            s.strip.offset=0;
-            previewsDirty_=true;
-        }
+        stage_.Select(item,apps,space_.id);
     }
     if (minimize) {StopTransition(item.monitor);windows_.Minimize(item.handle);}
     else {
@@ -715,7 +709,6 @@ void App::ShowDesktop() {
         if (stage_.ShowDesktop(model_.windows,space_.id,parkResults_))
             SetTimer(board_.hwnd,DesktopSettled,380,nullptr);
         EachRail([&](Surface& rail) {
-            rail.stack=nullptr;
             rail.strip.offset=0;
             ArmRail(rail,true);
         });
