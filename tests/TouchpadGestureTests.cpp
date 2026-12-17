@@ -17,6 +17,7 @@ void require(bool ok,std::source_location at=std::source_location::current()) {
 }
 constexpr UINT notice=WM_APP+201;
 const HANDLE pad=reinterpret_cast<HANDLE>(UINT_PTR(77));
+const HANDLE secondPad=reinterpret_cast<HANDLE>(UINT_PTR(79));
 bool present{},failList{};
 RAWINPUTDEVICE lastRegistration{};
 BOOL registerDevices(PCRAWINPUTDEVICE entries,UINT count,UINT bytes) {
@@ -48,7 +49,7 @@ UINT info(HANDLE h,UINT what,void* output,UINT* size) {
         auto& d=*static_cast<RID_DEVICE_INFO*>(output);
         d.dwType=RIM_TYPEHID;
         d.hid.usUsagePage=13;
-        d.hid.usUsage=h==pad?5:4; // 另一台设备为触摸屏。
+        d.hid.usUsage=h==pad || h==secondPad?5:4; // 其他设备为触摸屏。
         return sizeof(d);
     }
     if (what!=RIDI_PREPARSEDDATA) return UINT(-1);
@@ -56,7 +57,9 @@ UINT info(HANDLE h,UINT what,void* output,UINT* size) {
     return output?8:0;
 }
 UINT raw(HRAWINPUT h,UINT action,void* data,UINT* size,UINT) {
-    if (h!=reinterpret_cast<HRAWINPUT>(&packet) || action!=RID_INPUT || *size<packet.header.dwSize) return UINT(-1);
+    if (h!=reinterpret_cast<HRAWINPUT>(&packet) || action!=RID_INPUT) return UINT(-1);
+    if (!data) {*size=packet.header.dwSize;return 0;}
+    if (*size<packet.header.dwSize) {SetLastError(ERROR_INSUFFICIENT_BUFFER);return UINT(-1);}
     std::memcpy(data,&packet,packet.header.dwSize);
     return packet.header.dwSize;
 }
@@ -177,6 +180,16 @@ void recognition() {
     }
     require(actions==2);
 
+    // 触点初次落下还没有获得手指置信度时，不应锁住随后可信的一整次操作。
+    lume::Frames lateConfidence;
+    int accepted=0;
+    for (int i=0;i<12;++i) {
+        auto p=pose(12.+i);
+        p[1].confident=i>=2;
+        if (lateConfidence.Add(4,USHORT(i*100),p,false,i*10)==Event::Spread) ++accepted;
+    }
+    require(accepted==1);
+
     // 轻微抖动、四指平移、旋转、单指拖动、手掌、按下按钮、增减手指与错帧均应静默。
     for (int caseId=0;caseId<13;++caseId) {
         lume::Frames quiet;
@@ -248,13 +261,12 @@ void decoding() {
 
 HWND registered() {
     const auto active=lume::enumerate<RAWINPUTDEVICE>(GetRegisteredRawInputDevices);
-    require(active.has_value());
-    for (const auto& r:*active) {
-        // 部分系统枚举注册项时不回显设备变化通知位，单独检查注册请求。
-        require(r.usUsagePage==13 && r.usUsage==5 && (r.dwFlags&RIDEV_INPUTSINK));
-        return r.hwndTarget;
-    }
-    return nullptr;
+    require(active && active->size()<=1);
+    if (active->empty()) return nullptr;
+    const auto& r=active->front();
+    // 部分系统枚举注册项时不回显设备变化通知位，单独检查注册请求。
+    require(r.usUsagePage==13 && r.usUsage==5 && (r.dwFlags&RIDEV_INPUTSINK));
+    return r.hwndTarget;
 }
 void lifecycle(HWND receiver) {
     Service service;
@@ -295,6 +307,29 @@ void lifecycle(HWND receiver) {
     --packet.count;dispatch();
     const auto gesture=event(Event::Spread);
     dispatch();require(!read());
+    // 同一个接收窗口继续处理小包。完全松开后，逐帧收拢只触发一次。
+    packet={};packet.count=1;
+    packet.header.dwSize=offsetof(Packet,data)+sizeof(Report);
+    dispatch();
+    for (int i=0;i<11;++i) {
+        packet={};
+        append(i,true);
+        packet.header.dwSize=offsetof(Packet,data)+packet.count*sizeof(Report);
+        dispatch();
+    }
+    event(Event::Pinch);
+    change(GIDC_ARRIVAL,secondPad);
+    require(service.State()==Status::Ready);
+    event(Event::Changed);
+    packet={};
+    for (int i=0;i<11;++i) append(i);
+    packet.header.dwSize=offsetof(Packet,data)+packet.count*sizeof(Report);
+    packet.header.hDevice=secondPad;
+    dispatch();
+    const auto secondGesture=event(Event::Spread);
+    change(GIDC_REMOVAL,secondPad);
+    require(!service.Current(secondGesture) && service.State()==Status::Ready);
+    event(Event::Changed);
     change(GIDC_REMOVAL,pad);
     require(!service.Current(gesture) && service.State()==Status::NoDevice);
     const auto token=event(Event::Changed);
@@ -308,9 +343,13 @@ void lifecycle(HWND receiver) {
     }
     require(!registered() && GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS)==before);
     require(service.Start(receiver,notice) && !service.Current(token));
+    require(DestroyWindow(registered()) && !registered() && service.State()==Status::Error);
+    event(Event::Changed);
+    require(service.Start(receiver,notice) && service.State()==Status::Ready);
     // 同进程另一处接管输入时，停止服务不能误撤销新接收方。
     RAWINPUTDEVICE replacement{13,5,RIDEV_INPUTSINK|RIDEV_DEVNOTIFY,receiver};
     require(RegisterRawInputDevices(&replacement,1,sizeof(replacement))!=FALSE);
+    require(!service.Start(receiver,notice) && service.State()==Status::Error);
     service.Stop();
     require(registered()==receiver);
     replacement={13,5,RIDEV_REMOVE,nullptr};
@@ -327,7 +366,7 @@ int main() {
     if (!desktop || !SetThreadDesktop(desktop)) {
         if (desktop) CloseDesktop(desktop);
         std::puts("识别测试通过，当前系统无法创建私有桌面，跳过消息测试。");
-        return 0;
+        return 77;
     }
     const auto receiver=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
     int result{};

@@ -46,15 +46,19 @@ public:
     std::optional<Event> Frame(std::span<const Contact> points,USHORT scan,bool click) {
         Pose current;
         unsigned count=0;
+        bool confident=true;
         for (const auto& p:points) {
             if (!p.down) continue;
-            if (!p.confident || click || count==4) locked_=true;
+            confident&=p.confident;
+            if (click || count==4) locked_=true;
             if (count<4) current.fingers[count]=p;
             ++count;
         }
         // 抬起一根手指再按下不能重复触发。完整松开以后才解除本轮锁定。
         if (!count) {*this={};return {};}
-        if (locked_ || count!=4) {Interrupt();return {};}
+        // 有些设备先上报接触，再确认是手指。只在已开始的手势失去置信度时锁定。
+        if (tracking_ && !confident) locked_=true;
+        if (locked_ || count!=4 || !confident) {Interrupt();return {};}
         current.Measure();
         for (size_t i=0;i<4;++i) {
             const auto id=current.fingers[i].id;
@@ -301,14 +305,24 @@ template<class T> std::optional<std::vector<T>> enumerate(auto read) {
 }
 
 // 同一进程内每种原始输入仅能指定一个接收窗口。既不覆盖别人，也不撤销别人的注册。
-bool registration(HWND expected) {
-    const auto list=enumerate<RAWINPUTDEVICE>(GetRegisteredRawInputDevices);
-    if (!list) return false;
-    for (const auto& r:*list) {
-        if (r.usUsagePage!=digitizer || (r.usUsage!=touchpad && r.usUsage!=0)) continue;
-        return expected && r.usUsage==touchpad && r.hwndTarget==expected;
-    }
-    return !expected;
+bool registration(HWND expected) noexcept {
+    auto matches=[&](std::span<const RAWINPUTDEVICE> devices) {
+        for (const auto& r:devices) {
+            if (r.usUsagePage!=digitizer || (r.usUsage!=touchpad && r.usUsage!=0)) continue;
+            return expected && r.usUsage==touchpad && r.hwndTarget==expected;
+        }
+        return !expected;
+    };
+    // 关闭服务时不依赖堆分配。仅进程内已有大量注册项时才扩容。
+    RAWINPUTDEVICE entries[16];
+    UINT size=static_cast<UINT>(std::size(entries));
+    const auto n=GetRegisteredRawInputDevices(entries,&size,sizeof(RAWINPUTDEVICE));
+    if (n<=std::size(entries)) return matches({entries,n});
+    if (GetLastError()!=ERROR_INSUFFICIENT_BUFFER) return false;
+    try {
+        const auto list=enumerate<RAWINPUTDEVICE>(GetRegisteredRawInputDevices);
+        return list && matches(*list);
+    } catch (const std::bad_alloc&) {return false;}
 }
 
 LPARAM nextToken() {
@@ -325,16 +339,17 @@ struct TouchpadGesture::Listener {
     bool registered{};
     std::unordered_map<HANDLE,Device> devices;
 
+    void Unregister() noexcept {
+        if (!registered) return;
+        registered=false;
+        if (registration(sink)) {
+            const RAWINPUTDEVICE remove{digitizer,touchpad,RIDEV_REMOVE,nullptr};
+            RegisterRawInputDevices(&remove,1,sizeof(remove));
+        }
+    }
     ~Listener() {
         if (!sink) return;
-        if (registered) {
-            try {
-                if (registration(sink)) {
-                    const RAWINPUTDEVICE remove{digitizer,touchpad,RIDEV_REMOVE,nullptr};
-                    RegisterRawInputDevices(&remove,1,sizeof(remove));
-                }
-            } catch (const std::bad_alloc&) {}
-        }
+        Unregister();
         DestroyWindow(sink);
     }
 
@@ -344,39 +359,56 @@ struct TouchpadGesture::Listener {
     }
     void Update(bool notify=true) {
         const auto loaded=std::ranges::any_of(devices,[](const auto& entry){return entry.second.bytes!=0;});
-        const auto next=loaded?Status::Ready:devices.empty()?Status::NoDevice:Status::Unsupported;
-        if (next==status) return;
-        status=next;
+        status=loaded?Status::Ready:devices.empty()?Status::NoDevice:Status::Unsupported;
+        // 拔掉一块触控板后，另一块可能仍可用。旧设备的排队手势也必须过期。
         if (notify) {token=nextToken();Post(Event::Changed);}
     }
-    void Attach(HANDLE h) {
+    bool Attach(HANDLE h) {
+        const auto old=devices.find(h);
+        if (old!=devices.end() && old->second.bytes) return false;
         RID_DEVICE_INFO info{};
         UINT size=info.cbSize=sizeof(info);
         if (GetRawInputDeviceInfoW(h,RIDI_DEVICEINFO,&info,&size)==UINT(-1) || info.dwType!=RIM_TYPEHID ||
-            info.hid.usUsagePage!=digitizer || info.hid.usUsage!=touchpad) return;
+            info.hid.usUsagePage!=digitizer || info.hid.usUsage!=touchpad) return false;
         Device device;
-        if (!device.Open(h)) device={};
+        if (!device.Open(h)) {
+            if (old!=devices.end()) return false;
+            device={};
+        }
         devices.insert_or_assign(h,std::move(device));
+        return true;
     }
     void Input(HRAWINPUT input) {
-        alignas(RAWINPUT) BYTE raw[16384];
-        UINT size=sizeof(raw);
-        const auto bytes=GetRawInputData(input,RID_INPUT,raw,&size,sizeof(RAWINPUTHEADER));
+        alignas(RAWINPUT) BYTE local[512];
+        BYTE* raw=local;
+        UINT size=sizeof(local);
+        auto bytes=GetRawInputData(input,RID_INPUT,raw,&size,sizeof(RAWINPUTHEADER));
+        std::vector<BYTE> batch;
+        if (bytes==UINT(-1) && GetLastError()==ERROR_INSUFFICIENT_BUFFER) {
+            if (GetRawInputData(input,RID_INPUT,nullptr,&size,sizeof(RAWINPUTHEADER))!=0 ||
+                size<=sizeof(local) || size>1024*1024) return;
+            batch.resize(size);
+            raw=batch.data();
+            bytes=GetRawInputData(input,RID_INPUT,raw,&size,sizeof(RAWINPUTHEADER));
+        }
         constexpr auto offset=offsetof(RAWINPUT,data.hid.bRawData);
-        if (bytes>sizeof(raw) || bytes<offset) return;
+        if (bytes==UINT(-1) || bytes>size || bytes<offset) return;
         auto& packet=*reinterpret_cast<RAWINPUT*>(raw);
         const auto h=packet.header.hDevice;
         if (packet.header.dwType!=RIM_TYPEHID || !h || packet.header.dwSize!=bytes) return;
         auto it=devices.find(h);
         if (it==devices.end()) {
-            Attach(h);Update();
+            if (!Attach(h)) return;
+            Update();
             it=devices.find(h);
-            if (it==devices.end()) return;
         }
         auto& device=it->second;
         auto& hid=packet.data.hid;
         if (!device.bytes || hid.dwSizeHid!=device.bytes || !hid.dwCount ||
-            hid.dwCount>(bytes-offset)/device.bytes) return;
+            hid.dwCount>(bytes-offset)/device.bytes) {
+            device.format.frames.Interrupt();
+            return;
+        }
         const auto now=GetTickCount64();
         for (DWORD i=0;i<hid.dwCount;++i) {
             if (const auto event=device.Feed(raw+offset+size_t(i)*device.bytes,now)) Post(*event);
@@ -394,14 +426,19 @@ struct TouchpadGesture::Listener {
                 if (message==WM_INPUT) self->Input(reinterpret_cast<HRAWINPUT>(l));
                 else if (message==WM_INPUT_DEVICE_CHANGE) {
                     const auto handle=reinterpret_cast<HANDLE>(l);
-                    if (w==GIDC_ARRIVAL) self->Attach(handle);
-                    if (w==GIDC_REMOVAL) self->devices.erase(handle);
-                    self->Update();
+                    if ((w==GIDC_ARRIVAL && self->Attach(handle)) ||
+                        (w==GIDC_REMOVAL && self->devices.erase(handle))) self->Update();
+                } else if (message==WM_DESTROY && self->registered) {
+                    self->Unregister();
+                    self->token=nextToken();
+                    self->status=Status::Error;
+                    self->Post(Event::Changed);
                 } else if (message==WM_NCDESTROY) {
                     SetWindowLongPtrW(h,GWLP_USERDATA,0);
                     self->sink=nullptr;
                 }
             } catch (const std::bad_alloc&) {
+                self->token=nextToken();
                 self->status=Status::Error;
                 self->Post(Event::Changed);
             }
@@ -436,11 +473,12 @@ TouchpadGesture::TouchpadGesture() noexcept=default;
 TouchpadGesture::~TouchpadGesture()=default;
 
 bool TouchpadGesture::Start(HWND target,UINT message) noexcept {
-    if (listener_ && listener_->sink && listener_->target==target && listener_->message==message &&
-        listener_->status!=Status::Error) return true;
+    const bool valid=target && message && GetWindowThreadProcessId(target,nullptr)==GetCurrentThreadId();
+    if (valid && listener_ && listener_->sink && listener_->target==target && listener_->message==message &&
+        listener_->status!=Status::Error && registration(listener_->sink)) return true;
     Stop();
     state_=Status::Error;
-    if (!target || !message || GetWindowThreadProcessId(target,nullptr)!=GetCurrentThreadId()) return false;
+    if (!valid) return false;
     try {
         auto listener=std::make_unique<Listener>();
         if (!listener->Open(target,message)) return false;
@@ -459,6 +497,6 @@ TouchpadGesture::Status TouchpadGesture::State() const noexcept {
 }
 
 bool TouchpadGesture::Current(LPARAM token) const noexcept {
-    return listener_ && listener_->sink && listener_->token==token;
+    return listener_ && listener_->token==token;
 }
 } // namespace lume
