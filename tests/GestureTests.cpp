@@ -149,9 +149,16 @@ int App::Run(bool,bool,Clock::time_point,Startup) {
 }
 }
 int main(){
-    CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    // 使用系统命中检测，但不在用户桌面创建置顶窗口。
+    const auto previous=GetThreadDesktop(GetCurrentThreadId());
+    const auto name=L"Lume.Test.Gestures."+std::to_wstring(GetCurrentProcessId());
+    const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+    if (!desktop || !SetThreadDesktop(desktop)) return 77;
+    if (FAILED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED))) return 2;
     int result{};
     {lume::App app;result=app.Run(true,false,{});}
     CoUninitialize();
+    SetThreadDesktop(previous);
+    CloseDesktop(desktop);
     return result;
 }
