@@ -215,6 +215,9 @@ void ExerciseSplit(int dpi,bool right) {
     changed.windows[1].processId++;
     CheckCard(stage.Target(center(left),changed)<0);
     changed.windows[1]=group[0];
+    changed.windows[1].threadId++;
+    CheckCard(stage.Target(center(left),changed)<0);
+    changed.windows[1]=group[0];
     changed.windows[1].desktopId.Data1++;
     CheckCard(stage.Target(center(left),changed)<0);
     changed.windows[1]=group[0];

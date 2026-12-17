@@ -47,6 +47,7 @@ void Model::PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked,bool re
         }
         for (auto& item:next) {
             if (item.monitor==screen && item.handle==old->handle && item.processId==old->processId &&
+                item.threadId==old->threadId &&
                 !item.isMinimized) {
                 item.stillOnStage=true;
                 break;

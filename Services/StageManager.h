@@ -9,7 +9,7 @@ bool SameApp(const WindowItem& a, const WindowItem& b);
 inline bool SameStageCard(const WindowItem& a,const WindowItem& b) {
     if (a.monitor!=b.monitor || a.desktopId!=b.desktopId) return false;
     if (a.snapGroup || b.snapGroup) return a.snapGroup==b.snapGroup;
-    return a.handle && a.handle==b.handle && a.processId==b.processId;
+    return a.handle && a.handle==b.handle && a.processId==b.processId && a.threadId==b.threadId;
 }
 
 // 每个桌面单独保存本次收起的普通窗口。仅记录身份，绝不复制应用内容。

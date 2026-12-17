@@ -35,6 +35,7 @@ struct Sample {
     const wchar_t* name{L"Sample"};
     int owner{}, popup{}, child{};
     const wchar_t* title{L"测试"};
+    DWORD thread{1};
 };
 
 std::array<Sample,19> samples{{
@@ -105,7 +106,7 @@ constexpr auto EnumChildWindows=[](HWND h,WNDENUMPROC visit,LPARAM context) {
     if (auto child=Data(h).child) visit(Handle(child),context);
     return TRUE;
 };
-constexpr auto GetWindowThreadProcessId=[](HWND h,LPDWORD pid) { *pid=Data(h).pid; return DWORD{1}; };
+constexpr auto GetWindowThreadProcessId=[](HWND h,LPDWORD pid) { *pid=Data(h).pid; return Data(h).thread; };
 constexpr auto GetClassNameW=[](HWND h,LPWSTR text,int n) { return !wcscpy_s(text,n,Data(h).name); };
 constexpr auto GetWindowTextW=[](HWND h,LPWSTR text,int n) {
     return wcscpy_s(text,n,Data(h).title)?0:int(wcslen(text));
@@ -189,6 +190,9 @@ int main() {
     ++samples[2].pid;
     Check(!service.ActivateOther(item));
     --samples[2].pid;
+    ++samples[2].thread;
+    Check(!service.ActivateOther(item));
+    --samples[2].thread;
     samples[2].visible=false;
     Check(!service.ActivateOther(item));
     samples[2].visible=true;
@@ -249,6 +253,29 @@ int main() {
     samples[5].name=L"CabinetWClass";
     samples[5].extra=WS_EX_TOOLWINDOW;
     Check(folders.Snapshot().size()+1==before.size());
+    // 浏览器同进程多窗。标题只用于展示，短暂空标题不会换掉预览或丢失原窗口。
+    WindowService browsers;
+    samples[1].name=samples[5].name=L"Chrome_WidgetWin_1";
+    samples[1].title=L"页面一";
+    samples[5].title=L"页面二";
+    samples[5].extra=0;
+    const auto pages=browsers.Snapshot();
+    Check(pages.size()==before.size());
+    for (int i=0;i<50;++i) {
+        samples[1].title=i%2?L"页面一":L"";
+        samples[5].title=i%2?L"":L"页面二";
+        Check(browsers.Snapshot()==pages);
+    }
+    // 工具窗口、另一个线程复用的句柄、新出现的无标题窗口都不能继承旧页面。
+    ++samples[5].thread;
+    Check(browsers.Snapshot().size()+1==pages.size());
+    --samples[5].thread;
+    Check(browsers.Snapshot().size()+1==pages.size());
+    samples[5].title=L"页面三";
+    Check(browsers.Snapshot()[1].title==L"页面三");
+    samples[5].title=L"";
+    samples[5].extra=WS_EX_TOOLWINDOW;
+    Check(browsers.Snapshot().size()+1==pages.size());
     available=false;
     WindowService noManager;
     noManager.Snapshot(&others);

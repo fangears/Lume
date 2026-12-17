@@ -13,7 +13,8 @@ App::CardTarget App::PickCard(const Surface& s,POINT client) const {
     const auto& item=model_.windows[index];
     DWORD pid{};
     const auto thread=GetWindowThreadProcessId(item.handle,&pid);
-    if (!thread || pid!=item.processId || item.monitor!=s.band.screen) return {};
+    if (!thread || pid!=item.processId || (item.threadId && item.threadId!=thread) || item.monitor!=s.band.screen)
+        return {};
     return {item.handle,pid,thread,item.monitor,space_.id,item.snapGroup};
 }
 
@@ -25,7 +26,8 @@ int App::CardIndex(const CardTarget& target) const {
         return -1;
     const auto& items=model_.windows;
     const auto it=std::ranges::find(items,target.window,&WindowItem::handle);
-    if (it==items.end() || it->processId!=pid || it->monitor!=target.screen ||
+    if (it==items.end() || it->processId!=pid || (it->threadId && it->threadId!=target.thread) ||
+        it->monitor!=target.screen ||
         it->snapGroup!=target.group || model_.MinimizedInDock(*it)) return -1;
     return static_cast<int>(it-items.begin());
 }

@@ -27,7 +27,9 @@ struct Member {
     DWORD pid,thread;
     explicit Member(const WindowItem& item) : window(item.handle),pid(item.processId),
         thread(GetWindowThreadProcessId(window,nullptr)) {}
-    bool Is(const WindowItem& item) const {return window==item.handle && pid==item.processId;}
+    bool Is(const WindowItem& item) const {
+        return window==item.handle && pid==item.processId && (!item.threadId || thread==item.threadId);
+    }
 };
 
 struct Scope {
@@ -601,7 +603,8 @@ bool StageManager::Together(const WindowItem& a, const WindowItem& b, const GUID
         const auto matches=[&](const WindowItem& item) {
             const auto found=state_->snapped.find(item.handle);
             return found!=state_->snapped.end() && found->second.scope==Scope{item.monitor,desktop} &&
-                   found->second.pid==item.processId && found->second.group==item.snapGroup;
+                   found->second.pid==item.processId && found->second.group==item.snapGroup &&
+                   (!item.threadId || found->second.thread==item.threadId);
         };
         return state_ && SameStageCard(a,b) && matches(a) && matches(b);
     }

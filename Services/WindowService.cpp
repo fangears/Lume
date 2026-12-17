@@ -244,30 +244,43 @@ HICON ReadIcon(HWND window, const std::wstring& path, bool local) {
     return nullptr;
 }
 
-struct Enumeration {
+bool BrowserClass(std::wstring_view name) {return name==L"Chrome_WidgetWin_1";}
+} // namespace
+
+struct WindowService::Enumeration {
     HWND active;
     IVirtualDesktopManager* manager;
     std::vector<WindowItem> items;
     std::vector<WindowItem>* others;
     std::optional<DesktopOrder> order;
+    const decltype(cache_)& previous;
+    static BOOL CALLBACK Collect(HWND,LPARAM);
 };
 
-BOOL CALLBACK Collect(HWND window, LPARAM data) {
+BOOL CALLBACK WindowService::Enumeration::Collect(HWND window, LPARAM data) {
     if (!IsWindowVisible(window)) return TRUE;
     const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
     if (style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return TRUE;
     if (!(style & WS_EX_APPWINDOW) && GetWindow(window, GW_OWNER)) return TRUE;
-    const DWORD pid = ProcessId(window);
+    DWORD pid{};
+    const auto thread=GetWindowThreadProcessId(window,&pid);
     const bool own=pid==GetCurrentProcessId();
     if (!pid || (own && !IsSettingsWindow(window))) return TRUE;
 
     auto& state = *reinterpret_cast<Enumeration*>(data);
     wchar_t title[1024]{}, name[128];
     if (!GetClassNameW(window,name,static_cast<int>(std::size(name))) || ShellClass(name)) return TRUE;
-    // 文件夹切换目录或还原时标题可能暂时为空。仅保留可最小化的资源管理器主窗，
-    // 仍按可见性、归属和虚拟桌面过滤，绝不把已关闭的窗口补进快照。
-    if (!GetWindowTextW(window,title,static_cast<int>(std::size(title))) &&
-        (!FolderClass(name) || !(GetWindowLongPtrW(window,GWL_STYLE)&WS_MINIMIZEBOX))) return TRUE;
+    // 文件夹切换目录、浏览器切换页面时标题可能暂时为空。浏览器只沿用上一份
+    // 快照中同一扇可最小化的主窗口，不能把新出现的无标题辅助窗口加入侧栏。
+    if (!GetWindowTextW(window,title,static_cast<int>(std::size(title)))) {
+        if (!(GetWindowLongPtrW(window,GWL_STYLE)&WS_MINIMIZEBOX)) return TRUE;
+        if (!FolderClass(name)) {
+            if (!BrowserClass(name) || GetWindow(window,GW_OWNER)) return TRUE;
+            const auto it=state.previous.find(window);
+            if (it==state.previous.end() || it->second.processId!=pid ||
+                it->second.threadId!=thread || it->second.lastTitle.empty()) return TRUE;
+        }
+    }
 
     GUID other{};
     int index{};
@@ -284,14 +297,13 @@ BOOL CALLBACK Collect(HWND window, LPARAM data) {
     item.handle = window;
     item.isSettings = own;
     item.processId = pid;
+    item.threadId = thread;
     item.title = title;
     item.isActive = !index && window == state.active;
     item.isMinimized = IsIconic(window) != FALSE;
     item.monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
     return TRUE;
 }
-
-} // namespace
 
 struct WindowService::VirtualDesktops {
     Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
@@ -364,9 +376,9 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
     HWND active = GetForegroundWindow();
     if (active && !(GetWindowLongPtrW(active, GWL_EXSTYLE) & WS_EX_APPWINDOW))
         active = GetAncestor(active, GA_ROOTOWNER);
-    Enumeration state{active, desktops_->manager.Get(), {}, others, {}};
+    Enumeration state{active, desktops_->manager.Get(), {}, others, {},cache_};
     state.items.reserve(cache_.size() + 4);
-    EnumWindows(Collect, reinterpret_cast<LPARAM>(&state));
+    EnumWindows(Enumeration::Collect, reinterpret_cast<LPARAM>(&state));
 
     std::vector<window_icon::Request> checks;
     const auto now=GetTickCount64();
@@ -386,15 +398,17 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
     for (auto& [handle, meta] : cache_) meta.seen = false;
     auto describe = [&](WindowItem& item) {
         auto it = cache_.find(item.handle);
-        if (it != cache_.end() && it->second.processId != item.processId)
+        if (it!=cache_.end() && (it->second.processId!=item.processId || it->second.threadId!=item.threadId))
             cache_.erase(it);
         auto& meta = cache_[item.handle];
         if (!meta.processId) {
             meta.processId = item.processId;
+            meta.threadId = item.threadId;
             DWORD appPid = item.processId;
             wchar_t name[64]{};
             GetClassNameW(item.handle, name, static_cast<int>(std::size(name)));
-            if (FolderClass(name)) meta.folderTitle=L"文件资源管理器";
+            if (FolderClass(name)) meta.lastTitle=L"文件资源管理器";
+            if (BrowserClass(name)) meta.lastTitle=item.title;
             if (std::wstring_view(name) == L"ApplicationFrameWindow")
                 EnumChildWindows(item.handle, FindHostedApp, reinterpret_cast<LPARAM>(&appPid));
             // 设置随窗口出现和消失。避免把常驻进程当作可固定、可重复启动的应用。
@@ -428,9 +442,9 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
         }
         meta.wasActive=item.isActive;
         meta.wasMinimized=item.isMinimized;
-        if (!meta.folderTitle.empty()) {
-            if (item.title.empty()) item.title=meta.folderTitle;
-            else meta.folderTitle=item.title;
+        if (!meta.lastTitle.empty()) {
+            if (item.title.empty()) item.title=meta.lastTitle;
+            else meta.lastTitle=item.title;
         }
         meta.seen = true;
         meta.desktopId = item.desktopId;
@@ -451,7 +465,9 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
 bool WindowService::IsCurrent(HWND handle) const {
     // 窗口可能在两次事件之间关闭，句柄也可能被其他进程复用。
     const auto it = cache_.find(handle);
-    return it != cache_.end() && it->second.desktopId == GUID{} && ProcessId(handle) == it->second.processId &&
+    DWORD pid{};
+    return it!=cache_.end() && it->second.desktopId==GUID{} &&
+           GetWindowThreadProcessId(handle,&pid)==it->second.threadId && pid==it->second.processId &&
            (it->second.processId!=GetCurrentProcessId() || IsSettingsWindow(handle)) &&
            IsWindowVisible(handle) && OnDesktop(desktops_->manager.Get(), handle);
 }
@@ -493,6 +509,7 @@ bool WindowService::ActivateOther(const WindowItem& item) {
     // 外壳查询期间可能处理新的窗口事件，先复制用户这次选中的身份。
     const HWND window = item.handle;
     const DWORD pid = item.processId;
+    const DWORD thread=item.threadId;
     const GUID desktop = item.desktopId;
     const int index = item.desktopIndex;
     auto* manager = desktops_->manager.Get();
@@ -500,7 +517,9 @@ bool WindowService::ActivateOther(const WindowItem& item) {
     if (pid==GetCurrentProcessId() && (!item.isSettings || !IsSettingsWindow(window))) return false;
     const auto selected = [&] {
         const auto cached = cache_.find(window);
-        return cached != cache_.end() && cached->second.processId == pid && cached->second.desktopId == desktop;
+        DWORD actual{};
+        return cached!=cache_.end() && cached->second.processId==pid && cached->second.desktopId==desktop &&
+               cached->second.threadId==thread && GetWindowThreadProcessId(window,&actual)==thread && actual==pid;
     };
     if (!selected()) return false;
 

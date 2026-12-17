@@ -43,6 +43,7 @@ struct WindowItem {
     // 台前调度只在本次运行内维护分屏。边界按物理像素记录左、上、右、下。
     unsigned long long snapGroup{};
     std::array<int,4> snapBounds{};
+    DWORD threadId{};
     bool operator==(const WindowItem&) const = default;
 };
 
@@ -78,8 +79,8 @@ public:
 
 private:
     struct Metadata {
-        DWORD processId{};
-        std::wstring appName, exePath, appId, folderTitle;
+        DWORD processId{},threadId{};
+        std::wstring appName, exePath, appId, lastTitle;
         GUID desktopId{};
         std::shared_ptr<HICON__> icon;
         bool seen{},genericIcon{};
@@ -92,6 +93,7 @@ private:
     };
 
     struct VirtualDesktops;
+    struct Enumeration;
     std::unique_ptr<VirtualDesktops> desktops_;
     std::unique_ptr<window_icon::Queue> icons_;
     ULONGLONG nextIconTicket_{};

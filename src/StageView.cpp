@@ -45,7 +45,8 @@ void include(HRGN mask,RECT r,int d) {
 
 bool StageView::Pane::Valid() const {
     DWORD current{};
-    return source && pid && GetWindowThreadProcessId(source,&current) && current==pid;
+    const auto owner=GetWindowThreadProcessId(source,&current);
+    return owner && pid && current==pid && (!thread || thread==owner);
 }
 
 StageView::Card::Card(const Model& model,const Button& button,int buttonRow):buttonIndex(buttonRow) {
@@ -61,6 +62,7 @@ StageView::Card::Card(const Model& model,const Button& button,int buttonRow):but
         auto& p=group?split.emplace_back():single;
         p.source=w.handle;
         p.pid=w.processId;
+        p.thread=w.threadId;
         p.icon=w.icon;
         p.explorer=index==model.explorer;
         p.wasIconic=w.isMinimized;
@@ -80,7 +82,8 @@ bool StageView::Card::Unchanged(const Card& next,bool moving) const {
     if (lead!=next.lead || screen!=next.screen || desktop!=next.desktop ||
         group!=next.group || active!=next.active) return false;
     return std::ranges::equal(Panes(),next.Panes(),[&](const Pane& a,const Pane& b) {
-        return a.thumb && a.source==b.source && a.pid==b.pid && a.icon==b.icon && a.explorer==b.explorer &&
+        return a.thumb && a.source==b.source && a.pid==b.pid && a.thread==b.thread &&
+               a.icon==b.icon && a.explorer==b.explorer &&
                a.bounds==b.bounds && (moving || split.size()>1 || (a.wasIconic && b.wasIconic));
     });
 }
@@ -208,7 +211,7 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
             if (cache.screen!=c.screen || cache.desktop!=c.desktop) continue;
             bool shared=false;
             for (auto& p:c.Panes()) for (auto& prior:cache.Panes()) {
-                if (prior.source!=p.source || prior.pid!=p.pid) continue;
+                if (prior.source!=p.source || prior.pid!=p.pid || prior.thread!=p.thread) continue;
                 p.thumb=std::move(prior.thumb);
                 shared=true;
             }
@@ -511,7 +514,8 @@ int StageView::Target(POINT client,const Model& model) const {
     if (pane==panes.end() || !pane->Valid()) return -1;
     // 系统快照在两次鼠标消息之间可能重新排序，不能继续使用上一次的窗口下标。
     const auto item=std::ranges::find(model.windows,pane->source,&WindowItem::handle);
-    if (item==model.windows.end() || item->processId!=pane->pid || item->monitor!=card->screen ||
+    if (item==model.windows.end() || item->processId!=pane->pid || item->threadId!=pane->thread ||
+        item->monitor!=card->screen ||
         item->desktopId!=card->desktop || item->snapGroup!=card->group || model.MinimizedInDock(*item)) return -1;
     return static_cast<int>(item-model.windows.begin());
 }

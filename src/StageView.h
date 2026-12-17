@@ -52,7 +52,7 @@ private:
     };
     struct Pane {
         HWND source{};
-        DWORD pid{};
+        DWORD pid{},thread{};
         bool Valid() const;
         HICON icon{};
         bool explorer{},wasIconic{};
