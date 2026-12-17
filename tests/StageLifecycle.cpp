@@ -1,93 +1,7 @@
-// 只在未切换到前台的私有桌面运行。用真实窗口验证收起、还原、位置和异步确认。
-// 该桌面没有虚拟桌面服务，测试提供归属、前台和外部应用的身份信息。
-#include "Services/StageManager.h"
-#include "Services/SnapLayout.h"
-#include <shobjidl.h>
-#include <wrl/client.h>
-#include <algorithm>
-#include <cstdio>
-#include <source_location>
-#include <stdexcept>
-
-namespace fixture {
-constexpr GUID desktop{22};
-std::unordered_map<HWND,lume::snap::Pane> panes;
-HWND focus{},remote{};
-HWND WINAPI foreground() {return focus;}
-BOOL WINAPI activate(HWND window) {focus=window;return TRUE;}
-// 只延迟指定的测试窗口，让每一步窗口快照都能确定地落在两条异步命令之间。
-HWND delayed{},interruptAfter{};
-std::vector<int> queued;
-ULONGLONG testTime{};
-ULONGLONG WINAPI ticks() {return testTime?testTime:GetTickCount64();}
-BOOL WINAPI post(HWND window,int command) {
-    if (window==interruptAfter) focus=nullptr;
-    if (window!=delayed) return ShowWindowAsync(window,command);
-    queued.push_back(command);
-    return TRUE;
-}
-bool sameProcess{};
-DWORD WINAPI controller() {return sameProcess?GetCurrentProcessId():0;}
-struct Manager final : IVirtualDesktopManager {
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void** out) override {
-        if (id!=IID_IUnknown && id!=IID_IVirtualDesktopManager) return E_NOINTERFACE;
-        *out=static_cast<IVirtualDesktopManager*>(this);
-        return S_OK;
-    }
-    ULONG STDMETHODCALLTYPE AddRef() override {return 2;}
-    ULONG STDMETHODCALLTYPE Release() override {return 1;}
-    HRESULT STDMETHODCALLTYPE IsWindowOnCurrentVirtualDesktop(HWND h,BOOL* here) override {
-        *here=h!=remote;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetWindowDesktopId(HWND h,GUID* id) override {
-        *id=h==remote?GUID{23}:desktop;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE MoveWindowToDesktop(HWND,REFGUID) override {return E_NOTIMPL;}
-};
-HRESULT manager(REFCLSID cls,IUnknown*,DWORD,REFIID iid,void** out) {
-    static Manager value;
-    return cls==CLSID_VirtualDesktopManager?value.QueryInterface(iid,out):E_NOINTERFACE;
-}
-}
-
-// 私有桌面没有贴靠助手，只替换它提供的状态和边界。分组计算与所有收起、还原操作走产品代码。
-namespace lume::fixture_snap {
-using snap::Pane;
-using snap::Group;
-using snap::Complete;
-std::optional<Pane> Read(HWND h,bool includeFloating) {
-    const auto it=fixture::panes.find(h);
-    if (it!=fixture::panes.end() && (includeFloating || it->second.arranged)) return it->second;
-    return {};
-}
-}
-#define snap fixture_snap
-#define GetCurrentProcessId fixture::controller
-#define GetForegroundWindow fixture::foreground
-#define SetForegroundWindow fixture::activate
-#define CoCreateInstance fixture::manager
-#define ShowWindowAsync fixture::post
-#define GetTickCount64 fixture::ticks
-#include "Services/StageManager.cpp"
-#undef snap
-#undef GetTickCount64
-#undef ShowWindowAsync
-#undef CoCreateInstance
-#undef SetForegroundWindow
-#undef GetForegroundWindow
-#undef GetCurrentProcessId
+#include "StageFixture.h"
 
 namespace fixture {
 using namespace lume;
-void require(bool ok,std::source_location where=std::source_location::current()) {
-    if (!ok) throw std::runtime_error("台前调度实窗测试失败，第 "+std::to_string(where.line())+" 行");
-}
-void pump() {
-    MSG msg{};
-    while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
-}
 struct Windows {
     std::vector<WindowItem> items;
     ~Windows() {for (const auto& w:items) if (w.processId==GetCurrentProcessId()) DestroyWindow(w.handle);}
@@ -515,6 +429,50 @@ void browserWindows() {
     testTime=0;
 }
 
+void splitAfterClose() {
+    Windows windows;
+    for (int i=0;i<4;++i) windows.add(L"chrome.exe",80+i*30,65);
+    auto& items=windows.items;
+    MONITORINFO info{sizeof(info)};
+    require(GetMonitorInfoW(items[0].monitor,&info)!=FALSE);
+    const auto r=info.rcWork;
+    const auto split=(r.left+r.right)/2;
+    for (size_t i=0;i<items.size();++i) {
+        const auto h=items[i].handle;
+        panes[h]={h,i%2?RECT{split,r.top,r.right,r.bottom}:RECT{r.left,r.top,split,r.bottom},true};
+    }
+    StageManager stage;
+    stage.SetEnabled(true);
+    focus=items[0].handle;
+    auto observe=[&] {
+        windows.refresh(stage);
+        stage.Focus(items,focus,desktop,foreground);
+        windows.refresh(stage);
+    };
+    observe();
+    windows.check(3);
+    const auto group=items[0].snapGroup;
+    require(group && items[2].snapGroup && group!=items[2].snapGroup);
+    require(DestroyWindow(items.back().handle)!=FALSE);
+    items.pop_back();
+    windows.refresh(stage);
+    require(!items[2].snapGroup && items[2].stageParked);
+    // 单独的左半窗还保留系统贴靠标志，实际归属已从第二组变成独立窗口。
+    stage.Select(items[2],items,desktop);
+    focus=items[2].handle;
+    ShowWindow(focus,SW_SHOWNOACTIVATE);
+    observe();
+    windows.check(4);
+    require(!items[2].snapGroup && items[0].snapGroup==group && items[1].snapGroup==group);
+    stage.Select(items[1],items,desktop);
+    focus=items[1].handle;
+    ShowWindow(focus,SW_SHOWNOACTIVATE);
+    observe();
+    windows.check(3);
+    require(items[2].stageParked && !items[2].snapGroup);
+    panes.clear();
+}
+
 void stalledPair() {
     testTime=20000;
     Windows windows;
@@ -891,7 +849,7 @@ int main(int argc,char** argv) {
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
     try {
-        fixture::browserWindows();fixture::stalledPair();
+        fixture::browserWindows();fixture::stalledPair();fixture::splitAfterClose();
         fixture::run();fixture::startupMinimized();fixture::traySwitch();fixture::rapidFolders();
         fixture::snapGroups();fixture::pendingSnap();fixture::settingsLifecycle(name);
     }

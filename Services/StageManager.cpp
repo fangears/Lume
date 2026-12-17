@@ -300,6 +300,33 @@ struct StageManager::State {
         restoreCheck={};
     }
 
+    void KeepSnaps(const Scope& expected,std::vector<snap::Pane>& panes,RECT work,int scale) const {
+        struct Layout {
+            std::vector<snap::Pane> present;
+            bool missing{},changed{},keep{};
+        };
+        std::unordered_map<ULONGLONG,Layout> layouts;
+        for (const auto& [h,record]:snapped) {
+            if (record.scope!=expected) continue;
+            auto& layout=layouts[record.group];
+            const auto pane=std::ranges::find(panes,h,&snap::Pane::window);
+            if (pane==panes.end()) layout.missing=true;
+            else if (!EqualRect(&pane->frame,&record.frame)) layout.changed=true;
+            else layout.present.push_back(*pane);
+        }
+        for (auto& [id,layout]:layouts) {
+            // 成员尚未收齐或还原完时不借用别组的窗口补位。完整且未移动的布局也无需
+            // 重新配对，否则还原到同一位置的单窗会把原组另一半带走。仍留有空位的
+            // 三栏和四格布局继续参与匹配，以便接入贴靠助手选中的下一个成员。
+            layout.keep=layout.missing || (!layout.changed && layout.present.size()>=2 &&
+                                         snap::Complete(layout.present,work,scale));
+        }
+        std::erase_if(panes,[&](const snap::Pane& p) {
+            const auto it=snapped.find(p.window);
+            return it!=snapped.end() && it->second.scope==expected && layouts.at(it->second.group).keep;
+        });
+    }
+
     void TrackSnaps(std::span<WindowItem> items,const GUID& desktop) {
         awaitingPartner.clear();
         for (auto& item:items) {
@@ -354,19 +381,8 @@ struct StageManager::State {
         for (auto& [screen,panes]:screens) {
             MONITORINFO info{sizeof(info)};
             if (!GetMonitorInfoW(screen,&info)) continue;
-            // 组内窗口会分多次收起或还原。成员尚未到齐时不能拿另外一组的同位置
-            // 窗口补位，也不能用剩下的几扇窗口重新触发贴靠助手等待。
-            std::vector<ULONGLONG> partial;
-            for (const auto& [h,record]:snapped)
-                if (record.scope==Scope{screen,desktop} &&
-                    std::ranges::find(panes,h,&snap::Pane::window)==panes.end())
-                    partial.push_back(record.group);
-            std::erase_if(panes,[&](const snap::Pane& p) {
-                const auto it=snapped.find(p.window);
-                return it!=snapped.end() && std::ranges::find(partial,it->second.group)!=partial.end();
-            });
-            if (panes.empty()) continue;
             const auto scale=dpi::Window(panes.front().window);
+            KeepSnaps({screen,desktop},panes,info.rcWork,scale);
             while (!panes.empty()) {
                 const auto first=panes.front();
                 // 两组窗口可以占用相同的分屏位置。切换前后层次变化不代表重新贴靠。
