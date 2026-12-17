@@ -92,7 +92,7 @@ void exercise(Browser& s,bool incognito,const fs::path& exe) {
         WindowIdentity picked;
         Key key;
         require(panel.Pick(token,picked,key) && picked==window && key==list.items[index].key);
-        tabs.Select(picked,std::move(key));
+        require(tabs.Select(picked,std::move(key)));
     };
     auto list=inspect(true);
     require(list.items[0].selected && list.items[0].title==L"TestTab-0" && !list.items[1].image);
@@ -101,6 +101,17 @@ void exercise(Browser& s,bool incognito,const fs::path& exe) {
     Sleep(550);
     list=inspect();
     require(!!list.items[0].image==!incognito && !list.items[1].image && !list.items[2].image);
+    const auto labels=ReadLabels(window);
+    if (incognito) require(labels.items.empty());
+    else {
+        require(labels.window==window && labels.items.size()==list.items.size());
+        for (size_t i=0;i<labels.items.size();++i) {
+            const auto& item=labels.items[i];
+            require(item.key==list.items[i].key && item.title==list.items[i].title &&
+                    item.selected==list.items[i].selected && !item.image);
+        }
+    }
+    std::printf("agent labels %zu\n",labels.items.size());
     require(list.items[0].title==list.items[2].title && list.items[0].key!=list.items[2].key);
     const auto switched=GetTickCount64();
     click(list,1);
@@ -113,6 +124,10 @@ void exercise(Browser& s,bool incognito,const fs::path& exe) {
     std::printf("click to title %llu ms\n",GetTickCount64()-switched);
     list=inspect();
     require(list.items[1].selected);
+    if (!incognito) {
+        const auto selected=ReadLabels(window);
+        require(selected.items.size()==3 && selected.items[1].selected && selected.items[1].key==labels.items[1].key);
+    }
     Sleep(400);
     tabs.Observe(window);
     Sleep(700);
