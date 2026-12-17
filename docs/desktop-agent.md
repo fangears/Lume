@@ -270,6 +270,14 @@ Invoke-LumeAgent action -Body '{"version":1,"action":"settings.open","page":"age
 
 指定目标时，请按本机帮助列出的参数填写。`accepted`（已受理）表示微光接受了请求。系统或其他应用可能异步处理请求，请再读取运行状态核对结果。
 
+从 0.18.1 起，可用 `quickSettings`（系统快速设置）打开系统的网络、亮度和音量面板。打开面板本身不会改变设备开关。`network`（网络）、`volume`（音量）、`battery`（电池）和 `bluetooth`（蓝牙）仍然打开对应的详细设置。
+
+```powershell
+Invoke-LumeAgent action -Body '{"version":1,"action":"system.open","target":"quickSettings"}'
+```
+
+**操作后的核对方法**
+
 - `window` 和 `tray`（托盘标识）使用最新运行清单里的字符串标识。`zone` 使用分区清单里的数字编号。
 - 屏幕序号从 1 开始，`offset`（滚动偏移量）和程序坞内的位置从 0 开始。
 - 桌面文件使用分区清单中的完整路径。下载项目要先打开最近下载面板，再从运行清单中取路径。

@@ -110,6 +110,8 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         apps[0].isMinimized=apps[1].isMinimized=true;
         apps[0].previewSize={1600,960};
         apps[1].previewSize={1024,768};
+        m.battery={73};
+        m.status={Connection::Wireless,4,Bluetooth::On,52,false};
     }
     if (panel==12) {
         // 同一应用的六扇窗口。两组左右分屏各占一张，另两扇独立显示。
@@ -281,7 +283,11 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
             RestoreDC(dc,state);
             y+=MulDiv(28,dpi,96);
         }
-    } else if (m.HasStatus()) draw(View::MenuBar,m.MenuBar());
+    } else if (m.HasStatus()) {
+        const auto bar=m.MenuBar();
+        const auto button=std::ranges::find(bar.buttons,Action::Network,&Button::action);
+        draw(View::MenuBar,bar,panel==15 && button!=bar.buttons.end()?int(button-bar.buttons.begin()):-1);
+    }
     if (m.overlay) draw(View::Board,m.Board());
     if (pages) {
         // 同一组交错创建的窗口，分别查看最上端、中间、最下端。
