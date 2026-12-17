@@ -471,7 +471,7 @@ void App::SetStageEnabled(bool enabled) {
     } else {
         if (railKey_) UnregisterHotKey(board_.hwnd,2);
         railKey_=false;
-        for (auto id:{DesktopSettled,StageLayout,FullscreenSettled,StartupSideCheck}) KillTimer(board_.hwnd,id);
+        for (auto id:{DesktopSettled,StageLayout,FullscreenSettled,StartupSideCheck,TrayFocusCheck}) KillTimer(board_.hwnd,id);
         parkResults_={};
         stageSpace_.Restore();
         stageBackgrounds_.clear();
@@ -635,11 +635,14 @@ void App::WatchForeground() {
 }
 
 void App::QueueRefresh(bool immediate) {
-    if ((!refreshQueued_ || immediate) && !closing_) {
-        refreshQueued_=true;
-        // 明确的切换尽量在下一帧同步，普通窗口属性更新仍合并处理。
-        SetTimer(board_.hwnd,WindowsRefresh,immediate?12:42,nullptr);
-    }
+    if (closing_ || !board_.hwnd) return;
+    // 允许焦点事件提前一次普通刷新，但连续切换不能一直推迟已经安排的刷新。
+    const UINT delay=immediate?12:42;
+    const auto due=GetTickCount64()+delay;
+    if (refreshQueued_ && refreshDue_<=due) return;
+    if (!SetTimer(board_.hwnd,WindowsRefresh,delay,nullptr)) return;
+    refreshQueued_=true;
+    refreshDue_=due;
 }
 
 bool App::DesktopTap::Recent(DWORD now,DWORD eventTime,SHORT primary,bool other,
@@ -666,8 +669,7 @@ void App::RememberDesktopTap(DWORD eventTime) {
     const auto shell=GetForegroundWindow();
     if (!screen || !windows_.IsDesktopForeground(shell)) return;
     desktopTap_={shell,screen,eventTime};
-    refreshQueued_=true;
-    SetTimer(board_.hwnd,WindowsRefresh,12,nullptr);
+    QueueRefresh(true);
 }
 
 
@@ -677,6 +679,8 @@ void App::ChangeSpace() {
     auto next=windows_.CurrentDesktop();
     if (next==space_) return;
     if (next.id!=space_.id) {
+        KillTimer(board_.hwnd,TrayFocusCheck);
+        stage_.EndTraySwitch();
         mission_.Close();
         genie_.Stop();
         bluetoothMenu_.Cancel();
@@ -712,7 +716,7 @@ void App::ChangeSpace() {
     RefreshWindows();
 }
 
-void App::RefreshWindows(bool force) {
+void App::RefreshWindows(bool force,bool verifyFocus) {
     if (parkResults_.Pending()) {
         parkResults_.Observe();
         if (!parkResults_.Pending()) KillTimer(board_.hwnd,DesktopSettled);
@@ -766,6 +770,7 @@ void App::RefreshWindows(bool force) {
     ++snapshots_;
     std::vector<WindowItem> others;
     auto next=windows_.Snapshot(model_.showDock && model_.dockDesktops && space_.count!=1?&others:nullptr);
+    if (stage_.Enabled() && fg!=GetForegroundWindow()) QueueRefresh(true);
     stage_.MarkParked(next,space_.id);
     // 自己的日历等临时面板获得焦点时，保留其下方的应用身份和侧栏筛选。
     if (fg && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd || fg==trayPanel_.hwnd) && !active_) {
@@ -794,7 +799,13 @@ void App::RefreshWindows(bool force) {
     const bool returning=missionReturn_.Consume(focus!=next.end()?&*focus:nullptr,GetTickCount());
     const bool localChanged=model_.windows!=next;
     const bool remoteChanged=model_.otherWindows!=others;
-    if (!force && !surfaceChange && !clicked && !localChanged && !remoteChanged) return;
+    const bool canFocus=stage_.Enabled() && !switchingSpace_ && (!screen || fitted) && !active_ &&
+                        !nowDesktop && !parkResults_.Pending() && focus!=next.end() && focus->handle==fg;
+    if (!force && !surfaceChange && !clicked && !localChanged && !remoteChanged) {
+        // 可调度状态（如暂时置顶、禁用或弹窗关闭）不一定会改变窗口列表。
+        if (verifyFocus && canFocus) stage_.Focus(next,fg,space_.id);
+        return;
+    }
     if (remoteChanged) dockDirty_=true;
     if (localChanged) {
         if (trayRead_ && !switchingSpace_ && model_.ApplicationsChanged(next)) ScheduleTray();
@@ -850,7 +861,7 @@ void App::RefreshWindows(bool force) {
                 SetTimer(board_.hwnd,StageLayout,240,nullptr);
             }
         }
-        if (stage_.Enabled() && !nowDesktop && !parkResults_.Pending()) stage_.Focus(model_.windows,GetForegroundWindow(),space_.id);
+        if (canFocus) stage_.Focus(model_.windows,fg,space_.id);
         if (shrinking<0 && (previous || wasMinimized)) AnimateStageChange(previous,previousFrame,arrival,wasMinimized);
     }
     Render(force || surfaceChange);
@@ -1160,6 +1171,14 @@ void App::Timer(UINT_PTR timer) {
         ++trayReloads_;
         trayRead_=GetTickCount64();
         trayService_.Refresh();
+        break;
+    case TrayFocusCheck:
+        // 托盘回调与应用的还原、激活可能分属不同消息队列。只读当前前台，不替应用抢焦点。
+        if (!stage_.Enabled() || switchingSpace_ || closing_ || mission_.Active()) {stage_.EndTraySwitch();break;}
+        if (trayFocusPass_>=3) break;
+        if (++trayFocusPass_<3) SetTimer(board_.hwnd,timer,trayFocusPass_==1?320:600,nullptr);
+        RefreshWindows(false,true);
+        if (trayFocusPass_==3) stage_.EndTraySwitch();
         break;
     case TrayHide: {
         POINT pt{};

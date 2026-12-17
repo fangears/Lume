@@ -85,11 +85,12 @@ DWORD ThreadOf(HWND window, DWORD expectedPid) {
     return pid && pid==expectedPid && (pid!=GetCurrentProcessId() || IsSettingsWindow(window)) ? thread : 0;
 }
 
-bool Ordinary(HWND window) {
+bool Ordinary(HWND window,bool allowTopmostLead=false) {
     const auto style = GetWindowLongPtrW(window, GWL_STYLE);
     const auto extra = GetWindowLongPtrW(window, GWL_EXSTYLE);
     if (!(style & WS_MINIMIZEBOX) || (style & (WS_CHILD | WS_DISABLED)) ||
-        (extra & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_DLGMODALFRAME)) ||
+        (extra & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_DLGMODALFRAME)) ||
+        ((extra & WS_EX_TOPMOST) && (!allowTopmostLead || !(style & (WS_THICKFRAME | WS_CAPTION)))) ||
         GetWindow(window, GW_OWNER) || !IsWindowVisible(window) || IsHungAppWindow(window))
         return false;
     HWND popup = GetLastActivePopup(window);
@@ -211,6 +212,9 @@ struct StageManager::State {
     HWND last{},single{};
     DWORD singlePid{};
     Scope scope{};
+    struct TrayOrigin { HWND window; DWORD pid,thread; Scope scope; };
+    std::vector<TrayOrigin> trayOrigins;
+    ULONGLONG trayUntil{};
 
     State() {
         CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
@@ -494,13 +498,33 @@ bool StageManager::ShowDesktop(std::span<const WindowItem> items,const GUID& des
     return sent;
 }
 
+void StageManager::EndTraySwitch() {
+    if (!state_) return;
+    state_->trayOrigins.clear();
+    state_->trayUntil=0;
+}
+
+void StageManager::BeginTraySwitch(std::span<const WindowItem> current,const GUID& desktop) {
+    EndTraySwitch();
+    if (!state_ || desktop==GUID{}) return;
+    auto& state=*state_;
+    for (const auto& w:current) {
+        if ((!w.isActive && !w.stillOnStage) || w.isMinimized || !w.monitor) continue;
+        if (const auto thread=ThreadOf(w.handle,w.processId))
+            state.trayOrigins.push_back({w.handle,w.processId,thread,{w.monitor,desktop}});
+    }
+    state.trayUntil=GetTickCount64()+1500;
+}
+
 void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, const GUID& desktop,
                          ReadFocus foreground) {
     if (!state_ || !target || !foreground || foreground() != target || IsIconic(target)) return;
     auto& state = *state_;
     const auto lead = std::ranges::find(current, target, &WindowItem::handle);
+    // 独立应用从托盘还原时可能临时置顶。它可以成为切换目标，但不主动收起置顶窗口。
+    const bool tray=GetTickCount64()<state.trayUntil;
     if (lead == current.end() || !lead->monitor || !ThreadOf(target, lead->processId) ||
-        !Ordinary(target)) return;
+        !Ordinary(target,tray)) return;
     const Scope scope{lead->monitor, desktop};
     if (!state.InScope(target, scope, true)) return;
     const bool switched=state.last!=target || state.scope!=scope;
@@ -508,7 +532,21 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
     state.Prune();
 
     // 非前台的新窗口、标题更新和缩放通知不构成切换，不能因此收起用户的新窗口。
-    if (!switched) return;
+    if (!switched) {
+        if (tray) {
+            // 主窗口获焦时，原应用可能仍被临时弹窗禁用。只补做本次点击前的前台，
+            // 不收起之后新开的窗口，也不重复还原已经单独选取的同组窗口。
+            std::erase_if(state.trayOrigins,[&](const State::TrayOrigin& old) {
+                if (old.scope!=scope || old.window==target) return false;
+                const auto it=std::ranges::find(current,old.window,&WindowItem::handle);
+                if (it==current.end() || it->processId!=old.pid || it->monitor!=scope.monitor ||
+                    ThreadOf(old.window,old.pid)!=old.thread || it->isMinimized || Together(*lead,*it,desktop))
+                    return true;
+                return state.Park(*it,scope,target,foreground,false);
+            });
+        }
+        return;
+    }
     const bool single=state.single==target && state.singlePid==lead->processId;
     // 短暂失焦可能中断同组处理，只有整次遍历完成后才能去重相同的前台通知。
     state.last=nullptr;

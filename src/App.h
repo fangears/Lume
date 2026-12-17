@@ -70,7 +70,7 @@ private:
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
         TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
-        StartupWindowCheck,StartupSideCheck
+        StartupWindowCheck,StartupSideCheck,TrayFocusCheck
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -119,6 +119,7 @@ private:
     std::optional<BatteryState> pendingBattery_;
     ULONGLONG trayRead_{};
     unsigned trayReloads_{};
+    unsigned trayFocusPass_{};
     std::uint64_t lastTrayId_{};
     struct BarPress {
         const Surface* surface{};
@@ -168,6 +169,7 @@ private:
     bool scanningIcons_{},scanComplete_{},scanFailed_{},desktopDirty_{};
     bool previewsDirty_{};
     bool refreshQueued_{},railKey_{},profile_{},animations_{true},filesWaiting_{};
+    ULONGLONG refreshDue_{};
     Clock::time_point started_;
     double firstPaint_{},initMs_{},shellMs_{},renderMs_{},readyMs_{};
     unsigned events_{},snapshots_{},paints_{},renders_{},areas_{},scans_{},spaceReads_{},barSignals_{};
@@ -256,7 +258,7 @@ private:
     void Position(Surface&,Layout,bool force=false);
     void Render(bool layoutBoard=true);
     void RenderZones(const Surface* adjusted=nullptr);
-    void RefreshWindows(bool force=true);
+    void RefreshWindows(bool force=true,bool verifyFocus=false);
     void QueueRefresh(bool immediate=false);
     void RememberDesktopTap(DWORD eventTime);
     void WatchForeground();

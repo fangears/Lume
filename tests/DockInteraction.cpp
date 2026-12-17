@@ -622,9 +622,20 @@ struct PanelTest {
         verify(app.preparing_==App::Preparing::Ready && app.renders_ && !app.active_ &&
                !IsWindowVisible(app.board_.hwnd) && !IsWindowVisible(app.bar_.hwnd) &&
                !IsWindowVisible(dock.hwnd) && !app.AnyRail() && !app.scans_);
+        app.QueueRefresh();
+        const auto due=app.refreshDue_;
+        app.QueueRefresh(true);
+        const auto early=app.refreshDue_;
+        for (int i=0;i<64;++i) app.QueueRefresh(i%2==0);
+        verify(app.refreshQueued_ && early<=due && app.refreshDue_==early);
+        app.Timer(App::WindowsRefresh);
+        verify(!app.refreshQueued_);
         // 不注册应用栏，用独立桌面上没有实际占位的显示器模拟升级后丢失边界。
         m.stageMode=true;
         app.stage_.SetEnabled(true);
+        const auto samples=app.snapshots_;
+        for (int i=0;i<5;++i) app.Timer(App::TrayFocusCheck);
+        verify(app.snapshots_==samples+3 && app.trayFocusPass_==3);
         m.stageDisplays={{nullptr,1,L"主屏"},{nullptr,2,L"副屏"}};
         verify(m.ToggleReserve(1));
         app.rail_.strip.pinned=true;

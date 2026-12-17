@@ -301,6 +301,8 @@ void App::UseTray(int index,TrayGesture gesture,const Surface* source) {
     SetHot(bar_,-1);
     SetHot(trayPanel_,-1);
     if (gesture==TrayGesture::Context) {
+        KillTimer(board_.hwnd,TrayFocusCheck);
+        stage_.EndTraySwitch();
         ++trayContexts_;
         lastTrayId_=0;
         TrayPanel(false);
@@ -317,6 +319,11 @@ void App::UseTray(int index,TrayGesture gesture,const Surface* source) {
     // 图标属于某个程序并不代表其主窗口就是托盘操作的目标。只发送给核实过的图标。
     if (trayService_.Invoke(item,gesture,at)) {
         if (source && gesture!=TrayGesture::DoubleClick) bluetoothMenu_.Arm(item,anchor,source->Scale(dpi_));
+        if (gesture!=TrayGesture::Context && stage_.Enabled() && !switchingSpace_) {
+            stage_.BeginTraySwitch(model_.windows,space_.id);
+            trayFocusPass_=0;
+            SetTimer(board_.hwnd,TrayFocusCheck,120,nullptr);
+        }
         return;
     }
     ++trayMisses_;

@@ -45,6 +45,9 @@ public:
     // 首次接管保留每屏原有的前台应用，先确认其余普通窗口是否已经收起。
     bool Prepare(std::span<const WindowItem> items,const GUID& desktop,HWND foreground,DesktopResults& results);
     bool Enabled() const;
+    // 托盘操作可能先显示临时窗口，再异步激活主窗口。只记住操作前各屏的前台。
+    void BeginTraySwitch(std::span<const WindowItem> current,const GUID& desktop);
+    void EndTraySwitch();
     using ReadFocus = HWND (WINAPI*)();
     void Focus(const std::vector<WindowItem>& current, HWND target, const GUID& desktop,
                ReadFocus foreground=GetForegroundWindow);

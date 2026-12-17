@@ -218,6 +218,70 @@ void run() {
     windows.check(0b10000);
 }
 
+void traySwitch() {
+    remote=nullptr;
+    testTime=100;
+    Windows windows;
+    const auto editor=windows.add(L"editor.exe",32,52);
+    const auto assistant=windows.add(L"assistant.exe",72,92);
+    auto& items=windows.items;
+    StageManager stage;
+    stage.SetEnabled(true);
+    focus=editor;
+    ShowWindow(assistant,SW_SHOWMINNOACTIVE);
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    stage.BeginTraySwitch(items,desktop);
+    // 托盘图标先弹出工具面板。主应用还没有真正接过焦点时不得收起前台。
+    const auto popup=windows.add(L"popup.exe",190,140);
+    SetWindowLongPtrW(popup,GWL_EXSTYLE,WS_EX_TOOLWINDOW);
+    focus=popup;
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(0b101);
+    // 主窗恢复时短暂置顶，原应用还在关闭临时界面，快照内容没有变化。
+    ShowWindow(assistant,SW_SHOWNOACTIVATE);
+    require(SetWindowPos(assistant,HWND_TOPMOST,0,0,0,0,SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE)!=FALSE);
+    EnableWindow(editor,FALSE);
+    focus=assistant;
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(0b111);
+    const auto later=windows.add(L"new.exe",160,180);
+    EnableWindow(editor,TRUE);
+    testTime+=320;
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(0b1110);
+    windows.refresh(stage);
+    require(items[0].stageParked && !items[1].stageParked && !IsIconic(later));
+    // 不因后续快照重复执行本次操作。超过复核期，单独置顶的工具不成为调度目标。
+    ShowWindow(editor,SW_SHOWNOACTIVATE);
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(0b1111);
+    stage.SetEnabled(false);
+    stage.SetEnabled(true);
+    stage.BeginTraySwitch(items,desktop);
+    testTime+=2000;
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(0b1111);
+    // 同组应用、原本置顶和其他桌面的窗口不参与收起。
+    focus=editor;
+    windows.refresh(stage);
+    stage.Join(items[0],items[1],desktop);
+    stage.BeginTraySwitch(items,desktop);
+    focus=assistant;
+    remote=later;
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(0b1111);
+    remote=nullptr;
+    testTime=0;
+}
+
 void rapidFolders() {
     remote=nullptr;
     testTime=100;
@@ -435,7 +499,7 @@ int main(int argc,char** argv) {
     const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
-    try {fixture::run();fixture::rapidFolders();fixture::settingsLifecycle(name);}
+    try {fixture::run();fixture::traySwitch();fixture::rapidFolders();fixture::settingsLifecycle(name);}
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetThreadDesktop(previous);
     CloseDesktop(desktop);
