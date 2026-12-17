@@ -3,6 +3,7 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 namespace lume {
@@ -74,11 +75,55 @@ std::wstring systemFile(const wchar_t* name,bool windows=false) {
     return std::wstring(path,length)+L"\\"+name;
 }
 
+// 系统的单色四格徽标与任务栏使用相同的轮廓。沿用原图遮罩，按任务栏的
+// 48 像素图标还原 1 像素外边距、2 像素分隔、四个外圆角和各格的明暗。
+bool taskbarLogo(Bitmap& logo,Pixel* pixels,int width,int pad) {
+    if (logo.GetWidth()!=96 || logo.GetHeight()!=96) return false;
+    BitmapData source{};
+    Rect bounds(0,0,96,96);
+    if (logo.LockBits(&bounds,ImageLockModeRead,PixelFormat32bppARGB,&source)!=Ok) return false;
+    auto sample=[&](int x,int y) {
+        return reinterpret_cast<const Pixel*>(static_cast<const BYTE*>(source.Scan0)+y*source.Stride)[x];
+    };
+    // 其他系统版本如已有彩色资源或使用不同徽标，保留原图。
+    const bool flat=sample(8,8)==0xff0078d4 && sample(87,87)==0xff0078d4 &&
+        !(sample(48,24)>>24) && !(sample(24,48)>>24);
+    if (flat) {
+        struct Gradient { Pixel light,dark; double length; };
+        constexpr Gradient colors[]={{0x4fd4ff,0x23a2e8,1.},{0x2fafee,0x0b84da,1.},
+                                     {0x27a6e9,0x0078d3,.92},{0x0f89dd,0x0078d3,1.}};
+        const int side=width-2*pad,margin=std::max(1,MulDiv(side,1,48));
+        const int pane=side/2-2*margin;
+        const double radius=side/16.;
+        for (int i=0;i<4;++i) {
+            const int col=i%2,row=i/2;
+            const auto& gradient=colors[i];
+            // 系统图中每格 38 像素，相邻两格的起点相距 42 像素。按格采样避免缝隙被插值填灰。
+            for (int y=0;y<pane;++y) for (int x=0;x<pane;++x) {
+                const int u=8+col*42+(2*x+1)*19/pane,v=8+row*42+(2*y+1)*19/pane;
+                const double dx=std::max(0.,radius-.5-(col?pane-1-x:x));
+                const double dy=std::max(0.,radius-.5-(row?pane-1-y:y));
+                const auto a=Pixel((sample(u,v)>>24)*std::clamp(radius+.5-std::sqrt(dx*dx+dy*dy),0.,1.)+.5);
+                const double t=std::min(1.,(x+y+1)/(2*pane*gradient.length));
+                auto channel=[&](int shift) {
+                    const auto light=(gradient.light>>shift)&255,dark=(gradient.dark>>shift)&255;
+                    return Pixel((light*(1-t)+dark*t)*a/255+.5)<<shift;
+                };
+                const int left=pad+margin+col*(side/2),top=pad+margin+row*(side/2);
+                pixels[(top+y)*width+left+x]=(a<<24)|channel(16)|channel(8)|channel(0);
+            }
+        }
+    }
+    logo.UnlockBits(&source);
+    return flat;
+}
+
 bool startLogo(Pixel* pixels,int width,int pad) {
     const auto path=systemFile(L"@WLOGO_96x96.png");
     if (path.empty()) return false;
     Bitmap logo(path.c_str());
     if (logo.GetLastStatus()!=Ok || !logo.GetWidth() || !logo.GetHeight()) return false;
+    if (taskbarLogo(logo,pixels,width,pad)) return true;
     Bitmap target(width,width,width*4,PixelFormat32bppPARGB,reinterpret_cast<BYTE*>(pixels));
     Graphics g(&target);
     const int side=width-2*pad;
@@ -178,7 +223,7 @@ void DockTile::Build(Action action,HICON image,int resolution) {
         drawControl(g,action);
     } else {
         systemIcon(full.data(),size,pad,action,image);
-        shadow(full,size);
+        if (action!=Action::Start) shadow(full,size);
     }
     half.resize(full.size()/4);
     for (int y=0;y<size;y+=2) for (int x=0;x<size;x+=2) {
@@ -188,7 +233,8 @@ void DockTile::Build(Action action,HICON image,int resolution) {
 }
 const DockTile& DockArt::Get(Action action,HICON image,int dpi) {
     auto& tile=tiles_[{action,image}];
-    const int resolution=dpi>156?160:dpi>112?128:96;
+    // 开始图标的每格和缝隙在半尺寸图集中仍须占整数像素。
+    const int resolution=dpi<=112?96:action==Action::Start?192:dpi>156?160:128;
     if (tile.size<resolution*5/4) tile.Build(action,image,resolution);
     return tile;
 }

@@ -43,6 +43,46 @@ void paths() {
         require(!Resolve(image,path,local));
 }
 
+void checkStart(const lume::DockTile& start,const std::filesystem::path& logo,int side) {
+    require(start.size==side*5/4);
+    require(std::ranges::any_of(start.full,[](auto p){return p>>24;}));
+    for (int y=0;y<start.size;++y) for (int x=0;x<start.size;++x) {
+        const int edge=std::min({x,y,start.size-x-1,start.size-y-1});
+        if (edge<side/8) require(!start.full[y*start.size+x]);
+    }
+    if (!std::filesystem::exists(logo)) return;
+    Gdiplus::Bitmap source(logo.c_str());
+    require(source.GetLastStatus()==Gdiplus::Ok);
+    auto native=[&](int x,int y) {
+        Gdiplus::Color color;
+        require(source.GetPixel(x,y,&color)==Gdiplus::Ok);
+        return color.GetValue();
+    };
+    if (source.GetWidth()!=96 || source.GetHeight()!=96 || native(8,8)!=0xff0078d4 ||
+        native(87,87)!=0xff0078d4 || (native(48,24)>>24) || (native(24,48)>>24)) return;
+    // 原生任务栏的 48 像素图标。检查各格的亮暗端、透明间隔和外缘，不允许投影泄漏。
+    auto transparent=[](const auto& pixels,int size) {
+        const int unit=size/60,margin=7*unit;
+        auto blank=[&](int n) {return n<margin || n>=size-margin ||
+            (n>=size/2-unit && n<size/2+unit);};
+        for (int y=0;y<size;++y) for (int x=0;x<size;++x) {
+            if (blank(x) || blank(y)) require(!pixels[y*size+x]);
+        }
+    };
+    transparent(start.full,start.size);
+    transparent(start.half,start.size/2);
+    auto check=[&](int x,int y,unsigned expected) {
+        auto map=[&](int n) {return side/8+(2*n+1)*side/96;};
+        const auto actual=start.full[map(y)*start.size+map(x)];
+        require((actual>>24)==255);
+        for (int k:{0,8,16}) require(std::abs(int((actual>>k)&255)-int((expected>>k)&255))<=3);
+    };
+    check(2,2,0x4cd1ff);   check(22,22,0x25a3e9);
+    check(25,2,0x2daded);  check(46,22,0x0d86db);
+    check(2,25,0x25a4e8);  check(22,46,0x0078d3);
+    check(26,25,0x0f89dd); check(45,45,0x0078d3);
+}
+
 void dockIcons() {
     using lume::Action;
     using lume::DockArt;
@@ -85,19 +125,8 @@ void dockIcons() {
         require(same(Action::Downloads,resources,-184) || same(Action::Downloads,folder.szPath,folder.iIcon));
         require(same(Action::Mission,resources,-1021) || same(Action::Mission,explorer,-258));
         const auto& start=cache.Get(Action::Start,nullptr,dpi);
-        require(start.size==side*5/4);
+        checkStart(start,logo,dpi==96?96:192);
         require(start.full!=cache.Get(Action::Switch,nullptr,dpi).full);
-        if (!std::filesystem::exists(logo)) require(same(Action::Start,resources,-5308));
-        else if (dpi==96) {
-            // 仅比较原图内部的不透明色块，忽略图标附带的外阴影和缩放边缘。
-            Gdiplus::Bitmap source(logo.c_str());
-            require(source.GetLastStatus()==Gdiplus::Ok);
-            for (int y:{24,72}) for (int x:{24,72}) {
-                Gdiplus::Color c;
-                require(source.GetPixel(x,y,&c)==Gdiplus::Ok && c.GetA()==255);
-                require(start.full[(y+side/8)*start.size+x+side/8]==c.GetValue());
-            }
-        }
         const auto icon=LoadIconW(nullptr,IDI_WARNING);
         require(cache.Get(Action::Switch,icon,dpi).full!=cache.Get(Action::Switch,nullptr,dpi).full);
     }
