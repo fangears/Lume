@@ -11,7 +11,7 @@ enum class Command {
     Personal, Downloads, Pictures, Documents, OpenDesktop, Trash, Recent, Start,
     ToggleRail, ToggleStage, ReserveMenu, ReserveScreen, PositionMenu, PositionAuto, PositionLeft, PositionRight,
     Control, Settings, Exit, Clock, DateSettings, Today, TaskbarSettings,
-    SystemBar, Background, Overflow, RefreshTray, NativeTray, Pin, Unpin
+    SystemBar, Background, Overflow, RefreshTray, NativeTray, Pin, Unpin, MissionSettings, HideMission
 };
 struct Entry {
     Command command{};

@@ -92,6 +92,7 @@ void App::RefreshSettings() {
     if (!settingsWindow_ || !preferences_ || IsIconic(settingsWindow_)) return;
     auto& v=*preferences_;
     v.update=updates_.Status();
+    v.touchpad=touchpad_.State();
     for (int i=0;i<int(missionHotkeys_.size());++i)
         v.keyUnavailable[i]=model_.missionKeys[i].key && !missionHotkeys_[i];
     if (v.dark!=palette_.dark) {
@@ -238,6 +239,12 @@ void App::ApplySetting(SettingsView::Row row) {
         v.keyError.clear();
         InvalidateRect(settingsWindow_,nullptr,FALSE);
         return;
+    case Opt::MissionPinned: SetMissionPinned(!m.missionPinned);return;
+    case Opt::MissionGestures:
+        m.missionGestures=!m.missionGestures;
+        if (m.missionGestures) touchpad_.Start(board_.hwnd,touchpadEvent);
+        else touchpad_.Stop();
+        break;
     case Opt::MissionMotion: m.missionMotion=!m.missionMotion;break;
     case Opt::Genie:
         m.genieEffect=!m.genieEffect;

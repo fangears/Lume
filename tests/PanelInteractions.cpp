@@ -498,6 +498,26 @@ struct PanelTest {
         auto& m=app.model_;
         auto& dock=app.dock_;
         expect(app.Create(dock,L"Lume.PanelTest.Dock",L""));
+        auto missionMenu=[&](const wchar_t* command) {
+            app.PlaceDock(dock,m.Dock(),true);
+            const auto& list=dock.layout.buttons;
+            const auto it=std::ranges::find(list,Action::Mission,&Button::action);
+            expect(it!=list.end());
+            const auto r=it->box.pixels(dock.Scale(app.dpi_));
+            const auto cursor=MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2);
+            choosePath={command};
+            app.Dispatch(dock,WM_RBUTTONDOWN,MK_RBUTTON,cursor);
+            app.Dispatch(dock,WM_RBUTTONUP,0,cursor);
+            choosePath.clear();
+            expect(settingsCommand && popupRows==2 && !app.mission_.Active());
+        };
+        missionMenu(L"调度中心设置…");
+        expect(app.settingsWindow_ && app.preferences_->page==SettingsView::Page::Mission);
+        missionMenu(L"从程序坞移除");
+        expect(!m.missionPinned && std::ranges::find(dock.layout.buttons,Action::Mission,&Button::action)==dock.layout.buttons.end());
+        app.ApplySetting({{},SettingsView::Option::MissionPinned});
+        expect(m.missionPinned);
+        DestroyWindow(app.settingsWindow_);
         WindowItem w;
         w.handle=app.board_.hwnd;
         w.processId=GetCurrentProcessId();

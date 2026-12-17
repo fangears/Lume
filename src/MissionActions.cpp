@@ -43,6 +43,24 @@ void App::RecordMissionKey(MissionKey key) {
     InvalidateRect(settingsWindow_,nullptr,FALSE);
 }
 
+void App::SetMissionPinned(bool pinned) {
+    if (model_.missionPinned==pinned) return;
+    model_.missionPinned=pinned;
+    dock_.motion.Clear();
+    if (IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,model_.Dock(),true);
+    Changed(false);
+}
+
+void App::OnTouchpad(TouchpadGesture::Event event) {
+    if (closing_ || !model_.missionGestures) return;
+    using enum TouchpadGesture::Event;
+    if (event==Changed) {RefreshSettings();return;}
+    // 手势具有明确方向。重复散开不能把已打开的调度中心关掉。
+    if (event==Spread && (!mission_.Active() || mission_.Scope()!=MissionScope::All))
+        ShowMission(MissionScope::All);
+    else if (event==Pinch && mission_.Active()) FinishMission(true);
+}
+
 void App::ShowMission(MissionScope scope) {
     if (closing_ || switchingSpace_ || preparing_!=Preparing::Ready || drag_.source ||
         menuOpen_ || updatePrompt_ || input_.worker.joinable()) return;

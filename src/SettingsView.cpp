@@ -88,13 +88,14 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     const int left=sidebar+(width-sidebar-span)/2;
     const int top=height<520?53:page==Page::Dock?61:69;
     hero={left,top,span,height>=590?126:height>=540?96:0};
-    if (page==Page::Mission && hero.h) hero.h=std::clamp(height-451,80,126);
+    if (page==Page::Mission && hero.h) hero.h=std::clamp(height-486,76,126);
     if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
     // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
     if (page==Page::Zones) hero.h=height>=590?92:height>=552?68:56;
     if (page==Page::Dock && hero.h) hero.h=std::clamp(height-515,76,96);
-    const int gap=height>=420 && page!=Page::Dock?22:14;
-    const int padding=page==Page::Dock || page==Page::Updates?12:page==Page::Mission && height<420?10:
+    const bool compact=page==Page::Dock || page==Page::Mission;
+    const int gap=height>=420 && !compact?22:14;
+    const int padding=compact || page==Page::Updates?12:
                       height>=420 && (page!=Page::Zones || height>=590)?26:12;
     if (page==Page::Updates) {
         const bool note=!update.detail.empty() && update.phase!=UpdatePhase::Downloading;
@@ -106,15 +107,14 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     for (int i=0;i<pageCount;++i)
         rows.push_back({{10,92+i*45,sidebar-20,40},Option::Navigate,i,names[i],{},i==int(page)});
     rows.push_back({{10,height-52,sidebar-20,40},Option::Project,0,sidebar<180?L"GitHub 收藏":L"在 GitHub 收藏"});
-    int y=hero.bottom()+(!hero.h?6:page==Page::Dock?12:22);
+    int y=hero.bottom()+(!hero.h?6:compact?12:22);
     auto group=[&](std::wstring title) {
         if (!groups.empty()) y+=gap;
         y+=groupTitleHeight;
         groups.push_back({{left,y,span,0},std::move(title)});
     };
     auto row=[&](Option kind,std::wstring name,std::wstring detail,bool on,bool enabled=true,int index=0) {
-        const int size=page==Page::Dock?(detail.empty()?40:54):
-            page==Page::Mission && height<420?(detail.empty()?42:56):(detail.empty()?plainRowHeight:detailRowHeight);
+        const int size=compact?(detail.empty()?40:54):(detail.empty()?plainRowHeight:detailRowHeight);
         rows.push_back({{left,y,span,size},kind,index,std::move(name),std::move(detail),on,enabled});
         y+=size;
         groups.back().area.h+=size;
@@ -152,9 +152,18 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         row(Option::MissionKey,L"摊开所有应用",span<450?L"包含最小化窗口。":L"查看当前桌面的全部应用窗口。",false,true,0);
         row(Option::MissionKey,L"摊开当前应用",span<450?L"只显示前台应用。":L"只查看前台应用的各个窗口。",false,true,1);
         y+=height<420?30:34;
-        group(L"窗口预览");
+        group(L"程序坞与触控板");
+        row(Option::MissionPinned,L"在程序坞常驻调度中心图标",{},m.missionPinned);
+        const wchar_t* gesture=L"散开显示所有窗口，收拢退出调度中心。";
+        if (m.missionGestures) {
+            using Device=TouchpadGesture::Status;
+            if (touchpad==Device::NoDevice) gesture=L"未检测到触控板，连接后自动启用。";
+            if (touchpad==Device::Unsupported) gesture=L"当前触控板未提供可用的四指数据。";
+            if (touchpad==Device::Error) gesture=L"暂时无法监听，请关闭后重新开启。";
+        }
+        row(Option::MissionGestures,L"触控板四指手势",gesture,m.missionGestures);
         row(Option::MissionMotion,L"摊开窗口时播放动画",{},m.missionMotion);
-        row(Option::TryMission,L"打开调度中心",height<420?L"":L"选择窗口回到前台，点按空白处返回。",false);
+        row(Option::TryMission,L"打开调度中心",{},false);
     } else if (page==Page::Stage) {
         group(L"窗口切换");
         row(Option::Stage,L"台前调度",span<450?L"单窗独立，分屏一起切换。":L"每个独立窗口各占一张卡片，分屏窗口一起收起和还原。",m.stageMode);

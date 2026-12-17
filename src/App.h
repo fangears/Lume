@@ -13,6 +13,7 @@
 #include "StageView.h"
 #include "ZoneSnap.h"
 #include "Services/StageManager.h"
+#include "Services/TouchpadGesture.h"
 #include "Services/ShellVisibility.h"
 #include "Services/BarSpace.h"
 #include "Services/UpdateService.h"
@@ -29,6 +30,7 @@ inline constexpr UINT openBoard=WM_APP+1,quit=WM_APP+2,openRail=WM_APP+3,diagnos
 inline constexpr UINT setReserve=WM_APP+17;
 inline constexpr UINT pinIconsReady=WM_APP+19;
 inline constexpr UINT openSettings=WM_APP+20,taskMenuReady=WM_APP+23;
+inline constexpr UINT touchpadEvent=WM_APP+26;
 
 class App;
 struct Surface {
@@ -154,6 +156,9 @@ private:
     DockThumbnails dockThumbnails_;
     Genie genie_;
     MissionControl mission_;
+    TouchpadGesture touchpad_;
+    void SetMissionPinned(bool pinned);
+    void OnTouchpad(TouchpadGesture::Event event);
     // 预览返回的窗口可能异步恢复。只合并这一个窗口的首次前台通知。
     struct MissionReturn {
         HWND handle{};

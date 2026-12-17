@@ -8,7 +8,7 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc
 
 add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/DesktopService.cpp Services/WindowService.cpp Services/WindowIcon.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/SnapLayout.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
-  Services/TrayService.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp Services/AutoStart.cpp
+  Services/TrayService.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp Services/AutoStart.cpp Services/TouchpadGesture.cpp
   Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   src/Model.cpp src/MissionKey.cpp src/MissionLayout.cpp src/MissionView.cpp src/MissionControl.cpp src/Zones.cpp src/Motion.cpp src/Genie.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/DockPreview.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/TaskMenu.cpp src/ContextMenu.cpp src/SettingsView.cpp)
@@ -16,7 +16,7 @@ set_source_files_properties(src/SettingsView.cpp Services/UpdateInstall.cpp Serv
   PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
 set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION=\"${PROJECT_VERSION}\"")
 target_include_directories(core PUBLIC .)
-target_link_libraries(core PUBLIC winhttp bcrypt runtimeobject wintrust crypt32 version)
+target_link_libraries(core PUBLIC winhttp bcrypt runtimeobject wintrust crypt32 version hid)
 target_link_libraries(core PUBLIC shell32 shlwapi user32 ole32 comctl32 dwmapi gdiplus gdi32 msimg32 windowscodecs shcore uuid advapi32 uiautomationcore oleacc oleaut32)
 set(LUME_UI src/App.cpp src/MissionActions.cpp src/Surfaces.cpp src/DockSurfaces.cpp src/StageSurfaces.cpp src/SettingsWindow.cpp src/Drag.cpp)
 add_executable(Lume WIN32 src/Main.cpp ${LUME_UI} src/Actions.cpp src/Lume.rc)
@@ -37,6 +37,11 @@ if(BUILD_TESTING)
   target_link_options(LumeMissionTests PRIVATE /MANIFEST:NO)
   target_link_libraries(LumeMissionTests PRIVATE core imm32)
   add_test(NAME mission-control COMMAND LumeMissionTests)
+  add_executable(LumeTouchpadGestureTests tests/TouchpadGestureTests.cpp)
+  target_include_directories(LumeTouchpadGestureTests PRIVATE .)
+  target_link_libraries(LumeTouchpadGestureTests PRIVATE user32 hid)
+  add_test(NAME touchpad-gesture COMMAND LumeTouchpadGestureTests)
+  set_tests_properties(touchpad-gesture PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
   set_tests_properties(mission-control PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 40)
   add_executable(LumeTaskbarMenuTests tests/TaskbarMenuTests.cpp)
   target_link_libraries(LumeTaskbarMenuTests PRIVATE core)

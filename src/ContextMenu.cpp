@@ -73,6 +73,11 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
     auto line=[&]{if (!rows.empty()) rows.push_back({Separator});};
     const auto action=s.button.action;
     const auto index=s.button.index;
+    if (s.view==View::Dock && action==Action::Mission) {
+        add(MissionSettings,L"调度中心设置…");
+        add(HideMission,L"从程序坞移除");
+        return rows;
+    }
     auto file=[&] {
         add(Open,L"打开");
         add(Reveal,L"在文件夹中显示");

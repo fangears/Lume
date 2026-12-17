@@ -460,7 +460,7 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
     const auto command=canceled?C::Separator:commands[choice]->command;
     if (canceled || command==C::ReserveScreen || command==C::PositionAuto || command==C::PositionLeft ||
         command==C::PositionRight || command==C::ZoneAppearance || command==C::SortBy ||
-        command==C::SortDirection || command==C::Pin || command==C::Unpin) {
+        command==C::SortDirection || command==C::Pin || command==C::Unpin || command==C::HideMission) {
         if (host==GetForegroundWindow() && before!=host &&
             std::ranges::any_of(apps,[&](const auto& w){
                 DWORD pid{};
@@ -593,6 +593,8 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
     case C::Recent: StackDownloads(true);break;
     case C::Control: Control(true);break;
     case C::Settings: OpenSettings();break;
+    case C::MissionSettings: OpenSettings(SettingsView::Page::Mission);break;
+    case C::HideMission: SetMissionPinned(false);break;
     case C::Clock: Calendar(true);break;
     case C::Today: Fire(calendar_,{{},Action::Today});break;
     case C::DateSettings: Calendar(false);launch(board_.hwnd,L"ms-settings:dateandtime");break;

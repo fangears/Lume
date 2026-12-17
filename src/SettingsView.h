@@ -1,6 +1,7 @@
 #pragma once
 #include "DockGlass.h"
 #include "Services/Update.h"
+#include "Services/TouchpadGesture.h"
 #include <optional>
 
 namespace lume {
@@ -13,7 +14,7 @@ struct SettingsView {
     enum class Option {
         Navigate, Project, Dock, MenuBar, AutoZones, Screens, Desktops, DockBackground, DockZoom, Magnify, SystemBar,
         Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
-        Zones, Appearance, Counts, Manage, NewZone, Genie, MissionKey, MissionMotion, TryMission,
+        Zones, Appearance, Counts, Manage, NewZone, Genie, MissionKey, MissionPinned, MissionGestures, MissionMotion, TryMission,
         AutoStart, AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes
     };
     struct Row {
@@ -39,6 +40,7 @@ struct SettingsView {
     int recording{-1};
     std::wstring keyError;
     std::array<bool,2> keyUnavailable{};
+    TouchpadGesture::Status touchpad{TouchpadGesture::Status::Off};
     void EndRecording() {recording=-1;keyError.clear();}
     void Navigate(Page target) {
         EndRecording();

@@ -94,6 +94,7 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     model_.shortcut=!!RegisterHotKey(board_.hwnd,1,mod,'D');
     if (model_.stageMode) railKey_=!!RegisterHotKey(board_.hwnd,2,mod,'W');
     for (int i=0;i<int(missionHotkeys_.size());++i) BindMissionKey(i,model_.missionKeys[i]);
+    if (model_.missionGestures) touchpad_.Start(board_.hwnd,touchpadEvent);
 
     taskbarCreated_=RegisterWindowMessageW(L"TaskbarCreated");
     AddTrayIcon();
@@ -158,6 +159,7 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
 
 App::~App() {
     closing_=true;
+    touchpad_.Stop();
     owner=nullptr;
     taskMenu_.canceled=true;
     ReleaseShell();
@@ -1319,7 +1321,7 @@ void App::Timer(UINT_PTR timer) {
             auto t=tooltip(board_.hwnd);
             tipText_=b.tip;
             if (b.action==Action::Mission && missionHotkeys_[0])
-                tipText_=L"调度中心  ·  "+model_.missionKeys[0].Label()+L"  ·  右键设置快捷键";
+                tipText_=L"调度中心  ·  "+model_.missionKeys[0].Label()+L"  ·  右键查看更多选项";
             t.lpszText=tipText_.data();
             auto pos=(b.icon.w?b.icon:b.box).pixels(s.Scale(dpi_));
             POINT pt{pos.left,pos.top};
@@ -1678,9 +1680,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             rightPress_={};
             if (down!=up) return 0;
             if (up) {
-                SetHot(dock_,-1);
-                AimDock(dock_);
-                OpenSettings(SettingsView::Page::Mission);
+                if (ClientToScreen(s.hwnd,&p)) Menu(p,&s,index);
                 return 0;
             }
         }
@@ -1745,6 +1745,9 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         return 0;
     case WM_ENDSESSION:
         if (w) {closing_=true;ReleaseShell();Save();PostQuitMessage(0);}
+        return 0;
+    case touchpadEvent:
+        if (&s==&board_ && touchpad_.Current(l)) OnTouchpad(TouchpadGesture::Event(w));
         return 0;
     case missionDone:
         if (mission_.Pending(w)) FinishMission();

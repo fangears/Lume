@@ -33,7 +33,7 @@ struct DockCapacity {
 DockCapacity fit(const Model& model,int reveal=-1) {
     const int width=model.width,regular=model.DockCount();
     const int count=regular+int(model.minimized.size());
-    const int fixed=width>=460?5:4;
+    const int fixed=(width>=460?5:4)-int(!model.missionPinned);
     const int preferred=width>=580?54:42;
     const int margin=std::min(width/5,preferred*2+8);
     const int space=width-margin-20-2*dockDivider-(model.minimized.empty()?0:dockDivider);
@@ -311,7 +311,7 @@ Layout Model::Dock(double magnify,double peak) {
     if (explorer>=0) add(Action::Switch,AppTip(explorer),explorer);
     else add(Action::Directory,L"资源管理器");
     add(Action::Start,L"开始菜单");
-    add(Action::Mission,L"调度中心  ·  单击摊开所有应用，右击设置快捷键");
+    if (missionPinned) add(Action::Mission,L"调度中心  ·  单击摊开所有窗口，右键查看更多选项");
     if (arrows) add(Action::Previous,L"上一项",0,24);
     for (int slot=firstDock;slot<firstDock+show;++slot) {
         if (slot>=regular) {

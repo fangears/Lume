@@ -126,6 +126,7 @@ struct Model {
     int dockZoom{defaultDockZoom}; // 指针在图标中心时的目标大小，按原始尺寸的百分比保存
     bool stageAnimations{true},parkOnDesktop{true},zoneCounts{true};
     bool missionMotion{true},genieEffect{true};
+    bool missionPinned{true},missionGestures{true};
     std::array<MissionKey,2> missionKeys=defaultMissionKeys;
     bool autoUpdate{true};
     ZoneStyle zoneStyle{ZoneStyle::Frosted};
