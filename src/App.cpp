@@ -1289,7 +1289,12 @@ void App::Timer(UINT_PTR timer) {
     case RestoreCheck: {
         const auto target=restoring_;
         restoring_={};
-        if (!switchingSpace_ && target.handle && target.Live()) windows_.Recover(target.handle);
+        if (!switchingSpace_ && target.handle && target.Live()) {
+            if (!IsIconic(target.handle)) windows_.Recover(target.handle);
+            // 部分窗口只处理了系统菜单命令，没有发出完整的还原通知。按实况刷新，
+            // 未成功时保留入口供再次选择，不在用户已经切走后重复激活。
+            RefreshWindows(false,true);
+        }
         break;
     }
     case TaskMenuTimeout: CompleteTaskMenu(false,true);break;

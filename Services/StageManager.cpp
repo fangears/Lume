@@ -1,4 +1,5 @@
 #include "StageManager.h"
+#include "WindowCommand.h"
 #include "Dpi.h"
 #include "SnapLayout.h"
 
@@ -160,15 +161,16 @@ bool DesktopReveal::Run(DesktopAction action, std::span<const WindowItem> items,
             if (it->desktop!=desktop || ThreadOf(it->handle,it->pid)!=it->thread ||
                 !OnSpace(manager.Get(),it->handle,desktop)) continue;
             if ((IsIconic(it->handle) || GetTickCount64()-it->sent<=250) &&
-                 ShowWindowAsync(it->handle,SW_SHOWNOACTIVATE)) first=it->handle;
+                 RequestWindowShow({it->handle,it->pid,it->thread},SW_SHOWNOACTIVATE,manager.Get())) first=it->handle;
         }
         std::erase_if(held_,[&](const Entry& e){return e.desktop==desktop;});
     } else if (action==DesktopAction::RestoreAll) {
         // 仅在所有应用已经最小化且用户明确选择了“还原全部”时才走这里。
         if (!std::ranges::all_of(items,&WindowItem::isMinimized)) return false;
         for (auto it=items.rbegin();it!=items.rend();++it) {
-            if (ThreadOf(*it) && IsIconic(it->handle) &&
-                OnSpace(manager.Get(),it->handle,desktop) && ShowWindowAsync(it->handle,SW_SHOWNOACTIVATE))
+            const auto thread=ThreadOf(*it);
+            if (thread && IsIconic(it->handle) && OnSpace(manager.Get(),it->handle,desktop) &&
+                RequestWindowShow({it->handle,it->processId,thread},SW_SHOWNOACTIVATE,manager.Get()))
                 first=it->handle;
         }
     } else {
@@ -177,7 +179,7 @@ bool DesktopReveal::Run(DesktopAction action, std::span<const WindowItem> items,
             if (item.isMinimized || IsIconic(h)) continue;
             auto thread=ThreadOf(item);
             if (thread && OnSpace(manager.Get(),h,desktop) && !IsIconic(h) &&
-                ShowWindowAsync(h,SW_SHOWMINNOACTIVE)) {
+                RequestWindowShow({h,item.processId,thread},SW_SHOWMINNOACTIVE,manager.Get())) {
                 held_.push_back({h,item.processId,thread,desktop,GetTickCount64()});
                 first=h;
             }
@@ -213,7 +215,7 @@ void DesktopReveal::Restore() {
     std::erase_if(held_,[&](const Entry& e) {
         if (ThreadOf(e.handle,e.pid)!=e.thread || !OnSpace(manager.Get(),e.handle,e.desktop,false) ||
             (!IsIconic(e.handle) && GetTickCount64()-e.sent>250)) return true;
-        return ShowWindowAsync(e.handle,SW_SHOWNOACTIVATE)!=FALSE;
+        return RequestWindowShow({e.handle,e.pid,e.thread},SW_SHOWNOACTIVATE,manager.Get());
     });
 }
 
@@ -464,7 +466,7 @@ struct StageManager::State {
         if (!Ordinary(window) || !InScope(window,expected,desktopClick)) return false;
         if ((foreground && foreground()!=target) || ThreadOf(window,item.processId)!=thread ||
             (!returning && IsIconic(window))) return false;
-        if (!ShowWindowAsync(window,SW_SHOWMINNOACTIVE)) return false;
+        if (!RequestWindowShow({window,item.processId,thread},SW_SHOWMINNOACTIVE,manager.Get())) return false;
         if (returning) held->second.Reverse(Parked::Minimizing);
         else parked[window]={item.processId,thread,expected,GetTickCount64()};
         return true;
@@ -475,11 +477,12 @@ struct StageManager::State {
                InScope(window, record.scope,current);
     }
 
-    static bool Restore(HWND window, const Parked& record) {
+    bool Restore(HWND window, const Parked& record) const {
         // 连续启用和关闭时，按同一消息队列的顺序抵消尚未完成的收起。
         // 确认收起后，用户自己展开过的窗口不再由本模块恢复。
         // 原前台也可能还没处理“显示桌面”的收起消息，归还时同样需要排队抵消。
-        return (IsIconic(window) || record.Pending()) && ShowWindowAsync(window, SW_SHOWNOACTIVATE);
+        return (IsIconic(window) || record.Pending()) &&
+               RequestWindowShow({window,record.pid,record.thread},SW_SHOWNOACTIVATE,manager.Get());
     }
 
     ~State() {
@@ -574,7 +577,7 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
         if (held!=state.parked.end() && held->second.pid==item.processId && held->second.scope==scope) {
             auto& record=held->second;
             if (record.phase!=Parked::Restoring && state.CanRestore(item.handle,record,true) &&
-                State::Restore(item.handle,record)) {
+                state.Restore(item.handle,record)) {
                 record.Reverse(Parked::Restoring);
             }
         } else if (!item.isMinimized && !IsIconic(item.handle) && Ordinary(item.handle) &&
@@ -616,7 +619,7 @@ bool StageManager::CancelPendingMinimize(const WindowItem& item,const GUID& desk
         !state_->CanRestore(item.handle,record,true)) return false;
     // 最小化已投递但对方的消息队列还未处理。按同一队列的顺序抵消，
     // 不能晚些再夺回焦点，也不能碰用户手动最小化的其他窗口。
-    if (!ShowWindowAsync(item.handle,SW_SHOWNOACTIVATE)) return false;
+    if (!RequestWindowShow({item.handle,record.pid,record.thread},SW_SHOWNOACTIVATE,state_->manager.Get())) return false;
     record.Reverse(Parked::Restoring);
     return true;
 }
@@ -831,7 +834,7 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
                     CancelPendingMinimize(item,desktop);
                 }
                 else if (state.CanRestore(window, held->second) && foreground() == target &&
-                         State::Restore(window, held->second))
+                         state.Restore(window, held->second))
                     held->second.Reverse(Parked::Restoring);
             }
             continue;

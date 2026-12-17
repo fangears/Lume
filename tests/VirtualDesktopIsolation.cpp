@@ -25,6 +25,10 @@ GUID desktopOrder[]{sampleIds[0],sampleIds[1],sampleIds[2]};
 int activeDesktop{};
 int reads{}, focused{}, restored{}, forbidden{}, requests{};
 bool allowed = true, available = true;
+DWORD showFailure{};
+bool rejectCommand{},replaceOnFailure{};
+int commands{},recipient{};
+WPARAM lastCommand{};
 
 struct Sample {
     int desk{};
@@ -133,9 +137,21 @@ constexpr auto OpenProcess=[](DWORD,BOOL,DWORD) -> HANDLE { return nullptr; };
 constexpr auto GetClassLongPtrW=[](HWND,int) { return ULONG_PTR{}; };
 constexpr auto SetForegroundWindow=[](HWND h) { ++requests; focused=Number(h); return allowed; };
 constexpr auto ShowWindowAsync=[](HWND h,int command) {
+    if (showFailure) {
+        if (replaceOnFailure) ++Data(h).thread;
+        SetLastError(showFailure);
+        return FALSE;
+    }
     if (command==SW_RESTORE) restored=Number(h);
     else ++forbidden;
     return TRUE;
+};
+constexpr auto PostMessageW=[](HWND h,UINT msg,WPARAM w,LPARAM l) {
+    if (msg!=WM_SYSCOMMAND || l || (w!=SC_RESTORE && w!=SC_MINIMIZE)) ++forbidden;
+    ++commands;
+    recipient=Number(h);
+    lastCommand=w;
+    return !rejectCommand;
 };
 constexpr auto SetWindowPos=[](HWND,HWND,int,int,int,int,UINT) { ++forbidden; return FALSE; };
 
@@ -280,5 +296,36 @@ int main() {
     WindowService noManager;
     noManager.Snapshot(&others);
     Check(others.empty() && !noManager.ActivateOther(item) && !forbidden && requests==4);
+    // 普通权限进程控制以管理员身份打开的可见主窗口。原调用被系统拒绝时，
+    // 只给用户选中的窗口投递一次系统命令，不能把激活最小化窗口算作还原。
+    available=allowed=true;
+    WindowService protectedWindows;
+    auto& elevated=samples[1];
+    elevated.name=L"Avalonia-sample";
+    elevated.extra=WS_EX_APPWINDOW|WS_EX_NOREDIRECTIONBITMAP|WS_EX_WINDOWEDGE;
+    elevated.title=L"测试主窗口";
+    elevated.minimized=true;
+    const auto local=protectedWindows.Snapshot(&others);
+    Check(local.front().handle==Handle(1) && local.front().isMinimized && !commands);
+    showFailure=ERROR_ACCESS_DENIED;
+    Check(protectedWindows.Activate(Handle(1)) && commands==1 && recipient==1 &&
+          lastCommand==SC_RESTORE && requests==5);
+    elevated.minimized=false;
+    protectedWindows.Minimize(Handle(1));
+    Check(commands==2 && recipient==1 && lastCommand==SC_MINIMIZE);
+    protectedWindows.Minimize(Handle(2));
+    Check(!protectedWindows.Activate(Handle(3)) && commands==2);
+    elevated.minimized=true;
+    rejectCommand=true;
+    Check(!protectedWindows.Activate(Handle(1)) && commands==3 && requests==5);
+    rejectCommand=false;
+    showFailure=ERROR_INVALID_WINDOW_HANDLE;
+    Check(!protectedWindows.Activate(Handle(1)) && commands==3 && requests==5);
+    showFailure=ERROR_ACCESS_DENIED;
+    elevated.enabled=false;
+    Check(!protectedWindows.Activate(Handle(1)) && commands==3);
+    elevated.enabled=true;
+    replaceOnFailure=true;
+    Check(!protectedWindows.Activate(Handle(1)) && commands==3 && requests==5 && !forbidden);
     std::puts("虚拟桌面隔离测试通过。");
 }

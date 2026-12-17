@@ -1,4 +1,5 @@
 #include "WindowService.h"
+#include "WindowCommand.h"
 #include "SettingsWatch.h"
 #include "WindowIcon.h"
 
@@ -467,14 +468,16 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
     return std::move(state.items);
 }
 
-bool WindowService::IsCurrent(HWND handle) const {
+std::optional<WindowIdentity> WindowService::CurrentWindow(HWND handle) const {
     // 窗口可能在两次事件之间关闭，句柄也可能被其他进程复用。
     const auto it = cache_.find(handle);
+    if (it==cache_.end() || it->second.desktopId!=GUID{}) return {};
+    const WindowIdentity target{handle,it->second.processId,it->second.threadId};
+    if ((target.process==GetCurrentProcessId() && !IsSettingsWindow(handle)) ||
+        !IsWindowVisible(handle) || !OnDesktop(desktops_->manager.Get(),handle)) return {};
     DWORD pid{};
-    return it!=cache_.end() && it->second.desktopId==GUID{} &&
-           GetWindowThreadProcessId(handle,&pid)==it->second.threadId && pid==it->second.processId &&
-           (it->second.processId!=GetCurrentProcessId() || IsSettingsWindow(handle)) &&
-           IsWindowVisible(handle) && OnDesktop(desktops_->manager.Get(), handle);
+    if (GetWindowThreadProcessId(handle,&pid)!=target.thread || pid!=target.process) return {};
+    return target;
 }
 
 static bool Reposition(HWND handle, const RECT& r) {
@@ -483,19 +486,21 @@ static bool Reposition(HWND handle, const RECT& r) {
 }
 
 bool WindowService::Recover(HWND handle) {
-    if (!IsCurrent(handle)) return false;
+    if (!CurrentWindow(handle)) return false;
     const auto r = Destination(handle);
     return r && Reposition(handle, *r);
 }
 
 bool WindowService::Activate(HWND handle, bool toggle) {
-    if (!IsCurrent(handle)) return false;
-    bool restoring=false;
-    if (IsIconic(handle)) restoring=!!ShowWindowAsync(handle, SW_RESTORE);
-    else if (auto r = Destination(handle)) Reposition(handle, *r);
+    const auto target=CurrentWindow(handle);
+    if (!target) return false;
+    const bool restoring=IsIconic(handle)!=FALSE;
+    if (restoring) {
+        // 获得焦点不等于退出最小化。还原请求被拒时不能误报成功并丢掉收起记录。
+        if (!RequestWindowShow(*target,SW_RESTORE)) return false;
+    } else if (auto r = Destination(handle)) Reposition(handle, *r);
     else if (toggle && GetForegroundWindow() == handle && IsWindowEnabled(handle)) {
-        Minimize(handle);
-        return true;
+        return RequestWindowShow(*target,SW_MINIMIZE);
     }
     if (!IsWindowEnabled(handle)) {
         HWND popup = GetLastActivePopup(handle);
@@ -549,12 +554,13 @@ bool WindowService::ActivateOther(const WindowItem& item) {
     if (!selected() || ReadOrder().OtherIndex(desktop) != index || ProcessId(window) != pid ||
         (focus != window && ProcessId(focus) != pid)) return false;
     // 让系统随前台窗口选择虚拟桌面。只还原所选窗口，不调用本桌面的找回、切换收起逻辑。
-    if (IsIconic(window) && !ShowWindowAsync(window, SW_RESTORE)) return false;
+    if (IsIconic(window) && !RequestWindowShow({window,pid,thread},SW_RESTORE)) return false;
     return SetForegroundWindow(focus) != FALSE || GetForegroundWindow() == focus;
 }
 
 void WindowService::Minimize(HWND handle) {
-    if (IsCurrent(handle) && !IsIconic(handle)) ShowWindowAsync(handle, SW_MINIMIZE);
+    if (const auto target=CurrentWindow(handle); target && !IsIconic(handle))
+        RequestWindowShow(*target,SW_MINIMIZE);
 }
 
 bool WindowService::IsDesktopForeground(HWND window) {

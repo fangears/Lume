@@ -114,7 +114,7 @@ private:
     std::unique_ptr<window_icon::Queue> icons_;
     ULONGLONG nextIconTicket_{};
     std::unordered_map<HWND, Metadata> cache_;
-    bool IsCurrent(HWND handle) const;
+    std::optional<WindowIdentity> CurrentWindow(HWND handle) const;
 };
 
 } // namespace lume

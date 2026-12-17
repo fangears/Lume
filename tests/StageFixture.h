@@ -18,10 +18,15 @@ HWND WINAPI foreground() {return focus;}
 BOOL WINAPI activate(HWND window) {focus=window;return TRUE;}
 // 只延迟指定的测试窗口，让每一步窗口快照都能确定地落在两条异步命令之间。
 HWND delayed{},interruptAfter{};
+HWND denied{};
 std::vector<int> queued;
 ULONGLONG testTime{};
 ULONGLONG WINAPI ticks() {return testTime?testTime:GetTickCount64();}
 BOOL WINAPI post(HWND window,int command) {
+    if (window==denied) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
     if (window==interruptAfter) focus=nullptr;
     if (window!=delayed) return ShowWindowAsync(window,command);
     queued.push_back(command);

@@ -195,6 +195,53 @@ void startupMinimized() {
     remote=nullptr;
 }
 
+void systemCommands() {
+    Windows windows;
+    focus=windows.add(L"editor.exe",32,52);
+    const auto elevated=windows.add(L"viewer.exe",380,52);
+    const auto manual=windows.add(L"manual.exe",32,310);
+    ShowWindow(manual,SW_SHOWMINNOACTIVE);
+    SetWindowLongPtrW(elevated,GWL_EXSTYLE,WS_EX_APPWINDOW|WS_EX_NOREDIRECTIONBITMAP|WS_EX_WINDOWEDGE);
+    auto& items=windows.items;
+    StageManager stage;
+    stage.SetEnabled(true);
+    windows.refresh(stage);
+    denied=elevated;
+    // 模拟权限拒绝，备用系统命令交由隔离桌面的真实窗口处理。
+    StageManager::DesktopResults startup;
+    require(stage.Prepare(items,desktop,focus,startup) && startup.submitted==1);
+    windows.check(1);
+    startup.Observe();
+    windows.refresh(stage);
+    require(startup.confirmed==1 && !startup.Pending() && items[1].stageParked);
+    stage.SetEnabled(false);
+    windows.check(3);
+    stage.SetEnabled(true);
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(1);
+    windows.refresh(stage);
+    require(items[1].isMinimized && items[1].stageParked && !items[2].stageParked);
+    stage.SetEnabled(false);
+    windows.check(3);
+    // 快速点回要按同一消息队列逆转尚未送达的收起，不能遗留不可恢复的空卡片。
+    stage.SetEnabled(true);
+    windows.refresh(stage);
+    stage.Focus(items,focus,desktop,foreground);
+    require(stage.CancelPendingMinimize(items[1],desktop));
+    windows.check(3);
+    stage.SetEnabled(false);
+    windows.check(3);
+    DesktopReveal reveal;
+    windows.refresh(stage);
+    require(reveal.Toggle(items,desktop));
+    windows.check(0);
+    windows.refresh(stage);
+    require(reveal.Toggle(items,desktop));
+    windows.check(3);
+    denied=nullptr;
+}
+
 void traySwitch() {
     remote=nullptr;
     testTime=100;
@@ -882,7 +929,7 @@ int main(int argc,char** argv) {
     int code{};
     try {
         fixture::staleBrowserSnapshot();fixture::browserWindows();fixture::stalledPair();fixture::splitAfterClose();
-        fixture::run();fixture::startupMinimized();fixture::traySwitch();fixture::rapidFolders();
+        fixture::run();fixture::startupMinimized();fixture::systemCommands();fixture::traySwitch();fixture::rapidFolders();
         fixture::snapGroups();fixture::pendingSnap();fixture::settingsLifecycle(name);
     }
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
