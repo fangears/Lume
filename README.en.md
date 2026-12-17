@@ -4,15 +4,15 @@
 
 Launch apps from a native dock on your primary monitor. Switch windows from live previews on each display and organize desktop files into collapsible zones without moving the originals.
 
-**Source version 0.15.0** · [Split layouts and preferences in Chinese](docs/desktop-0.15.md) · [Overview demo](docs/mission-0.14.mp4) · [Shortcut settings](docs/mission-keys-0.14.png)
+**Source version 0.15.1** · [Split layouts and preferences in Chinese](docs/desktop-0.15.md) · [Overview demo](docs/mission-0.14.mp4) · [Shortcut settings](docs/mission-keys-0.14.png)
 
-Windows snapped together on one display share a sidebar card. Click it to bring the layout back. Each manually minimized window has its own dock preview and uses the profile icon supplied by the app when available. Hover for a larger preview.
+Each independent window gets its own sidebar card, even when several belong to the same app. Windows snapped together share a card. Click a pane to restore the whole layout and focus the window you chose. Manually minimized windows keep their own dock previews and any profile icons supplied by the app. Hover for a larger preview.
 
 Click the dock icon next to Start to see every window on the current desktop, including minimized ones. Right-click it to change the shortcuts. The defaults are `Ctrl + Alt + ↑`（摊开所有应用）for all apps and `Ctrl + Alt + ↓`（摊开当前应用）for the active app. Each running app keeps its white dot. When you minimize a window, it curves into its own restore tile. Click empty dock space to show the desktop. Drag any side or corner of an expanded zone to resize it, or drag its title to move it.
 
-Click the Lume icon in the top bar on the desktop to open Settings. The window participates in the dock and Stage Manager until you close it. Lume checks each display’s reserved space after an update. [Desktop and stacked previews](docs/stage-0.13.1.png) · [Retry a failed reservation](docs/reserve-0.13.1.png)
+Click the Lume icon in the top bar on the desktop to open Settings. The window participates in the dock and Stage Manager until you close it. Lume checks each display’s reserved space after an update. [Two snapped layouts and two independent windows](docs/stage-cards-0.15.1.png) · [Retry a failed reservation](docs/reserve-0.13.1.png)
 
-A fresh 0.15.0 profile enables all modules and starts Lume at sign-in for the current user. Existing profiles keep their preferences. Choose a transparent, frosted or solid background and set hover magnification under [程序坞与顶栏](docs/dock-0.15.png). Change sign-in behavior under [启动与更新](docs/startup-0.15.png). Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [desktop automation guide](docs/desktop-agent.md) in Chinese.
+A fresh 0.15.1 profile enables all modules and starts Lume at sign-in for the current user. Existing profiles keep their preferences. Choose a transparent, frosted or solid background and set hover magnification under [程序坞与顶栏](docs/dock-0.15.png). Change sign-in behavior under [启动与更新](docs/startup-0.15.png). Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [desktop automation guide](docs/desktop-agent.md) in Chinese.
 
 The downloads and quick start below cover the published 0.14.0 release for Windows 11.
 
