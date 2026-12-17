@@ -288,7 +288,7 @@ void App::AcceptZoneName() {
 }
 
 void App::UpdateTray() {
-    if (closing_) return;
+    if (closing_ || !model_.HasStatus()) return;
     if (menuOpen_ || bar_.pointer.pressed>=0 || trayPanel_.pointer.pressed>=0 || rightPress_.trayId) {trayPending_=true;return;}
     trayPending_=false;
     if (pendingBattery_) UpdateBattery(*pendingBattery_);
@@ -303,7 +303,7 @@ void App::UpdateTray() {
     for (const auto& item:model_.trayItems) if (item.icon) fonts_.icons.erase(item.icon);
     model_.trayItems=std::move(next);
     if (trayPanel_.hwnd && IsWindowVisible(trayPanel_.hwnd)) TrayPanel(true,trayPanel_.layout.offset);
-    if (IsWindowVisible(bar_.hwnd)) Position(bar_,model_.MenuBar(),true);
+    if (model_.showMenuBar && IsWindowVisible(bar_.hwnd)) Position(bar_,model_.MenuBar(),true);
 }
 
 void App::ShowNativeTray() {
@@ -876,11 +876,14 @@ void App::Fire(Surface& s,Button button) {
         TrayPanel(!trayPanel_.hwnd || !IsWindowVisible(trayPanel_.hwnd));
         break;
     case Action::Clock: Flyout();break;
-    case Action::Battery:
-        if (model_.battery.Visible()) {
+    case Action::Network: case Action::Bluetooth: case Action::Volume: case Action::Battery:
+        if (button.action!=Action::Battery || model_.battery.Visible()) {
+            TrayPanel(false);
             Control(false);
             if (active_) Board(false);
-            launch(board_.hwnd,L"ms-settings:powersleep");
+            launch(board_.hwnd,button.action==Action::Network?L"ms-settings:network-status":
+                button.action==Action::Bluetooth?L"ms-settings:bluetooth":
+                button.action==Action::Volume?L"ms-settings:sound":L"ms-settings:powersleep");
         }
         break;
     case Action::Today:

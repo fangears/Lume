@@ -124,6 +124,9 @@ private:
     VirtualDesktopInfo space_;
     ShellVisibility shell_;
     TrayService trayService_;
+    StatusService statusService_;
+    enum class StatusLocation { Hidden, Top, Bottom };
+    StatusLocation statusLocation_{StatusLocation::Hidden};
     BluetoothMenu bluetoothMenu_;
     bool trayPending_{},trayScheduled_{};
     std::optional<BatteryState> pendingBattery_;
@@ -246,6 +249,9 @@ private:
     bool Create(Surface&,LPCWSTR,LPCWSTR);
     void AddTrayIcon();
     void UpdateBattery(BatteryState);
+    void SyncStatus();
+    void UpdateStatus(SystemStatus);
+    void RefreshIndicator(Action);
     void UpdateTray();
     void ScheduleTray();
     void UseTray(int index,TrayGesture gesture=TrayGesture::Click,const Surface* source=nullptr);

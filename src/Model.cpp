@@ -175,8 +175,88 @@ std::wstring Model::BatteryTip() const {
     return text;
 }
 
+std::wstring Model::StatusTip(Action action) const {
+    switch (action) {
+    case Action::Network:
+        switch (status.network) {
+        case Connection::Offline: return L"未连接网络";
+        case Connection::Local: return L"仅连接到本地网络";
+        case Connection::Wireless:
+            return status.bars<0?L"已连接无线网络":L"无线网络 · 信号 "+std::to_wstring(status.bars)+L"/5";
+        case Connection::Ethernet: return L"已连接以太网";
+        case Connection::Online: return L"已连接互联网";
+        default: return L"网络和互联网设置";
+        }
+    case Action::Volume:
+        if (status.volume<0) return L"声音设置";
+        return (status.muted?L"已静音 · ":L"音量 ")+std::to_wstring(status.volume)+L"%";
+    case Action::Bluetooth:
+        switch (status.bluetooth) {
+        case Bluetooth::On: return L"蓝牙已开启";
+        case Bluetooth::Off: return L"蓝牙已关闭";
+        case Bluetooth::Missing: return L"未发现蓝牙适配器";
+        default: return L"蓝牙和设备设置";
+        }
+    case Action::Battery: return BatteryTip();
+    case Action::Control: return L"控制中心";
+    case Action::TrayMore: return L"后台应用与控制中心";
+    case Action::Clock: return L"日历";
+    default: return {};
+    }
+}
+
+namespace {
+// 托盘应用增减和电量数字变化都不移动右侧按钮。只有变更可用宽度或电池接入状态才重新分配空间。
+Box dockStatus(const Model& m,Layout* result=nullptr) {
+    const bool power=m.battery.Visible();
+    const bool single=m.width>=720,stacked=m.width>=452 && !single;
+    const int edge=m.width<452?4:10;
+    int x=single?9:6;
+    auto add=[&](Action action,int span,int y=5,int h=50) {
+        if (result) result->buttons.push_back({{x,y,span,h},action,0,m.StatusTip(action)});
+        x+=span;
+    };
+    if (single) {
+        add(Action::TrayMore,30);
+        add(Action::Bluetooth,31);
+        add(Action::Network,31);
+        add(Action::Volume,31);
+        if (power) add(Action::Battery,m.width>=920?batteryFullWidth:36);
+        x+=4;
+        add(Action::Clock,82);
+    } else if (stacked) {
+        // 窄屏将系统图标排成两行，日期始终靠右。
+        add(Action::TrayMore,28);
+        const int start=x;
+        add(Action::Bluetooth,34,4,26);
+        add(Action::Network,34,4,26);
+        x=start;
+        add(Action::Volume,power?34:68,30,26);
+        if (power) add(Action::Battery,34,30,26);
+        add(Action::Clock,78);
+    } else if (m.width>=336) {
+        add(Action::TrayMore,26);
+        add(Action::Clock,62);
+    } else {
+        add(Action::TrayMore,46,3,24);
+        x=6;
+        add(Action::Clock,46,27,28);
+    }
+    const int width=x+(single?9:6);
+    return {m.width-edge-width,(m.dockBottom?m.dockBottom:m.height)-65,width,60};
+}
+} // namespace
+
+int Model::DockWidth() const {
+    return StatusAtDock()?dockStatus(*this).x-6:width;
+}
+
 Layout Model::MenuBar() const {
     Layout out;
+    if (!showMenuBar) {
+        if (StatusAtDock()) out.bounds=dockStatus(*this,&out);
+        return out;
+    }
     out.bounds={0,-barHeight,width,barHeight};
     auto add=[&](int x,int span,Action action,int index,std::wstring tip) {
         out.buttons.push_back({{x,1,span,barHeight-2},action,index,std::move(tip)});
@@ -228,14 +308,23 @@ Layout Model::MenuBar() const {
 Layout Model::TrayPanel(int row) const {
     const auto bar=MenuBar();
     const auto arrow=std::ranges::find(bar.buttons,Action::TrayMore,&Button::action);
-    if (arrow==bar.buttons.end() || width<70 || height<70) return {};
-    std::vector<int> items;
+    const int room=PanelHeight();
+    if (arrow==bar.buttons.end() || width<70 || room<70) return {};
+    std::vector<Button> items;
+    if (StatusAtDock()) {
+        // 小屏上放不下的状态按钮仍能从上箭头进入。
+        for (auto action:{Action::Control,Action::Bluetooth,Action::Network,Action::Volume,Action::Battery}) {
+            if (action==Action::Battery && !battery.Visible()) continue;
+            if (std::ranges::find(bar.buttons,action,&Button::action)==bar.buttons.end())
+                items.push_back({{},action,0,StatusTip(action)});
+        }
+    }
     for (const bool folded:{false,true}) {
         for (int i=0;i<static_cast<int>(trayItems.size());++i) {
             if (trayItems[i].overflow!=folded || !TrayIcon(i)) continue;
             if (std::ranges::none_of(bar.buttons,[&](const auto& b) {
                 return b.action==Action::Tray && b.index==i;
-            })) items.push_back(i);
+            })) items.push_back({{},Action::Tray,i,trayItems[i].tooltip});
         }
     }
     if (items.empty()) return {};
@@ -244,17 +333,18 @@ Layout Model::TrayPanel(int row) const {
     out.count=static_cast<int>(items.size());
     out.columns=std::min({out.count,6,(width-28)/step});
     const int rows=(out.count+out.columns-1)/out.columns;
-    const int shown=std::min(rows,(height-28)/step);
+    const int shown=std::min(rows,(room-28)/step);
     out.maxOffset=rows-shown;
     out.offset=std::clamp(row,0,out.maxOffset);
     const int w=out.columns*step+2*pad,h=shown*step+2*pad;
-    out.bounds={std::clamp(arrow->box.x+arrow->box.w/2-w/2,6,width-w-6),6,w,h};
+    out.bounds={std::clamp(bar.bounds.x+arrow->box.x+arrow->box.w/2-w/2,6,width-w-6),
+                StatusAtDock()?room-h-6:6,w,h};
     for (int i=0;i<shown*out.columns;++i) {
         const int index=out.offset*out.columns+i;
         if (index>=out.count) break;
-        const auto slot=items[index];
-        out.buttons.push_back({{pad+i%out.columns*step,pad+i/out.columns*step,step,step},
-            Action::Tray,slot,trayItems[slot].tooltip});
+        auto& item=items[index];
+        item.box={pad+i%out.columns*step,pad+i/out.columns*step,step,step};
+        out.buttons.push_back(std::move(item));
     }
     return out;
 }

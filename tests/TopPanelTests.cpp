@@ -95,6 +95,76 @@ void batteryStatus() {
         }
     }
 }
+void bottomStatus() {
+    Model m;
+    m.showMenuBar=false;
+    m.height=490;
+    m.barHeight=0;
+    verify(m.StatusAtDock() && m.HasStatus());
+    std::vector<WindowItem> windows(17);
+    for (int i=0;i<int(windows.size());++i) {
+        auto& item=windows[i];
+        item.handle=reinterpret_cast<HWND>(UINT_PTR(i+1));
+        item.processId=1+i;
+        item.appName=L"应用"+std::to_wstring(i);
+        item.isMinimized=i%2==0;
+        item.previewSize={1920,1080};
+    }
+    m.SetWindows(windows);
+    auto& tray=m.trayItems.emplace_back();
+    tray.icon=LoadIconW(nullptr,IDI_INFORMATION);
+    tray.tooltip=L"托盘";
+    m.status={Connection::Wireless,4,Bluetooth::On,71,false};
+    for (bool battery:{false,true}) {
+        m.battery=battery?BatteryState{73,true,true}:BatteryState{};
+        for (int width=181;width<1800;++width) {
+            m.width=width;
+            const auto bar=m.MenuBar(),extra=m.TrayPanel();
+            validate(m,bar);
+            validate(m,extra);
+            verify(extra.bounds.bottom()<bar.bounds.y);
+            verify(button(extra,Action::Tray).tip==L"托盘");
+            verify(button(extra,Action::Control).tip==L"控制中心");
+            verify(bar.bounds.right()<=m.width && bar.bounds.x>m.DockWidth());
+            verify(button(bar,Action::Clock).box.right()>=bar.bounds.w-10);
+            for (auto action:{Action::Bluetooth,Action::Volume,Action::Network,Action::Battery}) {
+                const auto visible=std::ranges::count(bar.buttons,action,&Button::action);
+                const auto hidden=std::ranges::count(extra.buttons,action,&Button::action);
+                const bool needed=action!=Action::Battery || battery;
+                verify(visible+hidden==int(needed));
+                if (width>=452) verify(visible==int(needed));
+                if (needed) verify(!button(visible?bar:extra,action).tip.empty());
+            }
+            verify(m.Control().bounds.bottom()<bar.bounds.y && CalendarPanel(m).bounds.bottom()<bar.bounds.y);
+            const auto dock=m.Dock();
+            verify(dock.bounds.x>=0 && dock.bounds.right()<=m.DockWidth() && dock.bounds.y==bar.bounds.y);
+            for (const auto& b:dock.buttons)
+                verify(b.box.w>0 && b.box.x>=0 && b.box.right()<=dock.bounds.w);
+            m.dockZoom=200;
+            const auto zoom=m.Dock(1.,double(dock.buttons.size()-1));
+            verify(zoom.bounds.x>=0 && zoom.bounds.right()<=m.DockWidth());
+        }
+    }
+    const auto right=m.MenuBar();
+    m.trayItems.resize(60,m.trayItems.front());
+    const auto more=m.TrayPanel(100);
+    verify(m.MenuBar()==right && more.offset==more.maxOffset && more.count==61);
+    m.status={Connection::Offline,-1,Bluetooth::Off,0,true};
+    const auto offline=m.MenuBar();
+    verify(button(offline,Action::Network).tip==L"未连接网络");
+    verify(button(offline,Action::Bluetooth).tip==L"蓝牙已关闭");
+    verify(button(offline,Action::Volume).tip.find(L"已静音")!=std::wstring::npos);
+    verify(offline.bounds==right.bounds);
+    m.hideTaskbar=false;
+    verify(!m.StatusAtDock() && !m.HasStatus() && !m.MenuBar().bounds.w && m.DockWidth()==m.width);
+    m.hideTaskbar=true;
+    m.showDock=false;
+    m.SetWindows(windows);
+    verify(!m.HasStatus() && !m.MenuBar().bounds.w && m.minimized.empty());
+    m.showDock=true;
+    verify(m.Dock().count==17 && m.minimized.size()==9);
+}
+
 void preferences() {
     using Page=SettingsView::Page;
     using Opt=SettingsView::Option;
@@ -305,6 +375,7 @@ void render(Model& m) {
 void TestTopPanels() {
     using namespace lume;
     batteryStatus();
+    bottomStatus();
     preferences();
     Model m;
     m.stageMode=m.showZones=false;

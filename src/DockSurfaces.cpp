@@ -126,7 +126,7 @@ void App::RefreshGlass() {
     if (!palette_.transparent || closing_) return;
     const bool withStage=model_.stageMode && model_.stageAnimations && animations_;
     const bool withDock=(model_.showDock && model_.dockStyle==DockStyle::Frosted) ||
-                        (model_.showMenuBar && model_.dockStyle!=DockStyle::Opaque);
+                        (model_.HasStatus() && model_.dockStyle!=DockStyle::Opaque);
     if (!withDock && !model_.showZones && !active_ && !withStage) {
         if (!palette_.bands.empty()) palette_.Replace({});
         return;
@@ -210,11 +210,9 @@ void App::PresentDock(Surface& s) {
 }
 
 void App::PlaceDock(Surface& s,Layout layout,bool force) {
-    const auto& area=work_;
-    const int dpi=s.Scale(dpi_);
     const bool visible=IsWindowVisible(s.hwnd);
     if (drag_.source==&s) return;
-    s.motion.SetBase(layout,MulDiv(area.right-area.left,96,dpi),model_.dockZoom);
+    s.motion.SetBase(layout,model_.DockWidth(),model_.dockZoom);
     const bool changed=layout!=s.layout;
     if (changed) {
         dockBackgroundPressed_=false;
@@ -263,10 +261,16 @@ void App::DockEdges(bool show) {
                      SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER);
     };
     place(leftEdge_,bar.left,std::min<int>(bar.right,start));
-    place(rightEdge_,std::max<int>(bar.left,end),bar.right);
+    const int right=model_.StatusAtDock()?std::min<LONG>(bar.right,work_.left+MulDiv(model_.DockWidth(),dpi_,96)):bar.right;
+    place(rightEdge_,std::max<int>(bar.left,end),right);
 }
 
 void App::HideDock(Surface& s) {
+    if (model_.StatusAtDock() && IsWindowVisible(bar_.hwnd)) {
+        SetHot(bar_,-1);
+        bar_.pointer={};
+        ShowWindow(bar_.hwnd,SW_HIDE);
+    }
     genie_.Stop();
     dockThumbnails_.Clear();
     dockBackgroundPressed_=false;
@@ -319,7 +323,7 @@ void App::AdvancePanel(Surface& panel,Clock::time_point now) {
     const auto value=animations_?motion.Value(now):1.;
     const auto pose=PanelPose::Sample(value,dpi_);
     SetLayeredWindowAttributes(panel.hwnd,0,pose.alpha,LWA_ALPHA);
-    SetWindowPos(panel.hwnd,nullptr,panel.resting.x,panel.resting.y-pose.lift,0,0,
+    SetWindowPos(panel.hwnd,nullptr,panel.resting.x,panel.resting.y+(model_.StatusAtDock()?pose.lift:-pose.lift),0,0,
                  SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE|SWP_NOACTIVATE);
     if (!pose.lift && pose.alpha==PanelPose::finalAlpha) motion.duration=0;
 }

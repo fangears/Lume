@@ -10,6 +10,7 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace lume {
 namespace {
@@ -17,6 +18,7 @@ constexpr UINT filesChanged=WM_APP+4, filesReady=WM_APP+5, tray=WM_APP+6;
 constexpr UINT spaceChanged=WM_APP+7,barChanged=WM_APP+8,trayInvalidated=WM_APP+16;
 constexpr UINT barShown=WM_APP+18;
 constexpr UINT windowIconsReady=WM_APP+25;
+constexpr UINT statusChanged=WM_APP+29;
 // 首帧后的 1.2、3.6、9 秒。给系统外壳和其他桌面工具留出交接时间，不常驻轮询。
 constexpr UINT startupSideDelays[]{1200,2400,5400};
 constexpr UINT startupScanDelays[]{400,1200,3000};
@@ -168,6 +170,7 @@ App::~App() {
     ReleaseShell();
     if (taskMenu_.worker.joinable()) taskMenu_.worker.join();
     trayService_.Stop();
+    statusService_.Stop();
     if (drag_.source) EndDrag(true);
     if (input_.worker.joinable()) {
         input_.canceled=true;
@@ -336,6 +339,7 @@ void App::CheckStartup() {
         railKey_=false;
     }
     preparing_=Preparing::Ready;
+    SyncStatus();
     // 升级重启时，前一个实例的异步还原和外壳重算可能晚于首帧。仅在交接期补查。
     const bool sideRequested=model_.stageMode &&
         std::ranges::any_of(model_.stageDisplays,[&](const auto& d){return d.key && !model_.useFullWidth.contains(d.key);});
@@ -346,10 +350,6 @@ void App::CheckStartup() {
     RefreshWindows();
     AutoRails();
     renderMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-    if (model_.showMenuBar) {
-        UpdateWindow(bar_.hwnd);
-        SetTimer(board_.hwnd,TrayStart,100,nullptr);
-    }
     if (model_.showDock) UpdateWindow(dock_.hwnd);
     firstPaint_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
     if (launch_!=Startup::Normal) PostMessageW(board_.hwnd,openSettings,launch_!=Startup::Settings,0);
@@ -365,6 +365,7 @@ void App::ApplyVisibility() {
         NotifyProblem(L"未能安全接管任务栏，已保留系统任务栏。可在设置中重试。");
     }
     model_.systemHidden=shell_.TaskbarHidden();
+    SyncStatus();
 }
 
 void App::ApplyShell(BarSpace::Update update) {
@@ -526,25 +527,50 @@ void App::SetBarRunning(bool dock,bool enabled) {
     if (dock) {
         if (enabled) LoadPinIcons();
         else {taskMenu_.canceled=true;StackDownloads(false);HideDock(dock_);SyncTabs({});}
-    } else if (enabled) {
-        UpdateBattery(BatteryState::Read());
-        SetTimer(board_.hwnd,TrayStart,100,nullptr);
-    } else {
+    }
+    SyncStatus();
+    if (!model_.showDock && !model_.showMenuBar) reveal_.Restore();
+}
+
+void App::SyncStatus() {
+    if (closing_ || preparing_!=Preparing::Ready || !bar_.hwnd) return;
+    const auto next=model_.showMenuBar?StatusLocation::Top:
+        model_.StatusAtDock()?StatusLocation::Bottom:StatusLocation::Hidden;
+    if (statusLocation_==next) return;
+    const auto previous=std::exchange(statusLocation_,next);
+    if (previous!=StatusLocation::Hidden) {
         Calendar(false);
         Control(false);
         TrayPanel(false);
+        bar_.pointer.pressed=-1;
         SetHot(bar_,-1);
-        rightPress_={};
+        if (rightPress_.surface==&bar_ || rightPress_.surface==&trayPanel_) rightPress_={};
+        ShowWindow(bar_.hwnd,SW_HIDE);
+        lastTrayId_=0;
+        trayDouble_=false;
+        bluetoothMenu_.Cancel();
+    }
+    if (previous==StatusLocation::Bottom) {
+        statusService_.Stop();
+        model_.status={};
+    }
+    if (next==StatusLocation::Hidden) {
         KillTimer(board_.hwnd,TrayStart);
         KillTimer(board_.hwnd,TrayRefresh);
-        trayScheduled_=false;
-        bluetoothMenu_.Cancel();
+        trayScheduled_=trayPending_=false;
+        pendingBattery_.reset();
         trayService_.Stop();
+        for (const auto& item:model_.trayItems) if (item.icon) fonts_.icons.erase(item.icon);
         model_.trayItems.clear();
         trayRead_=0;
+    } else {
+        // 迁移时保留已有托盘快照和订阅，避免窗口切换时图标短暂消失。
+        if (previous==StatusLocation::Hidden) SetTimer(board_.hwnd,TrayStart,100,nullptr);
+        else if (trayPending_) UpdateTray();
+        if (next==StatusLocation::Bottom) statusService_.Start(board_.hwnd,statusChanged);
+        UpdateBattery(BatteryState::Read());
     }
-    if (!model_.showDock && !model_.showMenuBar) reveal_.Restore();
-    if (!dock) ClockTick();
+    ClockTick();
 }
 
 void App::UpdateStageSpace() {
@@ -1103,9 +1129,30 @@ void App::Save() {
 
 void App::ScheduleTray() {
     // 同一次应用启动会连续创建窗口和图标，稍候等外壳排好位置再读取，最多每 2.5 秒一次。
-    if (closing_ || !model_.showMenuBar || trayScheduled_) return;
+    if (closing_ || !model_.HasStatus() || trayScheduled_) return;
     const auto age=GetTickCount64()-trayRead_;
     trayScheduled_=SetTimer(board_.hwnd,TrayRefresh,age<2200?static_cast<UINT>(2500-age):300,nullptr)!=0;
+}
+
+void App::RefreshIndicator(Action action) {
+    for (Surface* surface:{&bar_,&trayPanel_}) {
+        if (!IsWindowVisible(surface->hwnd)) continue;
+        auto& buttons=surface->layout.buttons;
+        const auto item=std::ranges::find(buttons,action,&Button::action);
+        if (item==buttons.end()) continue;
+        const int index=int(item-buttons.begin());
+        item->tip=model_.StatusTip(action);
+        RedrawButton(*surface,index);
+        if (surface->pointer.hot==index && IsWindowVisible(tip_)) Timer(TipDelay);
+    }
+}
+
+void App::UpdateStatus(SystemStatus next) {
+    if (closing_ || !model_.StatusAtDock() || model_.status==next) return;
+    const auto before=std::exchange(model_.status,next);
+    if (before.network!=next.network || before.bars!=next.bars) RefreshIndicator(Action::Network);
+    if (before.bluetooth!=next.bluetooth) RefreshIndicator(Action::Bluetooth);
+    if (before.volume!=next.volume || before.muted!=next.muted) RefreshIndicator(Action::Volume);
 }
 
 void App::UpdateBattery(BatteryState next) {
@@ -1119,19 +1166,16 @@ void App::UpdateBattery(BatteryState next) {
             trayPending_=true;
             return;
         }
+        const auto width=model_.DockWidth();
         model_.battery=next;
         if (IsWindowVisible(bar_.hwnd)) Position(bar_,model_.MenuBar());
+        if (width!=model_.DockWidth() && IsWindowVisible(dock_.hwnd)) PlaceDock(dock_,model_.Dock(),true);
         if (IsWindowVisible(trayPanel_.hwnd)) TrayPanel(true,trayPanel_.layout.offset);
         return;
     }
     // 百分比和充电状态不会改变宽度，无需重算托盘或中断按下状态。
     model_.battery=next;
-    auto& buttons=bar_.layout.buttons;
-    const auto item=std::ranges::find(buttons,Action::Battery,&Button::action);
-    if (item==buttons.end()) return;
-    item->tip=model_.BatteryTip();
-    RedrawButton(bar_,int(item-buttons.begin()));
-    if (bar_.pointer.hot==item-buttons.begin() && IsWindowVisible(tip_)) Timer(TipDelay);
+    RefreshIndicator(Action::Battery);
 }
 
 void App::ClockTick() {
@@ -1139,11 +1183,11 @@ void App::ClockTick() {
     GetLocalTime(&time);
     const auto& buttons=bar_.layout.buttons;
     const auto clock=std::ranges::find(buttons,Action::Clock,&Button::action);
-    if (model_.showMenuBar && clock!=buttons.end()) {
+    if (model_.HasStatus() && clock!=buttons.end()) {
         RedrawButton(bar_,int(clock-buttons.begin()));
     }
     if (calendar_.hwnd && IsWindowVisible(calendar_.hwnd)) InvalidateRect(calendar_.hwnd,nullptr,FALSE);
-    if (model_.showMenuBar || model_.autoUpdate)
+    if (model_.HasStatus() || model_.autoUpdate)
         SetTimer(board_.hwnd,TimeChanged,(60-time.wSecond)*1000-time.wMilliseconds+40,nullptr);
     else KillTimer(board_.hwnd,TimeChanged);
 }
@@ -1233,13 +1277,13 @@ void App::Timer(UINT_PTR timer) {
         RefreshWindows(false);
         break;
     case TrayStart:
-        if (!model_.showMenuBar) break;
+        if (!model_.HasStatus()) break;
         trayRead_=GetTickCount64();
         trayService_.Start(board_.hwnd,trayChanged,trayInvalidated);
         break;
     case TrayRefresh:
         trayScheduled_=false;
-        if (!model_.showMenuBar) break;
+        if (!model_.HasStatus()) break;
         ++trayReloads_;
         trayRead_=GetTickCount64();
         trayService_.Refresh();
@@ -1270,7 +1314,8 @@ void App::Timer(UINT_PTR timer) {
     case GlassRefresh: RefreshGlass();break;
     case TimeChanged:
         // 和分钟变化共用一次唤醒，兼容不发电量通知的驱动。
-        if (model_.showMenuBar) UpdateBattery(BatteryState::Read());
+        if (model_.HasStatus()) UpdateBattery(BatteryState::Read());
+        if (model_.StatusAtDock()) statusService_.Refresh();
         ClockTick();
         if (Clock::now()-started_<std::chrono::seconds(30)) break;
         [[fallthrough]];
@@ -1370,7 +1415,7 @@ void App::Timer(UINT_PTR timer) {
                     return true;
                 }
             }
-            if (TraySurface(s.view) || s.view==View::Board) pt.y+=pos.bottom-pos.top+6;
+            if ((TraySurface(s.view) && !model_.StatusAtDock()) || s.view==View::Board) pt.y+=pos.bottom-pos.top+6;
             else pt.y-=MulDiv(36,s.Scale(dpi_),96);
             SendMessageW(tip_,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&t));
             SendMessageW(tip_,TTM_TRACKPOSITION,0,MAKELPARAM(pt.x,pt.y));
@@ -1670,7 +1715,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (TraySurface(s.view)) {
             lastTrayId_=0;
             trayDouble_=false;
-            s.pointer.pressed=-1;
+            const auto pressed=std::exchange(s.pointer.pressed,-1);
+            RedrawButton(s,pressed);
             if (trayPending_) UpdateTray();
         }
         break;
@@ -1844,12 +1890,16 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         else if (w==2) Rail(!AnyRail());
         return 0;
     case WM_TIMECHANGE: if (s.view==View::Board) ClockTick(); break;
+    case WM_DEVICECHANGE:
+        if (s.view==View::Board && !closing_) statusService_.Refresh(true);
+        break;
     case WM_POWERBROADCAST:
         if (s.view==View::Board && !closing_ && (w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND)) {
             clock_.InvalidateDisplays();
+            statusService_.Refresh(true);
             SetTimer(board_.hwnd,ShellRefresh,500,nullptr);
         }
-        if (s.view==View::Board && model_.showMenuBar && !closing_ &&
+        if (s.view==View::Board && model_.HasStatus() && !closing_ &&
             (w==PBT_POWERSETTINGCHANGE || w==PBT_APMPOWERSTATUSCHANGE ||
              w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND))
             UpdateBattery(BatteryState::Read());
@@ -1908,6 +1958,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (refreshGlass_) {refreshGlass_=false;RefreshGlass();}
         return 0;
     case trayInvalidated: ScheduleTray();return 0;
+    case statusChanged: if (&s==&board_) UpdateStatus(statusService_.Snapshot());return 0;
     case trayChanged:
         if (w==1) {++trayMisses_;ScheduleTray();}
         else UpdateTray();

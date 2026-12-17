@@ -52,6 +52,7 @@ std::vector<TrayItem> currentIcons() {
 int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     const bool control=panel==1;
     const bool previewPanel=panel==13 || panel==14;
+    const bool status=panel>=15 && panel<=19,overview=panel==18;
     constexpr BatteryState power[]={{74},{48,true,true},{100,true},{62,false,false,true},{8}};
     const bool batteries=panel==11,barOnly=batteries || panel==6;
     Model m;
@@ -135,6 +136,34 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
             m.trayItems.push_back(std::move(item));
         }
     }
+    if (status) {
+        m.showMenuBar=false;
+        m.barHeight=0;
+        m.width=overview?1120:panel==19?(narrow?380:608):narrow?824:1080;
+        m.height=overview?436:panel==19?132:62;
+        m.dockBottom=m.height+68;
+        m.dockStyle=panel==16?DockStyle::Opaque:panel==17?DockStyle::Transparent:DockStyle::Frosted;
+        m.battery={76,true,true};
+        m.status={Connection::Wireless,4,Bluetooth::On,62,false};
+        if (panel==16) {
+            m.status={Connection::Offline,-1,Bluetooth::Off,18,true};
+            m.battery={18};
+        }
+        if (overview) {
+            apps.clear();
+            for (int i=0;i<3;++i) {
+                app(L"概览",chart,main);
+                app(L"备忘录",notes,main);
+                app(L"照片",picture,main);
+            }
+            for (auto& window:apps) window.isMinimized=window.stageParked=true;
+        }
+        if (panel==19) for (auto icon:{chart,notes,picture,player}) {
+            TrayItem item{};
+            item.icon=icon.get();
+            m.trayItems.push_back(std::move(item));
+        }
+    }
     m.SetWindows(std::move(apps));
     if (panel==12 && m.Rail(true,main,m.height).count!=4) return 8;
     m.MoveDockItem(0,{0,true});
@@ -172,7 +201,8 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         m.width=narrow?283:621;
     }
     if (batteries) m.width=narrow?214:520;
-    int w=MulDiv(m.width,dpi,96),h=MulDiv(barOnly?28:m.height+96,dpi,96);
+    const int top=MulDiv(m.barHeight,dpi,96);
+    int w=MulDiv(m.width,dpi,96),h=MulDiv(barOnly?28:m.height+68+m.barHeight,dpi,96);
     if (batteries) h*=static_cast<int>(std::size(power));
     BITMAPINFO info{};
     info.bmiHeader={sizeof(BITMAPINFOHEADER),w,-h,1,32,BI_RGB};
@@ -187,7 +217,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     DockGlass glass;
     StageView stage;
     DockPalette palette;
-    palette.dark=panel==9 || panel==14;
+    palette.dark=panel==9 || panel==14 || panel==16;
     const int step=MulDiv(7,dpi,96),rows=barOnly?0:(h+step-1)/step,columns=(w+step-1)/step;
     std::vector<Pixel> colors;
     for (int y=0;y<rows;++y) for(int x=0;x<columns;++x) {
@@ -199,11 +229,11 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
     auto draw=[&](View view,Layout layout,int hot=-1) {
         auto r=layout.bounds.pixels(dpi);
         if (view==View::Dock) {
-            glass.DrawTo(dc,{r.left,r.top+MulDiv(28,dpi,96)},dpi,m,layout,{hot},palette);
+            glass.DrawTo(dc,{r.left,r.top+top},dpi,m,layout,{hot},palette);
             return;
         }
         if (view==View::Rail) {
-            POINT at{r.left,r.top+MulDiv(28,dpi,96)};
+            POINT at{r.left,r.top+top};
             // 先构建侧栏遮罩与预览坐标，再将每扇示例窗口填到自己的位置，最后叠上角标。
             auto state=SaveDC(dc);
             IntersectClipRect(dc,0,0,0,0);
@@ -223,15 +253,15 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
             return;
         }
         int state=SaveDC(dc);
-        SetViewportOrgEx(dc,r.left,r.top+MulDiv(28,dpi,96),nullptr);
+        SetViewportOrgEx(dc,r.left,r.top+top,nullptr);
         IntersectClipRect(dc,0,0,r.right-r.left,r.bottom-r.top);
-        PaintContent(dc,dpi,view,m,layout,{hot},logo.get(),fonts,&palette,{r.left,r.top+MulDiv(28,dpi,96)});
+        PaintContent(dc,dpi,view,m,layout,{hot},logo.get(),fonts,&palette,{r.left,r.top+top});
         RestoreDC(dc,state);
     };
     if (batteries) {
         int y=0;
-        for (const auto& status:power) {
-            m.battery=status;
+        for (const auto& battery:power) {
+            m.battery=battery;
             const int state=SaveDC(dc);
             SetViewportOrgEx(dc,0,y,nullptr);
             PaintContent(dc,dpi,View::MenuBar,m,m.MenuBar(),{},logo.get(),fonts);
@@ -240,7 +270,11 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         }
     } else draw(View::MenuBar,m.MenuBar());
     if (m.overlay) draw(View::Board,m.Board());
-    if (!barOnly && !previewPanel) {
+    if (overview) {
+        draw(View::Rail,m.Rail(true,main,m.height,3));
+        draw(View::Calendar,CalendarPanel(m));
+    } else if (panel==19) draw(View::TrayPanel,m.TrayPanel());
+    else if (!barOnly && !previewPanel && !status) {
         for (auto& zone:m.Zones()) draw(View::Zone,zone);
         draw(View::Rail,m.Rail(panel!=10 || !narrow,main,m.height));
     }
@@ -254,7 +288,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
         const int index=int(appButton-dock.buttons.begin());
         const auto zoom=m.Dock(1.,index);
         const auto r=zoom.bounds.pixels(dpi);
-        if (!PreviewSample{}.Draw(dc,{r.left,r.top+MulDiv(28,dpi,96)},dpi,m,zoom,index,palette,fonts)) return 11;
+        if (!PreviewSample{}.Draw(dc,{r.left,r.top+top},dpi,m,zoom,index,palette,fonts)) return 11;
     } else if (!barOnly) draw(View::Dock,m.Dock(hover?1:0,target),hover?target:-1);
     if (control) draw(View::Control,m.Control());
     if (panel==4) draw(View::Calendar,CalendarPanel(m));

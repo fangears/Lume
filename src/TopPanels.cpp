@@ -20,8 +20,9 @@ Box scaled(Box r,int size) {
 
 Layout panel(const Model& m,size_t capacity) {
     Layout l;
-    const int size=std::max(1,std::min({side,m.width-20,m.height-16}));
-    l.bounds={std::max(0,m.width-10-size),8,size,size};
+    const int height=m.PanelHeight();
+    const int size=std::max(1,std::min({side,m.width-20,height-16}));
+    l.bounds={std::max(0,m.width-10-size),m.StatusAtDock()?std::max(0,height-8-size):8,size,size};
     l.buttons.reserve(capacity);
     return l;
 }

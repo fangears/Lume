@@ -31,11 +31,11 @@ struct DockCapacity {
     std::vector<int> previews;
 };
 DockCapacity fit(const Model& model,int reveal=-1) {
-    const int width=model.width,regular=model.DockCount();
+    const int width=model.DockWidth(),regular=model.DockCount();
     const int count=regular+int(model.minimized.size());
     const int fixed=(width>=460?5:4)-int(!model.missionPinned);
     const int preferred=width>=580?54:42;
-    const int margin=std::min(width/5,preferred*2+8);
+    const int margin=std::min({width/5,preferred*2+8,std::max(0,width-150)});
     const int space=width-margin-20-2*dockDivider-(model.minimized.empty()?0:dockDivider);
     const int normal=preferred-4;
     DockCapacity result;
@@ -151,6 +151,7 @@ void Model::UpdatePrimaryDock() {
     primaryDock_=displays.empty()?nullptr:displays.front();
     dockScreensApplied_=dockScreens;
     dockDesktopsApplied_=dockDesktops;
+    dockVisibleApplied_=showDock;
     dockApps.clear();
     minimized.clear();
     explorer=-1;
@@ -299,10 +300,12 @@ Layout Model::Dock(double magnify,double peak) {
     Layout out;
     if (!showDock) return out;
     if (primaryDock_!=(displays.empty()?nullptr:displays.front()) ||
-        dockScreensApplied_!=dockScreens || dockDesktopsApplied_!=dockDesktops) UpdatePrimaryDock();
+        dockScreensApplied_!=dockScreens || dockDesktopsApplied_!=dockDesktops || dockVisibleApplied_!=showDock)
+        UpdatePrimaryDock();
     const int regular=DockCount();
     const int count=regular+static_cast<int>(minimized.size());
-    const bool large=width>=460;
+    const int available=DockWidth();
+    const bool large=available>=460;
     const auto page=fit(*this);
     const auto size=page.size,show=page.visible;
     const bool arrows=page.last>0;
@@ -347,8 +350,12 @@ Layout Model::Dock(double magnify,double peak) {
     x+=dockDivider;
     if (large) add(Action::Downloads,L"下载  ·  单击查看最近项目，右键打开文件夹");
     add(Action::Trash,L"回收站");
-    out.bounds={(width-x-10)/2,bottom-65,x+10,60};
-    DockMotion::Prepare(out,width,dockMagnify?magnify:0.,peak,dockZoom);
+    // 应用不多时仍然以整块屏幕为中心。拥挤时向左让出系统区和放大所需的空间。
+    const int w=x+10;
+    const int wing=std::min(48,std::max(0,(available-w)/2));
+    const int left=std::max(0,std::min((width-w)/2,available-w-wing));
+    out.bounds={left,bottom-65,w,60};
+    DockMotion::Prepare(out,available,dockMagnify?magnify:0.,peak,dockZoom);
     return out;
 }
 

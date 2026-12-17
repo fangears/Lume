@@ -1,5 +1,6 @@
 #pragma once
 #include "Services/Battery.h"
+#include "Services/SystemStatus.h"
 #include "MissionKey.h"
 #include "Services/DesktopService.h"
 #include "Services/DockTarget.h"
@@ -7,6 +8,7 @@
 #include "Services/StageManager.h"
 #include "Services/StageSpace.h"
 #include "Services/TrayService.h"
+#include <algorithm>
 #include <array>
 #include <map>
 #include <set>
@@ -27,7 +29,8 @@ constexpr bool TraySurface(View view) {return view==View::MenuBar || view==View:
 enum class Action { None, File, Directory, Downloads, Rail, Close, Switch, LaunchPin, DockGap, RestoreWindow,
                     Previous, Next, Menu, NewZone, Arrange, Fold, Move, Resize,
                     Start, Clock, Desktop, Trash, Windows, Control, Settings, Stage, StageDisplays, SystemBar, ZoneVisibility,
-                    Overview, Mission, ShowDesktop, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today, Tray, TrayMore, Battery };
+                    Overview, Mission, ShowDesktop, Exit, RecentFile, DownloadsFolder, CalendarDay, MonthBack, MonthNext, Today,
+                    Tray, TrayMore, Battery, Bluetooth, Network, Volume };
 
 struct Box {
     int x{}, y{}, w{}, h{};
@@ -120,6 +123,10 @@ struct Model {
     bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{true};
     bool showDock{true},showMenuBar{true},autoZones{true};
     bool HideNativeTaskbar() const {return showDock && hideTaskbar;}
+    bool StatusAtDock() const {return !showMenuBar && HideNativeTaskbar();}
+    bool HasStatus() const {return showMenuBar || StatusAtDock();}
+    int DockWidth() const;
+    int PanelHeight() const {return StatusAtDock()?std::min(height,(dockBottom?dockBottom:height)-65):height;}
     bool overlay{}, systemHidden{}, stageMode{true};
     bool dockScreens{true},dockDesktops{true},dockMagnify{true};
     DockStyle dockStyle{DockStyle::Frosted};
@@ -133,6 +140,7 @@ struct Model {
     ZoneStyle zoneStyle{ZoneStyle::Frosted};
     SYSTEMTIME calendarDate{};
     BatteryState battery;
+    SystemStatus status;
     std::vector<TrayItem> trayItems;
     std::wstring selectedFile;
     std::wstring desktopName{L"当前桌面"};
@@ -201,6 +209,7 @@ struct Model {
     bool AddPin(DockTarget target);
     bool PinWindow(const WindowItem& item);
     std::wstring BatteryTip() const;
+    std::wstring StatusTip(Action action) const;
     Layout MenuBar() const;
     Layout TrayPanel(int row=0) const;
     int TrayWindow(int item) const;
@@ -227,7 +236,7 @@ private:
     void ResetZones();
     HMONITOR primaryDock_{};
     void UpdatePrimaryDock();
-    bool dockScreensApplied_{true},dockDesktopsApplied_{true};
+    bool dockScreensApplied_{true},dockDesktopsApplied_{true},dockVisibleApplied_{true};
     bool DockIncludes(int index) const;
     struct StageCard {
         int index{},members{1};

@@ -153,11 +153,12 @@ struct PanelTest {
         RECT r{};
         GetWindowRect(surface.hwnd,&r);
         if (app.animations_) {
-            expect(surface.appear.duration && r.top<=surface.resting.y);
+            const bool bottom=app.model_.StatusAtDock();
+            expect(surface.appear.duration && (bottom?r.top>=surface.resting.y:r.top<=surface.resting.y));
             app.AdvancePanel(surface,surface.appear.began+65ms);
             RECT during{};
             GetWindowRect(surface.hwnd,&during);
-            expect(during.top>=r.top && during.top<=surface.resting.y);
+            expect(during.top>=std::min(r.top,surface.resting.y) && during.top<=std::max(r.top,surface.resting.y));
             app.AdvancePanel(surface,surface.appear.began+170ms);
         }
         BYTE alpha{};
@@ -685,6 +686,55 @@ struct PanelTest {
         app.UpdateBattery({});
         expect(!app.dirty_ && !app.Animating());
     }
+    void systemButtons() {
+        auto& m=app.model_;
+        auto& bar=app.bar_;
+        auto& tray=app.trayPanel_;
+        m.showMenuBar=false;
+        m.battery={82};
+        m.status={Connection::Wireless,3,Bluetooth::On,41,false};
+        for (int width:{960,540,324}) {
+            m.width=width;
+            app.Position(bar,m.MenuBar(),true);
+            click(bar,Action::Clock);
+            settled(app.calendar_);
+            expect(app.calendar_.layout.bounds.bottom()<bar.layout.bounds.y);
+            app.Calendar(false);
+            click(bar,Action::TrayMore);
+            expect(IsWindowVisible(tray.hwnd) && tray.layout.bounds.bottom()<bar.layout.bounds.y);
+            click(tray,Action::Control);
+            settled(app.control_);
+            expect(!IsWindowVisible(tray.hwnd) && app.control_.layout.bounds.bottom()<bar.layout.bounds.y);
+            app.Control(false);
+            for (auto [action,path]:{std::pair{Action::Bluetooth,L"ms-settings:bluetooth"},
+                std::pair{Action::Network,L"ms-settings:network-status"},std::pair{Action::Volume,L"ms-settings:sound"},
+                std::pair{Action::Battery,L"ms-settings:powersleep"}}) {
+                const bool folded=width==324;
+                if (folded) click(bar,Action::TrayMore);
+                auto& target=folded?tray:bar;
+                auto& buttons=target.layout.buttons;
+                const auto button=std::ranges::find(buttons,action,&Button::action);
+                expect(button!=buttons.end());
+                const auto r=button->box.pixels(app.dpi_);
+                const auto pos=MAKELPARAM((r.left+r.right)/2,(r.top+r.bottom)/2);
+                launched.clear();
+                app.Dispatch(target,WM_LBUTTONDOWN,MK_LBUTTON,pos);
+                const auto oldTip=button->tip;
+                app.UpdateStatus(m.status.muted?SystemStatus{Connection::Wireless,4,Bluetooth::On,34,false}:
+                    SystemStatus{Connection::Offline,-1,Bluetooth::Off,34,true});
+                app.UpdateBattery({m.battery.percent==20?82:20});
+                expect(button->tip!=oldTip && target.pointer.pressed==button-buttons.begin());
+                app.Dispatch(target,WM_LBUTTONUP,0,pos);
+                expect(launched==path && !IsWindowVisible(tray.hwnd));
+            }
+        }
+        m.width=960;
+        m.battery={};
+        m.status={};
+        m.showMenuBar=true;
+        app.Position(bar,m.MenuBar(),true);
+        launched.clear();
+    }
     void rejectedSettingsGestures() {
         auto& bar=app.bar_;
         const auto at=blankPoint();
@@ -720,6 +770,7 @@ struct PanelTest {
     void run() {
         auto& bar=app.bar_;auto& calendar=app.calendar_;auto& panel=app.control_;
         battery();
+        systemButtons();
         using Tap=App::DesktopTap;
         constexpr auto held=static_cast<SHORT>(0x8000);
         expect(Tap::Recent(245,230,held,false,false,0));

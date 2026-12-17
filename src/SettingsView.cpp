@@ -93,7 +93,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
     if (page==Page::Zones) hero.h=height>=590?92:height>=552?68:56;
     const bool shortDock=page==Page::Dock && height<648;
-    if (page==Page::Dock && hero.h) hero.h=std::clamp(height-(shortDock?523:551),66,96);
+    if (page==Page::Dock && hero.h) hero.h=std::clamp(height-(shortDock?537:565),52,96);
     const bool compact=page==Page::Dock || page==Page::Mission;
     const int gap=height>=420 && !compact?22:14;
     const int padding=compact || page==Page::Updates?12:
@@ -124,7 +124,8 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     if (page==Page::Dock) {
         group(L"桌面栏");
         row(Option::Dock,L"显示底部程序坞",L"关闭后恢复系统任务栏。",m.showDock);
-        row(Option::MenuBar,L"显示顶部状态栏",{},m.showMenuBar);
+        row(Option::MenuBar,L"显示顶部状态栏",m.HideNativeTaskbar()?L"关闭后，系统信息移到程序坞右侧。":
+            L"关闭后，可在系统任务栏查看时间和设备状态。",m.showMenuBar);
         row(Option::SystemBar,L"隐藏系统任务栏",{},m.HideNativeTaskbar(),m.showDock);
         group(L"程序坞与状态栏");
         // 背景选项和放大倍率共用左右边界，倍率开关保留独立命中区。

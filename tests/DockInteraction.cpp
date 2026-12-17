@@ -833,6 +833,7 @@ struct PanelTest {
         app.palette_.transparent=false;
         verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
         verify(app.Create(dock,L"Lume.DockCheck.Dock",L""));
+        verify(app.Create(app.bar_,L"Lume.DockCheck.Bar",L""));
         std::vector<WindowItem> windows;
         for (int i=0;i<4;++i) {
             auto& w=windows.emplace_back();
@@ -864,6 +865,55 @@ struct PanelTest {
         app.HideDock(dock);
         verify(!IsWindowVisible(app.leftEdge_.hwnd) && !IsWindowVisible(app.rightEdge_.hwnd));
         app.PlaceDock(dock,m.Dock(),true);
+    }
+    void statusArea(int dpi) {
+        setup(dpi);
+        auto& bar=app.bar_;
+        m.dockBottom=480;
+        m.height=412;
+        app.work_.bottom=app.dockBounds_.top;
+        m.barHeight=0;
+        app.SetBarRunning(false,false);
+        verify(m.StatusAtDock() && app.statusLocation_==App::StatusLocation::Bottom);
+        app.UpdateBattery({72,true,true});
+        app.Render(true);
+        for (auto style:{DockStyle::Frosted,DockStyle::Opaque,DockStyle::Transparent}) {
+            m.dockStyle=style;
+            app.Render(true);
+            RECT area{},edge{},base{};
+            verify(IsWindowVisible(bar.hwnd) && IsWindowVisible(dock.hwnd));
+            verify(GetWindowRect(bar.hwnd,&area) && GetWindowRect(app.rightEdge_.hwnd,&edge));
+            verify(GetWindowRect(dock.hwnd,&base) && base.right<=area.left && edge.right<=area.left);
+            verify(area.top>=app.dockBounds_.top && area.bottom<=app.dockBounds_.bottom &&
+                   area.right<=app.dockBounds_.right && area.right>=app.dockBounds_.right-MulDiv(11,dpi,96));
+            for (const auto& button:bar.layout.buttons) {
+                auto point=at(button.box,dpi);
+                verify(app.IndexAt(bar,point)==&button-bar.layout.buttons.data());
+                verify(ClientToScreen(bar.hwnd,&point) && WindowFromPoint(point)==bar.hwnd);
+            }
+            auto zoom=m.Dock(1.,double(dock.layout.buttons.size()-1));
+            verify(zoom.bounds.pixels(dpi).right<area.left);
+        }
+        app.HideDock(dock);
+        verify(!IsWindowVisible(bar.hwnd) && !IsWindowVisible(app.rightEdge_.hwnd));
+        app.Render(true);
+        verify(IsWindowVisible(bar.hwnd));
+        app.UpdateBattery({});
+        verify(bar.layout==m.MenuBar() && dock.layout==m.Dock());
+        const auto right=bar.layout.bounds.x;
+        app.UpdateBattery({100,true});
+        verify(bar.layout.bounds.x<right && dock.layout==m.Dock());
+        app.SetBarRunning(false,true);
+        verify(!IsWindowVisible(bar.hwnd) && app.statusLocation_==App::StatusLocation::Top);
+        m.barHeight=28;
+        app.menuBounds_={0,0,app.work_.right,MulDiv(28,dpi,96)};
+        app.Render(true);
+        RECT top{};
+        verify(IsWindowVisible(bar.hwnd) && GetWindowRect(bar.hwnd,&top) && EqualRect(&top,&app.menuBounds_));
+        verify(m.DockWidth()==m.width);
+        app.SetBarRunning(false,false);
+        app.SetBarRunning(true,false);
+        verify(app.statusLocation_==App::StatusLocation::Hidden && !m.HasStatus() && !IsWindowVisible(bar.hwnd));
     }
     void missionButton() {
         setup(120);
@@ -1431,6 +1481,7 @@ int wmain(int argc,wchar_t** argv) {
             PanelTest{}.minimizedPreview();
             for (int dpi:{96,120,144,192}) PanelTest{}.minimizedTiles(dpi);
             std::puts("dock: five minimized windows, zoom, hit testing, clipping, paging and cleanup at four scales");
+            for (int dpi:{96,120,144,192}) PanelTest{}.statusArea(dpi);
             PanelTest{}.missionButton();
             checkMonitorFocus();
             PanelTest{}.screenEdges();

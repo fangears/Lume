@@ -142,6 +142,7 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         add(Settings,L"设置…");
         add(Exit,L"退出微光并恢复系统桌面");
     } else if (s.view==View::MenuBar && action==Action::None) {
+        if (m.StatusAtDock()) add(Control,L"控制中心");
         add(Settings,L"设置…");
         if (m.stageMode) reserve();
     } else if (s.view==View::Dock && action==Action::RestoreWindow) {
@@ -249,10 +250,13 @@ std::vector<Entry> Build(const Model& m,const Selection& s) {
         add(RefreshTray,L"刷新后台图标");
         if (m.systemHidden) add(NativeTray,L"临时显示系统托盘");
         add(TaskbarSettings,L"系统托盘设置");
-    } else if (s.view==View::MenuBar && action==Action::Control) {
+    } else if (TraySurface(s.view) && action==Action::Control) {
         add(Control,L"打开控制中心");
-    } else if (s.view==View::MenuBar && action==Action::Battery && m.battery.Visible()) {
-        add(Open,L"电源和电池设置");
+    } else if (TraySurface(s.view)) {
+        if (action==Action::Battery && m.battery.Visible()) add(Open,L"电源和电池设置");
+        if (action==Action::Bluetooth) add(Open,L"蓝牙和设备设置");
+        if (action==Action::Network) add(Open,L"网络和互联网设置");
+        if (action==Action::Volume) add(Open,L"声音设置");
     }
     return rows;
 }

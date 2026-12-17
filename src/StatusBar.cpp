@@ -128,11 +128,49 @@ struct StatusPainter {
         }
         g.Restore(state);
     }
-    void clock(Box r) const {
+    void device(Box r,Action action,const SystemStatus& status) const {
+        wchar_t glyph[2]{};
+        bool off=false;
+        if (action==Action::Bluetooth) {
+            glyph[0]=L'\uE702';
+            off=status.bluetooth==Bluetooth::Missing || status.bluetooth==Bluetooth::Off;
+        } else if (action==Action::Volume) {
+            const int level=status.volume;
+            glyph[0]=status.muted?L'\uE74F':level<0?L'\uE767':level==0?L'\uE992':
+                     level<=33?L'\uE993':level<=66?L'\uE994':L'\uE995';
+        } else {
+            const int bars=status.bars;
+            glyph[0]=status.network==Connection::Wireless?
+                (bars<0 || bars>=4?L'\uE701':bars<=1?L'\uE872':bars==2?L'\uE873':L'\uE874'):
+                status.network==Connection::Ethernet?L'\uE839':L'\uE774';
+            off=status.network==Connection::Offline || status.network==Connection::Local;
+        }
+        static const bool fluent=FontFamily(L"Segoe Fluent Icons").IsAvailable();
+        text(r,glyph,18,fluent?L"Segoe Fluent Icons":L"Segoe MDL2 Assets");
+        if (off) {
+            const float x=r.x+r.w*.5f,y=r.y+r.h*.5f;
+            Pen under(opposite(),3.4f),line(ink(),1.5f);
+            for (auto pen:{&under,&line}) {
+                pen->SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+                g.DrawLine(pen,x-6.5f,y-7.f,x+6.5f,y+7.f);
+            }
+        }
+    }
+    void clock(Box r,bool bottom) const {
         SYSTEMTIME t{};
         GetLocalTime(&t);
         wchar_t date[32]{},time[8]{};
         swprintf_s(time,L"%02u:%02u",t.wHour,t.wMinute);
+        if (bottom) {
+            const bool twoLines=r.h>=40;
+            text({r.x,r.y-(twoLines?9:0),r.w,r.h},time,twoLines?15.f:13.f,L"Segoe UI Semibold");
+            if (twoLines) {
+                if (r.w>=76) swprintf_s(date,L"%u/%u/%u",t.wYear,t.wMonth,t.wDay);
+                else swprintf_s(date,L"%u/%u",t.wMonth,t.wDay);
+                text({r.x,r.y+10,r.w,r.h},date,12);
+            }
+            return;
+        }
         if (r.w>100) {
             swprintf_s(date,L"%u月%u日  周%lc",t.wMonth,t.wDay,L"日一二三四五六"[t.wDayOfWeek]);
             text({r.x+1,r.y,r.w-57,r.h},date,13,L"Microsoft YaHei UI");
@@ -156,7 +194,8 @@ struct StatusPainter {
         case Action::Tray: icon(r,m.TrayIcon(b.index),r.h>=34?22:18);break;
         case Action::Battery: battery(r,m.battery);break;
         case Action::TrayMore: case Action::Control: symbol(r,b.action,!m.showMenuBar);break;
-        case Action::Clock: clock(r);break;
+        case Action::Clock: clock(r,m.StatusAtDock());break;
+        case Action::Bluetooth: case Action::Network: case Action::Volume: device(r,b.action,m.status);break;
         default: break;
         }
     }
@@ -193,16 +232,24 @@ bool DockGlass::ComposeStatus(RECT bounds,int dpi,const Model& m,const Layout& l
     g.SetClip(Rect(left_,0,right_-left_,h_));
     configure(g,dpi);
     StatusPainter painter{g,fonts,style_==DockStyle::Transparent};
-    // 横跨亮暗不同的壁纸时，以各按钮下方的取样决定文字和托盘图标衬底。
+    // 顶栏横跨桌面，按按钮取色。紧邻的底部系统图标统一用同一组前景色。
     const auto band=glass::find(palette.bands,{bounds.left+w_/2,bounds.top+h_/2});
+    const auto brightness=[&](int x,int y) {
+        if (painter.clear && !band) return palette.dark?0u:255u;
+        const Pixel color=painter.clear?glass::sample(band,bounds.left+x,bounds.top+y):plate_[y*w_+x];
+        return (3*(color>>16&255)+6*(color>>8&255)+(color&255))*255/(10*std::max(1u,color>>24));
+    };
+    if (m.StatusAtDock()) {
+        unsigned total=0;
+        for (int i=1;i<8;++i) total+=brightness(w_*i/8,h_/2);
+        painter.light=total>7*137;
+    }
     for (int i=0;i<int(layout.buttons.size());++i) {
         const auto& b=layout.buttons[i];
         const auto r=b.box.pixels(dpi);
         if (r.right<=left_ || r.left>=right_) continue;
         const int x=std::clamp<int>((r.left+r.right)/2,0,w_-1),y=std::clamp<int>((r.top+r.bottom)/2,0,h_-1);
-        const Pixel color=painter.clear?glass::sample(band,bounds.left+x,bounds.top+y):plate_[y*w_+x];
-        painter.light=painter.clear && !band?!palette.dark:
-            3*(color>>16&255)+6*(color>>8&255)+(color&255)>((color>>24)*1210/255);
+        if (!m.StatusAtDock()) painter.light=brightness(x,y)>133;
         painter.draw(m,b,logo,pointer.hot==i,pointer.pressed==i);
     }
     return true;

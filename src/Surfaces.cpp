@@ -35,7 +35,7 @@ void App::Position(Surface& s,Layout layout,bool force) {
     RECT r=layout.bounds.pixels(dpi);
     const auto& container=s.band.screen?s.band.bounds:work_;
     OffsetRect(&r,container.left,container.top);
-    if (s.view==View::MenuBar && !IsRectEmpty(&menuBounds_)) r=menuBounds_;
+    if (s.view==View::MenuBar && model_.showMenuBar && !IsRectEmpty(&menuBounds_)) r=menuBounds_;
     const bool visible=IsWindowVisible(s.hwnd);
     if (s.view==View::Zone && (force || !visible)) zoneOpacity(s.hwnd,model_.zoneStyle,palette_);
     if (s.view==View::Control || s.view==View::Calendar) {
@@ -47,7 +47,8 @@ void App::Position(Surface& s,Layout layout,bool force) {
         }
         if (s.appear.duration) {
             const double value=s.appear.Value(Clock::now());
-            OffsetRect(&r,0,-PanelPose::Sample(value,dpi).lift);
+            const auto lift=PanelPose::Sample(value,dpi).lift;
+            OffsetRect(&r,0,model_.StatusAtDock()?lift:-lift);
         }
     }
     RECT old{};
@@ -170,15 +171,19 @@ void App::Render(bool layoutBoard) {
         HideDock(dock_);
         ShowWindow(bar_.hwnd,SW_HIDE);
     } else {
-        if (model_.showMenuBar && !IsRectEmpty(&menuBounds_)) {
-            Position(bar_,model_.MenuBar(),layoutBoard || dockDirty_);
+        const bool dock=model_.showDock && !IsRectEmpty(&dockBounds_) && !shell_.Peeking();
+        if ((model_.showMenuBar && !IsRectEmpty(&menuBounds_)) || (model_.StatusAtDock() && dock)) {
+            Position(bar_,model_.MenuBar(),layoutBoard || (model_.showMenuBar && dockDirty_));
             if (!IsWindowVisible(bar_.hwnd)) {
-                SetBarRunning(false,false);
-                NotifyProblem(L"顶部菜单栏无法显示，已暂停。可在设置中重试。");
-                SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);
+                if (model_.StatusAtDock()) FailDock();
+                else {
+                    SetBarRunning(false,false);
+                    NotifyProblem(L"顶部状态栏无法显示，已暂停。可在设置中重试。");
+                    SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);
+                }
             }
         } else ShowWindow(bar_.hwnd,SW_HIDE);
-        if (!model_.showDock || IsRectEmpty(&dockBounds_) || shell_.Peeking()) HideDock(dock_);
+        if (!dock || !model_.showDock) HideDock(dock_);
         else PlaceDock(dock_,model_.Dock(),layoutBoard || change);
     }
     if (stage_.Enabled()) EachRail([&](Surface& s){RenderRail(s,layoutBoard || previewsDirty_);});
