@@ -7,7 +7,7 @@ namespace lume {
 namespace {
 using Option=SettingsView::Option;
 using Page=SettingsView::Page;
-constexpr const wchar_t* names[]={L"程序坞与顶栏",L"台前调度",L"桌面分区",L"调度中心",L"启动与更新"};
+constexpr const wchar_t* names[]={L"程序坞与顶栏",L"台前调度",L"桌面分区",L"调度中心",L"智能体",L"启动与更新"};
 static_assert(std::size(names)==SettingsView::pageCount);
 constexpr int screenHeight=58;
 constexpr int appearanceHeight=56;
@@ -67,9 +67,46 @@ struct UpdateCard {
         detail={b.x+15,version.bottom(),b.w-30,button.y-version.bottom()};
     }
 };
+
+// 按实际显示字体折行。特别长的路径可纵向滚动查看，复制时仍是一条完整命令。
+std::vector<std::wstring> commandLines(std::wstring_view line,int span,int dpi) {
+    std::vector<std::wstring> lines;
+    FontCache fonts;
+    HDC dc=CreateCompatibleDC(nullptr);
+    const auto old=dc?SelectObject(dc,fonts.Get(MulDiv(13,dpi,96),false,false,false)):nullptr;
+    while (!line.empty()) {
+        const int n=static_cast<int>(std::min<size_t>(line.size(),256));
+        int fit{};
+        SIZE size{};
+        if (!old || !GetTextExtentExPointW(dc,line.data(),n,MulDiv(span-4,dpi,96),&fit,nullptr,&size) || fit<1)
+            fit=std::clamp(span/16,1,n);
+        if (size_t(fit)<line.size()) {
+            const auto split=line.substr(0,fit).find_last_of(L"\\ ");
+            if (split!=line.npos && split>=size_t(fit/2)) fit=int(split)+1;
+            if (IS_HIGH_SURROGATE(line[fit-1]) && IS_LOW_SURROGATE(line[fit])) fit+=fit==1?1:-1;
+        }
+        lines.emplace_back(line.substr(0,fit));
+        line.remove_prefix(fit);
+    }
+    if (old) SelectObject(dc,old);
+    if (dc) DeleteDC(dc);
+    return lines;
+}
+struct AgentCard {
+    Box button,before,command,after;
+    int height{};
+    explicit AgentCard(Box area,int lines) {
+        const int h=area.w>=480?46:66;
+        button={area.right()-140,area.y+14,124,34};
+        before={area.x+18,button.bottom()+8,area.w-36,h};
+        command={before.x,before.bottom()+8,before.w,18+std::max(1,lines)*21};
+        after={before.x,command.bottom()+8,before.w,h};
+        height=after.bottom()+15-area.y;
+    }
+};
 }
 
-void SettingsView::Arrange(const Model& m,int w,int h) {
+void SettingsView::Arrange(const Model& m,int w,int h,int dpi) {
     // 下载进度只影响绘制。避免重建相同的控件，也不打断用户按住的取消按钮。
     if (page==Page::Updates && width==w && height==h && rows.size()>=navCount && rows[int(page)].checked &&
         lastPhase_==UpdatePhase::Downloading && update.phase==lastPhase_ &&
@@ -96,7 +133,7 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     if (page==Page::Dock && hero.h) hero.h=std::clamp(height-(shortDock?537:565),52,96);
     const bool compact=page==Page::Dock || page==Page::Mission;
     const int gap=height>=420 && !compact?22:14;
-    const int padding=compact || page==Page::Updates?12:
+    const int padding=compact || page==Page::Updates || page==Page::Agent?12:
                       height>=420 && (page!=Page::Zones || height>=590)?26:12;
     if (page==Page::Updates) {
         const bool note=!update.detail.empty() && update.phase!=UpdatePhase::Downloading;
@@ -105,8 +142,11 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     }
     rows.clear();
     groups.clear();
+    // 低高度时缩小导航间距，给底部项目链接保留独立的点击区域。
+    const int navTop=std::clamp(height-295,70,92);
+    const int navStep=std::clamp((height-navTop-55)/pageCount,29,45);
     for (int i=0;i<pageCount;++i)
-        rows.push_back({{10,92+i*45,sidebar-20,40},Option::Navigate,i,names[i],{},i==int(page)});
+        rows.push_back({{10,navTop+i*navStep,sidebar-20,navStep-5},Option::Navigate,i,names[i],{},i==int(page)});
     rows.push_back({{10,height-52,sidebar-20,40},Option::Project,0,sidebar<180?L"GitHub 收藏":L"在 GitHub 收藏"});
     int y=hero.bottom()+(!hero.h?6:compact?12:22);
     auto group=[&](std::wstring title) {
@@ -232,6 +272,21 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         group(L"整理文件");
         row(Option::Manage,L"管理桌面分区",{},false);
         row(Option::NewZone,L"新建分区",{},false,m.zones.size()<64);
+    } else if (page==Page::Agent) {
+        agentLines=commandLines(agent.command,span-60,dpi);
+        const int lines=static_cast<int>(agentLines.size());
+        const int info=span>=500?128:164;
+        const int cardHeight=AgentCard(hero,lines).height;
+        const int spare=height-top-cardHeight-gap-groupTitleHeight-info-padding-16;
+        hero.h=spare>=64?std::min(spare,108):0;
+        y=hero.bottom()+(hero.h?16:6);
+        const Box card{left,y,span,cardHeight};
+        groups.push_back({card,{}});
+        rows.push_back({AgentCard(card,lines).button,Option::CopyAgentPrompt,0,L"复制提示词",{},false,!agent.command.empty()});
+        y=card.bottom();
+        group(L"使用与隐私");
+        groups.back().area.h=info;
+        y+=info;
     } else {
         const bool enabled=update.phase!=UpdatePhase::Applying;
         const auto action=updateAction(update);
@@ -295,7 +350,7 @@ bool SettingsView::Focus(int next) {
 namespace lume {
 namespace {
 using namespace Gdiplus;
-constexpr DWORD accents[]={0xff087aff,0xff8261ee,0xff0da585,0xff2875a8,0xff617796};
+constexpr DWORD accents[]={0xff087aff,0xff8261ee,0xff0da585,0xff2875a8,0xff5856d6,0xff617796};
 static_assert(std::size(accents)==SettingsView::pageCount);
 struct Caption {
     Box box;
@@ -397,9 +452,51 @@ struct Pencil {
             fill({x+1,y+1,7,6},1,ink);
             break;
         case 4:
+            line(x-7,y-5,x-2,y,ink,2.f);
+            line(x-2,y,x-7,y+5,ink,2.f);
+            line(x+1,y+5,x+7,y+5,ink,2.f);
+            break;
+        case 5:
             refreshArrow(x,y,6,1.8f);
             break;
         }
+    }
+    void agentCard(Box area,const SettingsView& view,bool dark,DWORD ink) {
+        using enum SettingsAgent::Feedback;
+        const auto& agent=view.agent;
+        const AgentCard card(area,int(view.agentLines.size()));
+        const bool error=agent.command.empty() || agent.feedback==Failed;
+        const DWORD warning=dark?0xffffbe75:0xffa14f08;
+        const auto title=agent.command.empty()?L"未能获取程序路径":error?L"复制失败，请重试":
+                         agent.feedback==Copied?L"已复制，可粘贴到对话中":L"发给智能体的提示词";
+        text({card.before.x,card.button.y,card.button.x-card.before.x-8,card.button.h},title,15,error?warning:ink,true);
+        captions.push_back({card.before,SettingsAgent::before,14,ink,false,false,DT_LEFT,true});
+        fill(card.command,8,dark?0xff20232c:0xfff0f5fc);
+        const DWORD code=dark?0xffadcfff:0xff174b85;
+        if (agent.command.empty()) {
+            text(card.command,L"请重新打开微光设置后重试。",13,warning,false,false,true);
+        } else {
+            int y=card.command.y+9;
+            for (const auto& part:view.agentLines) {
+                if (y>=view.height) break;
+                if (y+21>0) text({card.command.x+12,y,card.command.w-24,21},part,13,code);
+                y+=21;
+            }
+        }
+        captions.push_back({card.after,SettingsAgent::after,14,ink,false,false,DT_LEFT,true});
+    }
+    void agentInfo(Box area,bool dark,DWORD ink,DWORD muted,DWORD separator) {
+        const int h=area.h/2;
+        line(area.x+16,area.y+h,area.right()-16,area.y+h,separator);
+        auto note=[&](int y,const wchar_t* glyph,const wchar_t* title,const wchar_t* detail) {
+            const Box icon{area.x+16,y+(h-32)/2,32,32};
+            fill(icon,9,dark?0xff33435b:0xffeaf2ff);
+            text(icon,glyph,17,dark?0xffa2c8ff:0xff215ba7,false,true,true);
+            text({area.x+61,y+9,area.w-76,22},title,14,ink,true);
+            captions.push_back({{area.x+61,y+31,area.w-76,h-38},detail,12,muted,false,false,DT_LEFT,true});
+        };
+        note(area.y,L"\uE7F4",L"需要本机执行权限",L"把提示词和需求发给能在这台电脑运行命令的智能体。复制不会执行命令。");
+        note(area.y+h,L"\uE72E",L"只与可信的智能体分享",L"提示词含程序路径。查询结果可能包含桌面文件路径和窗口标题。");
     }
     void updateCard(Box area,const UpdateStatus& u,bool dark,DWORD ink,DWORD muted) {
         using enum UpdatePhase;
@@ -521,8 +618,8 @@ struct Pencil {
         GraphicsPath path;
         shape(path,area,15);
         g.SetClip(&path,CombineModeIntersect);
-        constexpr DWORD start[]={0xff286ac9,0xff6656bf,0xff087980,0xff23427a},
-                        end[]={0xff54daca,0xffd3a2eb,0xff78dab0,0xff26b4a7};
+        constexpr DWORD start[]={0xff286ac9,0xff6656bf,0xff087980,0xff23427a,0xff4e4bb1},
+                        end[]={0xff54daca,0xffd3a2eb,0xff78dab0,0xff26b4a7,0xff3eb6cf};
         LinearGradientBrush sky(Point(area.x-1,area.y-1),Point(area.right()+1,area.bottom()+1),Color(start[s]),Color(end[s]));
         g.FillPath(&sky,&path);
         auto wave=[&](int offset,DWORD color) {
@@ -562,6 +659,22 @@ struct Pencil {
             rim.SetLineJoin(LineJoinRound);
             g.FillPolygon(&cursor,arrow,7);
             g.DrawPolygon(&rim,arrow,7);
+        } else if (page==Page::Agent) {
+            const int h=std::min(70,area.h-16),t=y-h/2;
+            fill({x-98,t+3,130,h},9,0x320f1a40);
+            fill({x-98,t,130,h},9,0xff304062,0xff192742);
+            edge({x-98,t,130,h},9,0x80ffffff);
+            for (int i=0;i<3;++i) dot(x-86+i*7,t+10,2,0xffc4d3ed);
+            symbol(int(Page::Agent),x-78,y+6);
+            fill({x-62,y+1,55,4},2,0xff6de4d4);
+            fill({x-62,y+10,34,4},2,0xff9dbdf9);
+            fill({x+5,y-18,92,40},11,0x290f1a40);
+            fill({x+5,y-21,92,40},11,0xffffffff,0xffe6f4ff);
+            dot(x+24,y-1,10,0xff139a80);
+            line(x+19,y-1,x+23,y+3,0xffffffff,2.f);
+            line(x+23,y+3,x+29,y-5,0xffffffff,2.f);
+            fill({x+42,y-7,42,4},2,0xff5b69bb);
+            fill({x+42,y+2,29,4},2,0xffb4c7ec);
         } else if (page==Page::Mission) {
             const int h=std::min(79,area.h-20);
             demoWindow(x-149,y-h/2+8,88,h-14,0xff50a1ed);
@@ -633,7 +746,10 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
             }
             p.fill({r.x,r.y+1,r.w,r.h},13,0x09000000);
             p.fill(r,13,dark?0xff2b2c30:0xffffffff);
-            if (page==Page::Updates) {
+            if (page==Page::Agent) {
+                if (&group==&groups.front()) p.agentCard(r,*this,dark,ink);
+                else p.agentInfo(r,dark,ink,muted,separator);
+            } else if (page==Page::Updates) {
                 if (&group==&groups.front()) p.updateCard(r,update,dark,ink,muted);
                 else if (&group==&groups.back()) {
                     const auto checked=update.checked.empty()?L"尚未检查":L"上次检查  "+update.checked;
@@ -670,6 +786,15 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     if (compact) p.dot(dx,dy,6,dark?0xff282a30:0xffedf0f4);
                     p.dot(dx,dy,4,0xffff453a);
                 }
+            } else if (row.option==Option::CopyAgentPrompt) {
+                const bool copied=agent.feedback==SettingsAgent::Feedback::Copied;
+                p.fill(r,9,!row.enabled?separator:copied?0xff077c66:dark?0xff1168d5:0xff0068d8);
+                if (over) p.fill(r,9,down?0x32000000:0x20ffffff);
+                const DWORD color=row.enabled?0xffffffff:muted;
+                const auto name=copied?L"已复制":agent.feedback==SettingsAgent::Feedback::Failed?L"重新复制":row.name.c_str();
+                const int inset=copied?23:10;
+                p.text({r.x+inset,r.y,26,r.h},copied?L"\uE73E":L"\uE8C8",15,color,false,true,true);
+                p.text({r.x+inset+30,r.y,r.w-inset-34,r.h},name,14,color,true);
             } else if (page==Page::Updates && i==navCount) {
                 const bool cancel=row.option==Option::CancelUpdate;
                 if (row.enabled) {
@@ -790,7 +915,7 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     p.dot(center,y,9,row.enabled?0xffffffff:dark?0xffa9abb3:0xffeaecef);
                 }
             }
-            if (i==focus && keyboard && page==Page::Updates && i==navCount)
+            if (i==focus && keyboard && (page==Page::Updates || page==Page::Agent) && i==navCount)
                 p.edge({r.x-3,r.y-3,r.w+6,r.h+6},12,blue,2.f);
             else if (i==focus && keyboard)
                 p.edge({r.x+2,r.y+2,r.w-4,r.h-4},9,side && row.checked?0xffcdeaff:blue,2.f);

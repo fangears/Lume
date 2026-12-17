@@ -346,6 +346,25 @@ struct PanelTest {
         expect(m.zoneStyle==ZoneStyle::Frosted && !m.showZones && v.rows[v.focus].checked);
         m.showZones=shown;
         app.RefreshSettings();
+        press(Opt::Navigate,int(SettingsView::Page::Agent));
+        expect(v.page==SettingsView::Page::Agent && !v.agent.command.empty());
+        const bool dirtyBefore=app.dirty_;
+        static std::wstring copied;
+        copied.clear();
+        v.agent.writer=[](HWND window,const std::wstring& prompt) {
+            if (!IsWindow(window)) return false;
+            copied=prompt;
+            return true;
+        };
+        press(Opt::CopyAgentPrompt,0,true);
+        expect(copied.empty());
+        press(Opt::CopyAgentPrompt);
+        expect(copied==v.agent.Prompt() && copied.find(SettingsAgent::HelpCommand(SettingsAgent::ProgramPath()))!=copied.npos);
+        expect(v.agent.feedback==SettingsAgent::Feedback::Copied && v.rows[v.focus].option==Opt::CopyAgentPrompt);
+        v.agent.writer=[](HWND,const std::wstring&){return false;};
+        SendMessageW(h,WM_KEYDOWN,VK_RETURN,0);
+        expect(v.agent.feedback==SettingsAgent::Feedback::Failed && dirtyBefore==app.dirty_);
+        v.agent.writer=nullptr;
         press(Opt::Navigate,int(SettingsView::Page::Updates));
         expect(v.page==SettingsView::Page::Updates && v.update.automatic && m.autoUpdate);
         SendMessageW(h,WM_KEYDOWN,VK_RIGHT,0);

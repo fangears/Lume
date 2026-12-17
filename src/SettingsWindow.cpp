@@ -2,6 +2,7 @@
 #include "Services/AutoStart.h"
 #include "Services/Dpi.h"
 #include <algorithm>
+#include <cstring>
 #include <dwmapi.h>
 #include <shellapi.h>
 #include <windowsx.h>
@@ -9,6 +10,28 @@
 namespace lume {
 namespace {
 constexpr DWORD style=WS_OVERLAPPEDWINDOW,exStyle=WS_EX_APPWINDOW;
+constexpr UINT_PTR agentCopiedTimer=1;
+
+#ifndef LUME_PANEL_TEST
+bool writePrompt(HWND owner,const std::wstring& prompt) {
+    if (!owner || prompt.empty()) return false;
+    // 先准备好含终止符的完整文本，再短暂打开剪贴板。成功时内存由系统接管。
+    const auto bytes=(prompt.size()+1)*sizeof(wchar_t);
+    const auto memory=GlobalAlloc(GMEM_MOVEABLE,bytes);
+    if (!memory) return false;
+    auto* data=GlobalLock(memory);
+    if (!data) {GlobalFree(memory);return false;}
+    std::memcpy(data,prompt.c_str(),bytes);
+    GlobalUnlock(memory);
+    bool copied=false;
+    if (OpenClipboard(owner)) {
+        copied=EmptyClipboard() && SetClipboardData(CF_UNICODETEXT,memory)!=nullptr;
+        CloseClipboard();
+    }
+    if (!copied) GlobalFree(memory);
+    return copied;
+}
+#endif
 
 SIZE outerSize(int w,int h,UINT dpi) {
     RECT r{0,0,MulDiv(w,dpi,96),MulDiv(h,dpi,96)};
@@ -65,6 +88,9 @@ void App::OpenSettings(std::optional<SettingsView::Page> page) {
         const int x=work_.left+(work_.right-work_.left-w)/2;
         const int y=work_.top+(work_.bottom-work_.top-h)/2;
         preferences_=std::make_unique<SettingsView>();
+#ifndef LUME_PANEL_TEST
+        preferences_->agent.writer=writePrompt;
+#endif
         if (!CreateWindowExW(exStyle,settingsClass,L"微光设置",style,x,y,w,h,nullptr,nullptr,instance_,this)) {
             preferences_.reset();
             return;
@@ -102,7 +128,9 @@ void App::RefreshSettings() {
     const int dpi=scaleOf(settingsWindow_);
     RECT client{};
     GetClientRect(settingsWindow_,&client);
-    v.Arrange(model_,MulDiv(client.right,96,dpi),MulDiv(client.bottom,96,dpi));
+    if (v.page==SettingsView::Page::Agent && v.agent.command.empty())
+        v.agent.command=SettingsAgent::HelpCommand(SettingsAgent::ProgramPath());
+    v.Arrange(model_,MulDiv(client.right,96,dpi),MulDiv(client.bottom,96,dpi),dpi);
     InvalidateRect(settingsWindow_,nullptr,FALSE);
 }
 
@@ -194,6 +222,19 @@ void App::ApplySetting(SettingsView::Row row) {
         if (v.page==SettingsView::Page::Updates) readAutoStart(v);
         RefreshSettings();
         return;
+    case Opt::CopyAgentPrompt: {
+        if (v.page!=SettingsView::Page::Agent || !settingsWindow_) return;
+        if (v.keyboard) v.Focus(SettingsView::navCount);
+        const auto window=settingsWindow_;
+        const auto feedback=v.agent.Copy(window);
+        // 剪贴板所有权变化可能触发其他窗口的同步消息。
+        if (preferences_.get()!=&v || settingsWindow_!=window || v.page!=SettingsView::Page::Agent) return;
+        v.agent.feedback=feedback;
+        KillTimer(window,agentCopiedTimer);
+        if (feedback==SettingsAgent::Feedback::Copied) SetTimer(window,agentCopiedTimer,2800,nullptr);
+        InvalidateRect(window,nullptr,FALSE);
+        return;
+    }
     case Opt::Project:
         if (reinterpret_cast<INT_PTR>(ShellExecuteW(settingsWindow_,L"open",L"https://github.com/fangears/Lume",
                                                      nullptr,nullptr,SW_SHOWNORMAL))<=32)
@@ -334,6 +375,16 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
     };
     auto redraw=[h]{InvalidateRect(h,nullptr,FALSE);};
     switch (msg) {
+    case WM_TIMER:
+        if (w==agentCopiedTimer) {
+            KillTimer(h,agentCopiedTimer);
+            if (v.agent.feedback==SettingsAgent::Feedback::Copied) {
+                v.agent.feedback=SettingsAgent::Feedback::Idle;
+                redraw();
+            }
+            return 0;
+        }
+        break;
     case WM_ACTIVATE:
         if (LOWORD(w)==WA_INACTIVE && v.recording>=0) {v.EndRecording();redraw();}
         if (LOWORD(w)!=WA_INACTIVE && !HIWORD(w)) {
@@ -467,6 +518,15 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
             return 0;
         }
         if (msg==WM_SYSKEYDOWN) break;
+        if (w=='C' && v.page==SettingsView::Page::Agent && (GetKeyState(VK_CONTROL)&0x8000) &&
+            !(GetKeyState(VK_MENU)&0x8000)) {
+            constexpr int copy=SettingsView::navCount;
+            if (!(l&(1LL<<30)) && int(v.rows.size())>copy && v.rows[copy].option==SettingsView::Option::CopyAgentPrompt) {
+                v.keyboard=true;
+                ApplySetting(v.rows[copy]);
+            }
+            return 0;
+        }
         switch (w) {
         case VK_ESCAPE: DestroyWindow(h);return 0;
         case VK_TAB: v.Focus(v.focus+((GetKeyState(VK_SHIFT)&0x8000)?-1:1));break;

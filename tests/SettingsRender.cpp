@@ -11,14 +11,20 @@ namespace {
 using namespace lume;
 constexpr CLSID png={0x557cf406,0x1a04,0x11d3,{0x9a,0x73,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
 bool save(std::filesystem::path path,const Model& m,SettingsView::Page page,int w,int h,int dpi,bool dark,
-          int scroll=0,UpdateStatus update={},bool keyboard=false,std::optional<bool> autoStart=true,bool autoStartError=false) {
+          int scroll=0,UpdateStatus update={},bool keyboard=false,std::optional<bool> autoStart=true,bool autoStartError=false,
+          SettingsAgent::Feedback feedback=SettingsAgent::Feedback::Idle) {
     SettingsView v;
     v.page=page;
     v.dark=dark;
     v.update=std::move(update);
     v.autoStart=autoStart;
     v.autoStartError=autoStartError;
-    v.Arrange(m,w,h);
+    if (page==SettingsView::Page::Agent) {
+        // 图片只用示例路径，避免把本机目录带进演示图。
+        v.agent.command=SettingsAgent::HelpCommand(LR"(D:\我的应用\微光桌面\Lume 便携版.exe)");
+        v.agent.feedback=feedback;
+    }
+    v.Arrange(m,w,h,dpi);
     if (keyboard) v.Focus(SettingsView::navCount);
     v.Scroll(scroll);
     FontCache fonts;
@@ -43,6 +49,57 @@ bool save(std::filesystem::path path,const Model& m,SettingsView::Page page,int 
     DeleteDC(dc);
     return ok;
 }
+bool agents(const std::filesystem::path& out,const Model& m) {
+    using Page=SettingsView::Page;
+    using enum SettingsAgent::Feedback;
+    constexpr int copy=SettingsView::navCount;
+    constexpr auto path=LR"(D:\工作 台\O'Neil\微光 & $x ’ 便携版.exe)";
+    constexpr auto command=LR"(& 'D:\工作 台\O''Neil\微光 & $x ’’ 便携版.exe' --agent-help | Out-String)";
+    if (SettingsAgent::ProgramPath().empty() || SettingsAgent::HelpCommand(path)!=command ||
+        !SettingsAgent::HelpCommand(L"").empty() || !SettingsAgent::HelpCommand(L"异常\n换行").empty()) return false;
+    SettingsView view;
+    view.Navigate(Page::Agent);
+    view.Arrange(m,480,370);
+    // 模拟写入，不打开系统剪贴板。路径无效时禁用按钮，且不调用写入函数。
+    static std::wstring captured;
+    captured=L"原内容";
+    view.agent.writer=[](HWND,const std::wstring& text){captured=text;return true;};
+    if (view.rows.size()!=copy+1 || view.rows[copy].enabled || view.agent.Copy(nullptr)!=Failed ||
+        captured!=L"原内容") return false;
+    view.agent.command=SettingsAgent::HelpCommand(path);
+    if (view.agent.Copy(nullptr)!=Copied || captured!=view.agent.Prompt() ||
+        captured!=std::wstring(SettingsAgent::before)+L"\r\n"+command+L"\r\n"+SettingsAgent::after) return false;
+    view.agent.writer=[](HWND,const std::wstring&){return false;};
+    if (view.agent.Copy(nullptr)!=Failed) return false;
+    view.agent.feedback=Failed;
+    view.Navigate(Page::Dock);
+    if (view.agent.feedback!=Idle) return false;
+
+    // 便携版长路径的软换行不丢字符、不拆代理项，滚动到页尾仍能用键盘回到复制按钮。
+    std::wstring longPath=L"D:\\";
+    for (int i=0;i<16;++i) longPath+=L"工作区"+std::wstring(18,L'中')+L" \U0001F4C1 背景资料\\";
+    view.agent.command=SettingsAgent::HelpCommand(longPath+L"微光桌面.exe");
+    for (int dpi:{96,120,144,192}) for (int w:{480,610,824}) for (int h:{370,610}) {
+        view.Navigate(Page::Agent);
+        view.Arrange(m,w,h,dpi);
+        if (!view.rows[int(Page::Agent)].checked || view.rows[copy].option!=SettingsView::Option::CopyAgentPrompt ||
+            view.rows[copy-2].area.bottom()>view.rows[copy-1].area.y || view.groups.size()!=2 ||
+            view.groups[0].area.bottom()>=view.groups[1].area.y) return false;
+        std::wstring joined;
+        for (const auto& part:view.agentLines) {
+            if (part.empty() || IS_LOW_SURROGATE(part.front()) || IS_HIGH_SURROGATE(part.back())) return false;
+            joined+=part;
+        }
+        if (joined!=view.agent.command || !view.Scroll(view.limit) ||
+            !view.Focus(copy) || view.focus!=copy || !view.keyboard) return false;
+        const auto box=view.rows[copy].area;
+        if (view.Hit({box.x+box.w/2,box.y+box.h/2-view.scroll})!=copy) return false;
+    }
+    return save(out/L"agent.png",m,Page::Agent,824,610,96,false) &&
+           save(out/L"agent-night.png",m,Page::Agent,824,610,144,true,0,{},true,true,false,Copied) &&
+           save(out/L"agent-compact.png",m,Page::Agent,480,370,120,false,0,{},true,true,false,Failed) &&
+           save(out/L"agent-compact-scroll.png",m,Page::Agent,480,370,192,true,999);
+}
 bool updates(const std::filesystem::path& out,const Model& m) {
     using enum UpdatePhase;
     using Page=SettingsView::Page;
@@ -59,7 +116,7 @@ bool updates(const std::filesystem::path& out,const Model& m) {
     u.checked=L"今天  10:36";
     u.installed=true;
     if (!sample(L"updates-current.png",Current)) return false;
-    u.version=L"0.17.1";
+    u.version=L"0.18.1";
     u.progress=64;
     if (!sample(L"updates.png",Available) || !sample(L"updates-night.png",Available,824,610,192,true) ||
         !sample(L"updates-compact.png",Available,480,370,120,false,true) ||
@@ -134,9 +191,10 @@ bool taskMenu(const std::filesystem::path& path,int dpi,bool dark) {
     return ok;
 }
 
-bool draw(const std::filesystem::path& out) {
+bool draw(const std::filesystem::path& out,bool agentOnly) {
     std::filesystem::create_directories(out);
     Model m;
+    if (agentOnly) return agents(out,m);
     m.shortcut=m.stageMode=true;
     m.stageDisplays={{nullptr,42,L"主屏  ·  2560 × 1080",{0,0,2560,1080}},
                      {nullptr,43,L"屏幕 2  ·  1920 × 3072",{2560,0,4480,3072}}};
@@ -167,7 +225,7 @@ bool draw(const std::filesystem::path& out) {
     if (!save(out/L"dock-off.png",m,Page::Dock,824,610,96,false)) return false;
     m.dockMagnify=true;
     return taskMenu(out/L"task-menu.png",96,false) && taskMenu(out/L"task-menu-night.png",144,true) &&
-           updates(out,m) &&
+           agents(out,m) && updates(out,m) &&
            save(out/L"dock.png",m,Page::Dock,824,610,96,false) &&
            save(out/L"stage.png",m,Page::Stage,824,610,96,false) &&
            save(out/L"mission.png",m,Page::Mission,824,610,96,false) &&
@@ -188,12 +246,13 @@ bool draw(const std::filesystem::path& out) {
 }
 }
 int wmain(int argc,wchar_t** argv) {
-    if (argc!=2) return 2;
+    const bool agentOnly=argc==3 && std::wstring_view(argv[2])==L"--agent-only";
+    if (argc!=2 && !agentOnly) return 2;
     const auto ole=OleInitialize(nullptr);
     Gdiplus::GdiplusStartupInput input;
     ULONG_PTR token{};
     if (Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return 3;
-    const bool ok=draw(argv[1]);
+    const bool ok=draw(argv[1],agentOnly);
     Gdiplus::GdiplusShutdown(token);
     if (SUCCEEDED(ole)) OleUninitialize();
     return ok?0:1;
