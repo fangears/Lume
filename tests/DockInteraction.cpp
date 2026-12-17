@@ -933,6 +933,99 @@ struct PanelTest {
         UnregisterHotKey(settingsWindow,102);
         std::puts("mission: fixed button, settings, independent hotkeys, validation, rollback, clear and independent operation");
     }
+    void minimizedTiles(int dpi) {
+        setup(dpi);
+        auto& tiles=app.dockThumbnails_;
+        std::vector<WindowItem> windows;
+        for (int i=0;i<5;++i) {
+            auto& w=windows.emplace_back();
+            w.title=L"独立窗口 "+std::to_wstring(i+1);
+            w.appName=L"浏览器";
+            w.exePath=self;
+            w.icon=LoadIconW(nullptr,i%2?IDI_INFORMATION:IDI_WARNING);
+            w.handle=CreateWindowExW(0,L"STATIC",w.title.c_str(),WS_OVERLAPPEDWINDOW,
+                                     30,20,i==3?320:680+i*40,i==3?720:420,nullptr,nullptr,
+                                     GetModuleHandleW(nullptr),nullptr);
+            verify(w.handle!=nullptr);
+            GetWindowThreadProcessId(w.handle,&w.processId);
+            ShowWindow(w.handle,SW_SHOWNOACTIVATE);
+            UpdateWindow(w.handle);
+            ShowWindow(w.handle,SW_SHOWMINNOACTIVE);
+            w.isMinimized=true;
+        }
+        const auto foreground=GetForegroundWindow();
+        m.SetWindows(windows);
+        verify(m.DockCount()==1 && m.minimized.size()==5);
+        app.PlaceDock(dock,m.Dock(),true);
+        const auto host=tiles.Window();
+        verify(host && IsWindowVisible(host) && GetWindow(host,GW_OWNER)==dock.hwnd);
+        verify(tiles.Count()==5 && tiles.Registrations()==5);
+        const auto mask=CreateRectRgn(0,0,0,0);
+        verify(mask!=nullptr);
+        for (auto style:{DockStyle::Transparent,DockStyle::Frosted,DockStyle::Opaque}) {
+            app.palette_.transparent=true;
+            m.dockStyle=style;
+            for (int step=0;step<=20;++step) {
+                dock.layout=m.Dock(step/20.,5.+(step%4)*.5);
+                dock.pointer.pressed=step==5?6:-1;
+                app.PresentDock(dock);
+                verify(tiles.Window()==host && tiles.Count()==5 && tiles.Registrations()==5);
+                verify(GetWindowRgn(host,mask)==COMPLEXREGION);
+                RECT r{},dockRect{};
+                verify(GetWindowRect(host,&r) && GetWindowRect(dock.hwnd,&dockRect) &&
+                       r.left==dockRect.left && r.top==dockRect.top);
+                for (const auto& w:windows) {
+                    const auto t=tiles.Find(w.handle);
+                    const auto& f=t.frame;
+                    verify(f.w>0 && f.h>0 && t.badge.w>0);
+                    const POINT content{f.x+f.w/3,f.y+f.h/3};
+                    verify(PtInRegion(mask,content.x,content.y));
+                    verify(!PtInRegion(mask,t.badge.x+t.badge.w/2,t.badge.y+t.badge.h/3));
+                    const POINT point{r.left+content.x,r.top+content.y};
+                    const auto button=app.IndexAt(dock,content);
+                    verify(button>=0 && dock.layout.buttons[button].action==Action::RestoreWindow &&
+                           m.windows[dock.layout.buttons[button].index].handle==w.handle);
+                    if (MonitorFromPoint(point,MONITOR_DEFAULTTONULL)) verify(WindowFromPoint(point)==dock.hwnd);
+                    verify(IsIconic(w.handle) && GetForegroundWindow()==foreground);
+                }
+            }
+        }
+        DeleteObject(mask);
+        verify(!app.presentFailures_);
+        app.HideDock(dock);
+        verify(!IsWindow(host) && !tiles.Count());
+        app.PlaceDock(dock,m.Dock(),true);
+        verify(tiles.Count()==5 && IsWindowVisible(tiles.Window()));
+        m.width=432;
+        for (int page:{0,5,0}) {
+            m.firstDock=page;
+            app.PlaceDock(dock,m.Dock(),true);
+            const auto showing=std::ranges::count(dock.layout.buttons,Action::RestoreWindow,&Button::action);
+            verify(showing>0 && showing<5 && tiles.Count()==size_t(showing));
+            for (const auto& b:dock.layout.buttons) if (b.action==Action::RestoreWindow)
+                verify(tiles.Find(m.windows[b.index].handle).frame.w>0);
+        }
+        m.width=960;
+        app.PlaceDock(dock,m.Dock(),true);
+        verify(tiles.Count()==5);
+        auto stale=windows;
+        ++stale[1].processId;
+        stale[2].stageParked=true;
+        ShowWindow(windows[3].handle,SW_SHOWNOACTIVATE);
+        DestroyWindow(windows[4].handle);
+        m.SetWindows(stale);
+        app.PlaceDock(dock,m.Dock(),true);
+        verify(tiles.Count()==1 && tiles.Find(windows.front().handle).frame.w);
+        if (SetWindowDisplayAffinity(windows.front().handle,WDA_MONITOR)) {
+            app.PresentDock(dock);
+            verify(!tiles.Window() && !tiles.Count());
+            SetWindowDisplayAffinity(windows.front().handle,WDA_NONE);
+        }
+        m.SetWindows({});
+        app.PlaceDock(dock,m.Dock(),true);
+        verify(!tiles.Window() && !tiles.Count());
+        for (const auto& w:windows) if (IsWindow(w.handle)) DestroyWindow(w.handle);
+    }
     void minimizedPreview() {
         setup(144);
         WindowItem src;
@@ -1185,6 +1278,8 @@ int wmain(int argc,wchar_t** argv) {
             PanelTest{}.startupChecks();
             PanelTest{}.appMenu();
             PanelTest{}.minimizedPreview();
+            for (int dpi:{96,120,144,192}) PanelTest{}.minimizedTiles(dpi);
+            std::puts("dock: five minimized windows, zoom, hit testing, clipping, paging and cleanup at four scales");
             PanelTest{}.missionButton();
             checkMonitorFocus();
             PanelTest{}.screenEdges();

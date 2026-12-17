@@ -1,5 +1,6 @@
 #pragma once
 #include "DockArt.h"
+#include "DockPreview.h"
 #include "Paint.h"
 #include "Services/GlassSource.h"
 
@@ -45,13 +46,15 @@ protected:
 
 class DockGlass final:private PixelSurface {
 public:
-    bool Present(HWND window, POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,int footer=0);
+    bool Present(HWND window, POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,int footer=0,
+                 const DockThumbnails* previews=nullptr);
     bool DrawTo(HDC target,POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&);
     size_t BufferBytes() const;
 private:
     struct Glyph {
         Box hit;
         Face icon;
+        DockThumbnails::Tile preview;
         Action action{};
         HICON image{};
         int divider{-1};
@@ -69,7 +72,9 @@ private:
     std::vector<Pixel> plate_;
     bool Prepare(RECT plate,int dpi,const DockPalette& palette,DockStyle style);
     void RestorePlate(RECT plate);
-    bool Compose(POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,bool full,int footer=0);
+    void DrawPreview(const Glyph& g,DockPalette& palette,int dpi);
+    bool Compose(POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,bool full,int footer=0,
+                 const DockThumbnails* previews=nullptr);
 };
 
 // 拖动浮标仅在超过拖动阈值后创建，移动时只更新位置。

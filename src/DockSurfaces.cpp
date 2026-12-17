@@ -112,10 +112,15 @@ void App::PresentDock(Surface& s) {
     const int edge=dockBounds_.bottom;
     const int footer=std::clamp<int>(edge-area.top-r.bottom,0,MulDiv(6,dpi,96));
     const auto& layout=drag_.dock?drag_.dock->Preview():s.layout;
-    if (!s.glass.Present(s.hwnd,position,dpi,model_,layout,s.pointer,palette_,footer)) {
+    dockThumbnails_.Sync(s.hwnd,position,dpi,model_,layout,s.pointer);
+    if (!s.glass.Present(s.hwnd,position,dpi,model_,layout,s.pointer,palette_,footer,&dockThumbnails_)) {
+        dockThumbnails_.Clear();
         ++presentFailures_;
         if (!IsWindowVisible(s.hwnd)) FailDock();
-    } else if (genie_.Active() && !genie_.SetLanding(MinimizedIcon(genie_.Source()))) genie_.Stop();
+    } else {
+        dockThumbnails_.Show();
+        if (genie_.Active() && !genie_.SetLanding(MinimizedIcon(genie_.Source()))) genie_.Stop();
+    }
 }
 
 void App::PlaceDock(Surface& s,Layout layout,bool force) {
@@ -139,6 +144,7 @@ void App::PlaceDock(Surface& s,Layout layout,bool force) {
         FailDock();
         return;
     }
+    if (!visible) dockThumbnails_.Show();
     if (changed || force || !visible) DockEdges(true);
     if (changed && s.tracking) {
         POINT p{};
@@ -176,6 +182,7 @@ void App::DockEdges(bool show) {
 
 void App::HideDock(Surface& s) {
     genie_.Stop();
+    dockThumbnails_.Clear();
     dockBackgroundPressed_=false;
     dockPreview_.Hide();
     DockEdges(false);

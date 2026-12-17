@@ -132,6 +132,7 @@ private:
     StageSpace stageSpace_;
     FontCache fonts_;
     DockPreview dockPreview_;
+    DockThumbnails dockThumbnails_;
     Genie genie_;
     MissionControl mission_;
     // 预览返回的窗口可能异步恢复。只合并这一个窗口的首次前台通知。

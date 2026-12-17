@@ -16,6 +16,7 @@ namespace {
 constexpr UINT filesChanged=WM_APP+4, filesReady=WM_APP+5, tray=WM_APP+6;
 constexpr UINT spaceChanged=WM_APP+7,barChanged=WM_APP+8,trayInvalidated=WM_APP+16;
 constexpr UINT barShown=WM_APP+18;
+constexpr UINT windowIconsReady=WM_APP+25;
 // 首帧后的 1.2、3.6、9 秒。给系统外壳和其他桌面工具留出交接时间，不常驻轮询。
 constexpr UINT startupSideDelays[]{1200,2400,5400};
 thread_local App* owner = nullptr;
@@ -107,6 +108,7 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     model_.desktopIndex=space_.index;
     model_.desktopCount=space_.count;
     windows_.WatchDesktops(board_.hwnd,spaceChanged);
+    windows_.WatchIcons(board_.hwnd,windowIconsReady);
     auto sinceStart=[this]{return std::chrono::duration<double,std::milli>(Clock::now()-started_).count();};
     initMs_=sinceStart();
     // 启动只挂载桌面层，管理面板由用户显式召唤，不能覆盖已有应用或抢走焦点。
@@ -175,6 +177,7 @@ App::~App() {
     if (downloadWorker_.joinable()) downloadWorker_.join();
     Save();
     windows_.WatchDesktops(nullptr,0);
+    windows_.WatchIcons(nullptr,0);
     if (calendar_.hwnd && IsWindow(calendar_.hwnd)) DestroyWindow(calendar_.hwnd);
     for (auto& [id,s]:zones_) if (s->hwnd) DestroyWindow(s->hwnd);
     for (auto& [screen,s]:sideRails_) if (s->hwnd) DestroyWindow(s->hwnd);
@@ -208,6 +211,7 @@ void App::ReleaseShell() {
     mission_.Close();
     genie_.Stop();
     dockPreview_.Hide();
+    dockThumbnails_.Clear();
     for (auto* s:{&board_,&leftEdge_,&rightEdge_,&dock_,&bar_,&control_,&trayPanel_,&downloads_,&calendar_})
         if (s->hwnd && IsWindowVisible(s->hwnd)) ShowWindow(s->hwnd,SW_HIDE);
     for (auto& [id,zone]:zones_) if (zone->hwnd) ShowWindow(zone->hwnd,SW_HIDE);
@@ -698,6 +702,9 @@ void App::ChangeSpace() {
     if (next==space_) return;
     if (next.id!=space_.id) {
         KillTimer(board_.hwnd,TrayFocusCheck);
+        dockPreview_.Hide();
+        dockThumbnails_.Clear();
+        dockDirty_=true;
         stage_.EndTraySwitch();
         mission_.Close();
         genie_.Stop();
@@ -819,7 +826,7 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     const bool remoteChanged=model_.otherWindows!=others;
     const bool canFocus=stage_.Enabled() && !switchingSpace_ && (!screen || fitted) && !active_ &&
                         !nowDesktop && !parkResults_.Pending() && focus!=next.end() && focus->handle==fg;
-    if (!force && !surfaceChange && !clicked && !localChanged && !remoteChanged) {
+    if (!force && !dockDirty_ && !surfaceChange && !clicked && !localChanged && !remoteChanged) {
         // 可调度状态（如暂时置顶、禁用或弹窗关闭）不一定会改变窗口列表。
         if (verifyFocus && canFocus) stage_.Focus(next,fg,space_.id);
         return;
@@ -1374,6 +1381,7 @@ void App::Benchmark(bool status) {
                 firstPaint_,readyMs_,model_.files.size(),model_.windows.size(),model_.dockApps.size()+(model_.explorer>=0?1:0)+
                 std::ranges::count_if(model_.pins,[](const auto& p){return p.window>=0;}),thumbnails,dpi_,model_.shortcut,railKey_);
         fprintf(output,R"("dockPins":%zu,"dockSlots":%d,"dockItems":%zu,)",model_.pins.size(),model_.DockCount(),dock_.layout.buttons.size());
+        fprintf(output,R"("dockThumbnails":%zu,)",dockThumbnails_.Count());
         const char* background=model_.dockStyle==DockStyle::Transparent?"transparent":
                                model_.dockStyle==DockStyle::Opaque?"opaque":"frosted";
         fprintf(output,R"("dockStyle":"%s","dockZoom":%d,"displayReads":%u,"startupSideChecks":%u,"startupFocusChecks":%u,)",
@@ -1767,7 +1775,21 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (s.view==View::Rail) RailTimer(s,w);
         else Timer(w);
         return 0;
+    case WM_WINDOWPOSCHANGED:
+        if (&s==&dock_ && l && (reinterpret_cast<WINDOWPOS*>(l)->flags&SWP_HIDEWINDOW)) {
+            dockThumbnails_.Clear();
+            dockPreview_.Hide();
+        }
+        break;
+    case WM_DWMCOMPOSITIONCHANGED:
+        if (&s==&dock_ && !closing_ && IsWindowVisible(s.hwnd)) {
+            dockThumbnails_.Clear();
+            dockPreview_.Hide();
+            PresentDock(s);
+        }
+        break;
     case pinIconsReady: PinIconsReady();return 0;
+    case windowIconsReady: QueueRefresh();return 0;
     case WM_APP+14:
         if (!glassWorker_.joinable()) return 0;
         glassWorker_.join();

@@ -189,9 +189,9 @@ void PixelSurface::Stamp(const DockTile& tile,Face face,bool pressed) {
     const int height=static_cast<int>(std::ceil(startY+span))-top;
     const int begin=std::max(0,left_-left),end=std::min(width,right_-left);
     if (end<=begin) return;
-    const bool small=span*2<=tile.size;
-    const auto* src=small?tile.half.data():tile.full.data();
-    const int n=small?tile.size/2:tile.size;
+    const bool useHalf=span*2<=tile.size;
+    const auto* src=useHalf?tile.half.data():tile.full.data();
+    const int n=useHalf?tile.size/2:tile.size;
     if (weights_.size()<size_t(width)) weights_.resize(width);
     const int step=static_cast<int>(std::lround(n*65536./span));
     const int x0=static_cast<int>(std::lround((left+.5-startX)*step))-32768;
@@ -228,7 +228,37 @@ void PixelSurface::Stamp(const DockTile& tile,Face face,bool pressed) {
     }
 }
 
-bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,PointerState state,DockPalette& palette,bool full,int footer) {
+void DockGlass::DrawPreview(const Glyph& g,DockPalette& palette,int dpi) {
+    const auto& tile=g.preview;
+    // 缩略图由系统在上层合成。底层保留完整命中面，圆角外只有细边和投影。
+    const int pad=std::max(1,MulDiv(1,dpi,96));
+    auto well=[&](Box box,int radius,Pixel fill) {
+        const int extent=pad*3;
+        const int left=std::max(left_,box.x-extent),right=std::min(right_,box.right()+extent);
+        const int top=std::max(0,box.y-extent),bottom=std::min(h_,box.bottom()+extent);
+        for (int y=top;y<bottom;++y) {
+            const auto dy=std::max(0.,radius+.5-std::min(y+1-box.y,box.bottom()-y));
+            for (int x=left;x<right;++x) {
+                const auto dx=std::max(0.,radius+.5-std::min(x+1-box.x,box.right()-x));
+                auto& pixel=canvas_[y*stride_+x];
+                const auto distance=std::sqrt(dx*dx+dy*dy)-radius;
+                const auto rim=tone(200.*(.5+(pad*.78-distance)));
+                const auto shade=tone(95.*(1.-distance/extent));
+                pixel=mix(over(pixel,shade<<24),0xffffffff,rim);
+                pixel=mix(pixel,fill,tone(255.*(.5-distance)));
+            }
+        }
+    };
+    well(tile.frame,tile.corner,0xff363c47);
+    const auto& badge=tile.badge;
+    well(badge,badge.w/3,palette.dark?0xff30333b:0xfff8f9fc);
+    const int inset=std::min(pad,badge.w/8);
+    Stamp(palette.art.Get(Action::Switch,g.image,dpi),
+          {(badge.x+inset)*64,(badge.y+inset)*64,(badge.w-2*inset)*64},false);
+}
+
+bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,PointerState state,DockPalette& palette,bool full,
+                        int footer,const DockThumbnails* previews) {
     const auto rect=l.bounds.pixels(dpi);
     full|=w_!=rect.right-rect.left || h_!=rect.bottom-rect.top+footer;
     const auto reserve=DockMotion::BufferSize(l,m.dockMagnify?m.dockZoom:0);
@@ -274,6 +304,9 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
             const auto* item=m.DockItem(b.index);
             if (!item) return false;
             g.image=item->icon;
+            if (previews) g.preview=previews->Find(item->handle);
+            // 受保护或无法注册预览的窗口仍可用原生图标准确还原。
+            if (!g.preview.frame.w) g.action=Action::Switch;
         } else if (g.action==Action::Switch) {
             const auto* item=m.DockItem(b.index);
             if (!item) return false;
@@ -384,20 +417,17 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         if (gap(g.action)) continue;
         const auto& icon=g.icon;
         if (icon.x>=(right_+margin)*64 || icon.x+icon.side<=(left_-margin)*64) continue;
-        Stamp(palette.art.Get(g.action,g.image,dpi),icon,g.down);
-        if (g.action==Action::RestoreWindow) {
-            const int badge=icon.side*6/11;
-            Stamp(palette.art.Get(Action::Switch,g.image,dpi),
-                  {icon.x+icon.side-badge,icon.y+icon.side-badge,badge},g.down);
-        }
+        if (g.action==Action::RestoreWindow) DrawPreview(g,palette,dpi);
+        else Stamp(palette.art.Get(g.action,g.image,dpi),icon,g.down);
         if (g.mark) indicator((icon.x+icon.side/2+32)/64,g.active);
     }
     return true;
 }
 
-bool DockGlass::Present(HWND hwnd,POINT origin,int dpi,const Model& m,const Layout& l,PointerState pointer,DockPalette& palette,int footer) {
+bool DockGlass::Present(HWND hwnd,POINT origin,int dpi,const Model& m,const Layout& l,PointerState pointer,DockPalette& palette,
+                        int footer,const DockThumbnails* previews) {
     const bool full=!submitted_ || lastWindow_!=hwnd || lastAt_.x!=origin.x || lastAt_.y!=origin.y;
-    if (!Compose(origin,dpi,m,l,pointer,palette,full,footer)) {submitted_=false;return false;}
+    if (!Compose(origin,dpi,m,l,pointer,palette,full,footer,previews)) {submitted_=false;return false;}
     if (left_>=right_) return true;
     lastAt_=origin;
     lastWindow_=hwnd;

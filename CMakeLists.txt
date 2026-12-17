@@ -6,7 +6,7 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX STRICT WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc:__cplusplus;/MP>")
 
-add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/DesktopService.cpp Services/WindowService.cpp Services/DockTarget.cpp
+add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/DesktopService.cpp Services/WindowService.cpp Services/WindowIcon.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp Services/AutoStart.cpp
   Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
@@ -53,10 +53,14 @@ if(BUILD_TESTING)
   add_test(NAME update COMMAND LumeUpdateTests)
   add_test(NAME update-portable COMMAND LumeUpdateTests --round-trip)
   set_tests_properties(update-portable PROPERTIES TIMEOUT 55)
-  add_executable(LumeVirtualDesktopIsolation tests/VirtualDesktopIsolation.cpp)
+  add_executable(LumeVirtualDesktopIsolation tests/VirtualDesktopIsolation.cpp Services/WindowIcon.cpp)
   target_include_directories(LumeVirtualDesktopIsolation PRIVATE .)
-  target_link_libraries(LumeVirtualDesktopIsolation PRIVATE oleacc oleaut32)
+  target_link_libraries(LumeVirtualDesktopIsolation PRIVATE oleacc oleaut32 shell32 gdi32 uuid ole32 shlwapi)
   add_test(NAME virtual-desktop-isolation COMMAND LumeVirtualDesktopIsolation)
+  add_executable(LumeWindowIconTests tests/WindowIconTests.cpp)
+  target_link_libraries(LumeWindowIconTests PRIVATE core)
+  add_test(NAME window-icons COMMAND LumeWindowIconTests)
+  set_tests_properties(window-icons PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
   add_executable(LumeAutoStartTests tests/AutoStartTests.cpp)
   target_link_libraries(LumeAutoStartTests PRIVATE core)
   add_test(NAME auto-start COMMAND LumeAutoStartTests)
