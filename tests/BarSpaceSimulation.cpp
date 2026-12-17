@@ -305,6 +305,60 @@ void RejectedSide() {
     Require(bars.Settle() && !bars.SideReady(monitor) && slots.empty(),"canceled side reappeared");
     Check(Work(),baseline,"work area changed after cancellation");
 }
+void StartupSideRecovery() {
+    for (bool second:{false,true}) for (bool right:{false,true}) {
+        Reset();
+        BarSpace bars;
+        const auto target=second?secondary:monitor;
+        const auto healthy=second?monitor:secondary;
+        const BarSpace::SideRequest rails[]{{target,186,nullptr,right},{healthy,186,nullptr,!right}};
+        auto apply=[&](size_t start) {
+            return bars.Apply(reinterpret_cast<HWND>(UINT_PTR{2}),WM_APP+123,96,false,
+                              {rails+start,2-start},true,true,BarSpace::Update::Notification);
+        };
+        auto finish=[&] {
+            for (int i=0;i<12;++i) {
+                if (bars.Settle()) return;
+                Require(!bars.Failed(),"side recovery affected other bars");
+                Flush();
+                tick+=80;
+            }
+            Require(false,"side recovery did not settle");
+        };
+        refused=right?ABE_RIGHT:ABE_LEFT;
+        Require(apply(0),"startup side rejection disabled bands");
+        finish();
+        Require(bars.SideUnavailable(target) && bars.SideReady(healthy),"initial failure not isolated");
+        const auto steady=Work(nullptr,healthy);
+        const auto initial=edits;
+        tick+=1200;
+        Require(!bars.SettleStartupSides(),"startup retry skipped failed side");
+        const auto attempts=denials;
+        Require(apply(0) && !bars.Settle() && denials==attempts,"notification bypassed backoff");
+        finish();
+        Require(bars.SideUnavailable(target) && edits==initial,"failed retry changed healthy reservations");
+        tick+=2400;
+        refused=98;
+        Require(!bars.SettleStartupSides(),"late restart skipped confirmation");
+        finish();
+        Require(bars.SideReady(target) && !bars.SideUnavailable(target),"late retry failed");
+        Require(edits==initial+1 && bars.SideReady(healthy),"resubmitted healthy bars");
+        Check(Work(nullptr,healthy),steady,"moved healthy screen");
+        Settle(bars);
+        tick+=5400;
+        Require(bars.SettleStartupSides() && edits==initial+1,"stable startup recheck made edits");
+        refused=right?ABE_RIGHT:ABE_LEFT;
+        std::erase_if(slots,[](const auto& entry){return entry.second.edge==refused;});
+        finish();
+        Require(bars.SideUnavailable(target) && apply(1),"disable failed side");
+        refused=98;
+        finish();
+        Require(bars.SettleStartupSides() && !bars.SideReady(target) && bars.SideReady(healthy),
+                "startup recovery re-enabled canceled side");
+        bars.Restore();
+        Require(bars.SettleStartupSides() && slots.empty(),"startup retry after shutdown");
+    }
+}
 void LateWindowRestore() {
     for(bool right:{false,true}) {
         Reset();
@@ -449,6 +503,7 @@ void All() {
     }
     DelayedReset();
     RejectedSide();
+    StartupSideRecovery();
     LateWindowRestore();
     ExistingArea();
     std::printf("已验证 %u 种工作区组合、升级后主副屏侧边恢复、独立重试与取消、拒绝或延时响应和退出恢复。\n",scenarios);

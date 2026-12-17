@@ -519,6 +519,16 @@ void BarSpace::FitMaximized(HWND window,bool reviewing) {
     else *found=item;
 }
 
+bool BarSpace::SettleStartupSides() {
+    if (failed_ || busy_) return false;
+    // 启动时其他桌面工具可能仍在释放占位。只重开当前仍有请求且已耗尽快重试的边，
+    // 不重置尚在等待确认的边，也不重新登记已经就绪的顶栏和程序坞。
+    for (auto& check:sideChecks_) {
+        if (check.unavailable) check=SideCheck{check.request};
+    }
+    return Settle();
+}
+
 bool BarSpace::Settle(bool verifyWindows) {
     if (failed_ || busy_) return false;
     if (verifyWindows) verifyPending_=true;

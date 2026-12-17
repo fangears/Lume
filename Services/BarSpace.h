@@ -28,6 +28,8 @@ public:
                Update update=Update::Request);
     // 在工作区变化后复核已有窗口。启动后可额外核对一次慢应用迟到的尺寸还原。
     bool Settle(bool verifyWindows=false);
+    // 仅由有限次的启动计时器调用。普通工作区通知不重新开启已失败的申请。
+    bool SettleStartupSides();
     bool Failed() const {return failed_;}
     // 返回仍贴合旧工作区的最大化窗口所需外框。空矩形表示已适配或不应接管。
     static RECT MaximizedFrame(RECT before,RECT after,RECT bounds,RECT visible,int dpi,bool zoomed);

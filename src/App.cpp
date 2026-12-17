@@ -15,6 +15,8 @@ namespace {
 constexpr UINT filesChanged=WM_APP+4, filesReady=WM_APP+5, tray=WM_APP+6;
 constexpr UINT spaceChanged=WM_APP+7,barChanged=WM_APP+8,trayInvalidated=WM_APP+16;
 constexpr UINT barShown=WM_APP+18;
+// 首帧后的 1.2、3.6、9 秒。给系统外壳和其他桌面工具留出交接时间，不常驻轮询。
+constexpr UINT startupSideDelays[]{1200,2400,5400};
 thread_local App* owner = nullptr;
 
 bool inside(HWND hwnd) {
@@ -311,7 +313,7 @@ void App::CheckStartup() {
         std::ranges::any_of(model_.stageDisplays,[&](const auto& d){return d.key && !model_.useFullWidth.contains(d.key);});
     if (model_.showMenuBar || model_.showDock || sideRequested)
         SetTimer(board_.hwnd,StartupWindowCheck,420,nullptr);
-    if (sideRequested) SetTimer(board_.hwnd,StartupSideCheck,1200,nullptr);
+    if (sideRequested) SetTimer(board_.hwnd,StartupSideCheck,startupSideDelays[0],nullptr);
     if (model_.stageMode) EachRail([](Surface& s){s.strip.open=true;});
     RefreshWindows();
     AutoRails();
@@ -349,6 +351,7 @@ void App::DropReservations() {
     SetBarRunning(true,false);
     SetBarRunning(false,false);
     pauseSideSpace_=true;
+    KillTimer(board_.hwnd,StartupSideCheck);
     stageSpace_.Restore();
     bars_.Restore();
     ApplyVisibility();
@@ -421,6 +424,8 @@ bool App::ReadReservations(bool settled) {
             if (!pinned) states[i]=Collapsed;
             else if (pauseSideSpace_ || bars_.SideUnavailable(screen)) states[i]=Unavailable;
             else if (!bars_.SideReady(screen)) states[i]=settled?Unavailable:Checking;
+            // 迟到的占位已返回成功时仍需等窗口适配，最后一次确认负责同步各屏边界。
+            else if (!settled && model_.Reservation(i)!=Normal) states[i]=Checking;
         }
     }
     if (model_.reservations==states) return false;
@@ -466,7 +471,7 @@ void App::SetStageEnabled(bool enabled) {
     } else {
         if (railKey_) UnregisterHotKey(board_.hwnd,2);
         railKey_=false;
-        for (auto id:{DesktopSettled,StageLayout,FullscreenSettled}) KillTimer(board_.hwnd,id);
+        for (auto id:{DesktopSettled,StageLayout,FullscreenSettled,StartupSideCheck}) KillTimer(board_.hwnd,id);
         parkResults_={};
         stageSpace_.Restore();
         stageBackgrounds_.clear();
@@ -1215,8 +1220,13 @@ void App::Timer(UINT_PTR timer) {
     case BarSettled:
         if (preparing_!=Preparing::Ready || closing_) break;
         if (drag_.source || menuOpen_) {SetTimer(board_.hwnd,timer,100,nullptr);break;}
+        if (timer==StartupSideCheck) {
+            if (!model_.stageMode || pauseSideSpace_ || startupSidePass_>=std::size(startupSideDelays)) break;
+            if (++startupSidePass_<std::size(startupSideDelays))
+                SetTimer(board_.hwnd,timer,startupSideDelays[startupSidePass_],nullptr);
+        }
         shell_.SyncWorkArea();
-        if (bars_.Settle(timer==StartupWindowCheck)) {
+        if (timer==StartupSideCheck?bars_.SettleStartupSides():bars_.Settle(timer==StartupWindowCheck)) {
             if (ReadReservations(true)) {
                 SyncSurfaceBounds();
                 RefreshWindows();

@@ -233,7 +233,7 @@ private:
     Startup launch_{Startup::Normal};
     DWORD preparingSince_{};
     bool startupAreaChanged_{},pauseSideSpace_{},desktopRevealed_{};
-    unsigned startupResets_{};
+    unsigned startupResets_{},startupSidePass_{};
     StageManager::DesktopResults startupParks_;
     void CheckStartup();
     void NotifyProblem(const wchar_t* message);
