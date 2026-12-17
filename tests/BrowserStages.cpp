@@ -169,15 +169,15 @@ void exercise(Browser& s) {
         }
         if (!stable) return;
         auto l=model.Rail(true,screen,760);
-        require(l.count==3);
+        require(l.count==(lead<0?4:3));
         rail.Sync(host,l,model,96,{},palette,at,false);
         rail.Place(host,at,0);
-        const unsigned expected=lead<4?4:5;
+        const unsigned expected=lead<0?6:lead<4?4:5;
         if (rail.Count()!=expected) std::printf("预览来源 %u，预期 %u\n",rail.Count(),expected);
         require(rail.Count()==expected);
         for(int i=0;i<6;++i) {
             auto r=rail.Origin(handles[i]);
-            if(SameStageCard(entry(i),entry(lead))){require(IsRectEmpty(&r));continue;}
+            if(lead>=0 && SameStageCard(entry(i),entry(lead))){require(IsRectEmpty(&r));continue;}
             require(!IsRectEmpty(&r));
             POINT p{(r.left+r.right)/2-at.x,(r.top+r.bottom)/2-at.y};
             int target=rail.Target(p,model);
@@ -205,25 +205,39 @@ void exercise(Browser& s) {
         sample();verify(lead,true);
     };
     settle(0);
+    auto choose=[&](int lead) {
+        auto item=entry(lead);
+        require(item.isMinimized && item.stageParked);
+        auto r=rail.Origin(item.handle);
+        POINT point{(r.left+r.right)/2-at.x,(r.top+r.bottom)/2-at.y};
+        int choice=rail.Target(point,model);
+        require(choice>=0 && model.windows[choice].handle==item.handle);
+        stage.Select(model.windows[choice],model.windows,desktop);
+        focus=item.handle;
+        require(ShowWindowAsync(item.handle,SW_RESTORE));
+        stage.RestoreSubmitted(item,desktop);
+        settle(lead);
+    };
     int switches=0;
     for(int rep=0;rep<8;++rep) {
-        for(int lead:{4,2,1,5,3,4,5,0}) {
-            auto item=entry(lead);
-            require(item.isMinimized && item.stageParked);
-            auto r=rail.Origin(item.handle);
-            POINT point{(r.left+r.right)/2-at.x,(r.top+r.bottom)/2-at.y};
-            int choice=rail.Target(point,model);
-            require(choice>=0 && model.windows[choice].handle==item.handle);
-            stage.Select(model.windows[choice],model.windows,desktop);
-            focus=item.handle;
-            require(ShowWindowAsync(item.handle,SW_RESTORE));
-            stage.RestoreSubmitted(item,desktop);
-            settle(lead);++switches;
-        }
+        for(int lead:{4,2,1,5,3,4,5,0}) {choose(lead);++switches;}
         std::printf("切换 %d 次，采样 %d 次，验证命中 %d 次，过渡状态 %d 次，最大偏差 %d 像素\n",
                     switches,reads,taps,late,maxDelta);
         std::fflush(stdout);
     }
+    // 空白桌面接收焦点时，六扇窗口应同时提供四张卡片、六个可点选的预览。
+    focus=host;
+    require(stage.ParkDesktop(model.windows,screen,desktop,host,foreground));
+    const auto parked=GetTickCount64()+2400;
+    do {
+        sample();
+        if (std::ranges::all_of(model.windows,&WindowItem::isMinimized)) break;
+        Sleep(2);
+    } while (GetTickCount64()<parked);
+    require(std::ranges::all_of(model.windows,&WindowItem::isMinimized));
+    verify(-1,true);
+    choose(0);
+    std::printf("显示桌面后四张卡片、六个预览均可定位，恢复第一组后累计命中 %d 次，最大偏差 %d 像素\n",taps,maxDelta);
     // 关闭后台第二组的代表。其余窗口按原身份保留，落单的左窗应可独立点选。
     const auto closed=handles[3],survivor=handles[2];
     require(PostMessageW(closed,WM_CLOSE,0,0)!=FALSE);
