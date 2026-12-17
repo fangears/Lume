@@ -87,7 +87,7 @@ public:
     // 仅由用户明确选中异桌面窗口时调用。成功表示系统已接受前台请求，切换可能异步完成。
     bool ActivateOther(const WindowItem& item);
     bool Recover(HWND handle);
-    void Minimize(HWND handle);
+    bool Minimize(HWND handle);
     bool IsFullScreen();
     bool IsDesktopForeground(HWND window=GetForegroundWindow());
     static HMONITOR DesktopPoint(POINT point);

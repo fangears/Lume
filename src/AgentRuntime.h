@@ -6,6 +6,7 @@ namespace lume {
 class App;
 
 struct AgentRuntime final:agent::Runtime {
+    static constexpr const wchar_t* desktopActions[]{L"show",L"restore",L"restoreAll",L"zones"};
     explicit AgentRuntime(App& owner):app(owner) {}
     ~AgentRuntime() override;
     agent::JsonObject Inspect() const override;

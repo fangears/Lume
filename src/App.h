@@ -267,7 +267,7 @@ private:
     void ScheduleTray();
     bool UseTray(int index,TrayGesture gesture=TrayGesture::Click,const Surface* source=nullptr);
     void TrayPanel(bool show,int offset=0);
-    void ShowNativeTray();
+    bool ShowNativeTray();
     void Menu(POINT at,Surface* source=nullptr,int index=-1,bool taskMenu=false,
               std::span<const TaskbarDocument> documents={});
     menu::TaskStyle* taskStyle_{};
@@ -338,7 +338,7 @@ private:
     }
     void Timer(UINT_PTR timer);
     void Fire(Surface&,Button button);
-    void SwitchTo(Surface&,int index,Box source,bool join=false,bool exact=false,bool fromMission=false);
+    bool SwitchTo(Surface&,int index,Box source,bool join=false,bool exact=false,bool fromMission=false);
     void AnimateStageChange(WindowIdentity previous,RECT previousFrame,RECT arrival,bool wasMinimized);
     RECT CardFor(const WindowItem&,HWND target=nullptr);
     RECT DockOrigin(const Surface&,const WindowItem&,Box fallback={}) const;
@@ -364,7 +364,7 @@ private:
     void PinIconsReady();
     void HideDock(Surface&);
     void DockEdges(bool show);
-    void ShowDesktop();
+    bool ShowDesktop();
     void ShowMission(MissionScope scope);
     void FinishMission(bool restore=false);
     RECT MinimizedIcon(HWND source) const;

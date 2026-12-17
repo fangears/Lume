@@ -659,6 +659,13 @@ void StageManager::Join(const WindowItem& lead, const WindowItem& other, const G
     state_->last={};
 }
 
+size_t StageManager::ManualGroup(const WindowItem& item,const GUID& desktop) const {
+    // 只在当前快照内比较编号，不将临时分组写入个人配置。
+    if (!state_ || item.snapGroup) return 0;
+    const auto group=state_->Find(item,desktop);
+    return group==state_->groups.end()?0:size_t(group-state_->groups.begin())+1;
+}
+
 void StageManager::Separate(const WindowItem& item, const GUID& desktop) {
     if (!state_) return;
     const auto group = state_->Find(item, desktop);

@@ -9,6 +9,7 @@ constexpr const wchar_t* pages[]{L"dock",L"stage",L"zones",L"mission",L"agent",L
 static_assert(std::size(pages)==SettingsView::pageCount);
 constexpr const wchar_t* phases[]{L"idle",L"checking",L"current",L"available",L"downloading",L"ready",L"applying",L"failed"};
 static_assert(std::size(phases)==size_t(UpdatePhase::Failed)+1);
+static_assert(std::size(AgentRuntime::desktopActions)==size_t(DesktopAction::Zones)+1);
 bool visible(HWND h) {return h && IsWindowVisible(h)!=FALSE;}
 bool used(const std::array<int,2>& ids,int id) {return std::ranges::find(ids,id)!=ids.end();}
 }
@@ -127,6 +128,11 @@ JsonObject AgentRuntime::Inspect() const {
     state.SetNamedValue(L"controlOpen",Boolean(visible(app.control_.hwnd)));
     state.SetNamedValue(L"mission",Text(!app.mission_.Active()?L"":app.mission_.Scope()==MissionScope::All?L"all":L"current"));
     state.SetNamedValue(L"trayOpen",Boolean(visible(app.trayPanel_.hwnd)));
+    state.SetNamedValue(L"trayCanExpand",Boolean(app.trayService_.CanExpand()));
+    if (visible(app.trayPanel_.hwnd)) {
+        state.SetNamedValue(L"trayOffset",Number(app.trayPanel_.layout.offset));
+        state.SetNamedValue(L"trayMaxOffset",Number(app.trayPanel_.layout.maxOffset));
+    }
     state.SetNamedValue(L"downloadsOpen",Boolean(visible(app.downloads_.hwnd)));
     state.SetNamedValue(L"loadingDownloads",Boolean(m.loadingDownloads));
     state.SetNamedValue(L"calendarOpen",Boolean(visible(app.calendar_.hwnd)));
@@ -134,6 +140,23 @@ JsonObject AgentRuntime::Inspect() const {
     if (visible(app.calendar_.hwnd)) state.SetNamedValue(L"date",Number(date.wYear*10000+date.wMonth*100+date.wDay));
     state.SetNamedValue(L"systemTaskbarHidden",Boolean(m.systemHidden));
     state.SetNamedValue(L"statusArea",Text(m.showMenuBar?L"top":m.StatusAtDock()?L"bottom":L"hidden"));
+    JsonObject devices;
+    if (m.battery.Visible()) {
+        devices.SetNamedValue(L"battery",Number(m.battery.percent));
+        devices.SetNamedValue(L"plugged",Boolean(m.battery.plugged));
+        devices.SetNamedValue(L"charging",Boolean(m.battery.charging));
+    }
+    if (m.StatusAtDock()) {
+        devices.SetNamedValue(L"network",Text(m.StatusTip(Action::Network)));
+        devices.SetNamedValue(L"bluetooth",Text(m.StatusTip(Action::Bluetooth)));
+        if (m.status.volume>=0) {
+            devices.SetNamedValue(L"volume",Number(m.status.volume));
+            devices.SetNamedValue(L"muted",Boolean(m.status.muted));
+        }
+    }
+    state.SetNamedValue(L"devices",devices);
+    state.SetNamedValue(L"stageEnabled",Boolean(app.stage_.Enabled()));
+    state.SetNamedValue(L"desktopAction",Text(desktopActions[int(m.desktopAction)]));
     state.SetNamedValue(L"desktopName",Text(m.desktopName));
     state.SetNamedValue(L"desktopIndex",Number(m.desktopIndex));
     state.SetNamedValue(L"desktopCount",Number(m.desktopCount));
@@ -161,7 +184,8 @@ JsonObject AgentRuntime::Inspect() const {
         item.SetNamedValue(L"title",Text(w.title));
         item.SetNamedValue(L"active",Boolean(w.isActive));
         item.SetNamedValue(L"minimized",Boolean(w.isMinimized));
-        item.SetNamedValue(L"onStage",Boolean(w.stageParked));
+        item.SetNamedValue(L"stageParked",Boolean(w.stageParked));
+        item.SetNamedValue(L"onStage",Boolean(size_t(i)<m.windows.size() && app.stage_.Enabled() && !m.MinimizedInDock(w)));
         item.SetNamedValue(L"otherDesktop",Boolean(size_t(i)>=m.windows.size()));
         item.SetNamedValue(L"desktop",Number(w.desktopIndex));
         item.SetNamedValue(L"canPin",Boolean(m.CanPin(DockTarget::From(w))));
@@ -169,6 +193,10 @@ JsonObject AgentRuntime::Inspect() const {
         if (screen!=m.displays.end()) item.SetNamedValue(L"display",Number(double(screen-m.displays.begin()+1)));
         const auto temporary=std::ranges::find(m.dockApps,i);
         if (temporary!=m.dockApps.end()) item.SetNamedValue(L"position",Number(double(temporary-m.dockApps.begin())));
+        const auto pin=std::ranges::find(m.pins,i,&DockPin::window);
+        if (pin!=m.pins.end()) item.SetNamedValue(L"pin",Text(pin->target.name));
+        if (const auto group=app.stage_.ManualGroup(w,app.space_.id))
+            item.SetNamedValue(L"manualGroup",Number(double(group)));
         if (w.snapGroup) item.SetNamedValue(L"snapGroup",Text(std::to_wstring(w.snapGroup)));
         windows.Append(item);
     }
@@ -179,7 +207,8 @@ JsonObject AgentRuntime::Inspect() const {
         if (!rail) continue;
         JsonObject item;
         item.SetNamedValue(L"index",Number(double(i+1)));
-        item.SetNamedValue(L"visible",Boolean(rail->strip.open && m.stageMode));
+        item.SetNamedValue(L"open",Boolean(rail->strip.open && m.stageMode));
+        item.SetNamedValue(L"visible",Boolean(visible(rail->hwnd)));
         item.SetNamedValue(L"pinned",Boolean(rail->strip.pinned && m.stageMode));
         item.SetNamedValue(L"offset",Number(rail->layout.offset));
         item.SetNamedValue(L"maxOffset",Number(rail->layout.maxOffset));
@@ -188,10 +217,24 @@ JsonObject AgentRuntime::Inspect() const {
     state.SetNamedValue(L"rails",rails);
     JsonArray zones;
     for (const auto& [id,z]:app.zones_) if (visible(z->hwnd)) {
+        const auto zone=m.zones.find(id);
+        if (zone==m.zones.end()) continue;
+        const auto& data=zone->second;
         JsonObject item;
         item.SetNamedValue(L"zone",Number(id));
-        item.SetNamedValue(L"offset",Number(z->layout.offset));
-        item.SetNamedValue(L"maxOffset",Number(z->layout.maxOffset));
+        item.SetNamedValue(L"folded",Boolean(data.folded));
+        item.SetNamedValue(L"count",Number(double(data.files.size())));
+        const auto box=z->layout.bounds;
+        JsonArray bounds;
+        for (const auto n:{box.x,box.y,box.w,box.h}) bounds.Append(Number(n));
+        item.SetNamedValue(L"bounds",bounds);
+        if (data.folded) {
+            item.SetNamedValue(L"offset",data.browse>=0?Number(data.browse):JsonValue::CreateNullValue());
+            item.SetNamedValue(L"maxOffset",Number(std::max(0,int(data.files.size())-1)));
+        } else {
+            item.SetNamedValue(L"offset",Number(z->layout.offset));
+            item.SetNamedValue(L"maxOffset",Number(z->layout.maxOffset));
+        }
         zones.Append(item);
     }
     state.SetNamedValue(L"visibleZones",zones);

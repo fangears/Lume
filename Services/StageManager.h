@@ -64,6 +64,7 @@ public:
     bool ShowDesktop(std::span<const WindowItem> items,const GUID& desktop,DesktopResults& results);
     void Join(const WindowItem& lead, const WindowItem& other, const GUID& desktop);
     void Separate(const WindowItem& item, const GUID& desktop);
+    size_t ManualGroup(const WindowItem& item,const GUID& desktop) const;
     bool Together(const WindowItem& a, const WindowItem& b, const GUID& desktop) const;
     bool CancelPendingMinimize(const WindowItem& item,const GUID& desktop);
     // 主窗口的还原由窗口服务发起，和分屏其他成员一样允许后续选择撤销。

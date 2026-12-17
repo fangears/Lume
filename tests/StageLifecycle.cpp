@@ -295,6 +295,9 @@ void traySwitch() {
     focus=editor;
     windows.refresh(stage);
     stage.Join(items[0],items[1],desktop);
+    require(stage.ManualGroup(items[0],desktop)!=0);
+    require(stage.ManualGroup(items[0],desktop)==stage.ManualGroup(items[1],desktop));
+    require(!stage.ManualGroup(items[2],desktop) && !stage.ManualGroup(items[0],GUID{}));
     stage.BeginTraySwitch(items,desktop);
     focus=assistant;
     remote=later;
@@ -303,6 +306,8 @@ void traySwitch() {
     stage.Focus(items,focus,desktop,foreground);
     windows.check(0b1111);
     remote=nullptr;
+    stage.Separate(items[1],desktop);
+    require(!stage.ManualGroup(items[0],desktop) && !stage.ManualGroup(items[1],desktop));
     testTime=0;
 }
 

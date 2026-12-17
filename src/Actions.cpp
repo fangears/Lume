@@ -308,10 +308,11 @@ void App::UpdateTray() {
     if (model_.showMenuBar && IsWindowVisible(bar_.hwnd)) Position(bar_,model_.MenuBar(),true);
 }
 
-void App::ShowNativeTray() {
-    if (!model_.hideTaskbar || closing_ || fullScreen_ || !shell_.PeekPrimary(true)) return;
+bool App::ShowNativeTray() {
+    if (!model_.hideTaskbar || closing_ || fullScreen_ || !shell_.PeekPrimary(true)) return false;
     HideDock(dock_);
     SetTimer(board_.hwnd,TrayHide,8500,nullptr);
+    return true;
 }
 
 void App::TrayPanel(bool show,int offset) {
@@ -683,14 +684,15 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
     QueueRefresh();
 }
 
-void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fromMission) {
+bool App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fromMission) {
     const auto* selected=model_.DockItem(index);
-    if (!selected) return;
+    if (!selected) return false;
     if (size_t(index)>=model_.windows.size()) {
-        if (s.view!=View::Dock || switchingSpace_) return;
+        if (s.view!=View::Dock || switchingSpace_) return false;
         const auto other=*selected;
         if (active_) Board(false);
-        if (windows_.ActivateOther(other)) {
+        const bool accepted=windows_.ActivateOther(other);
+        if (accepted) {
             // 外壳异步切换桌面，目标窗口始终留在所属桌面。等待新桌面快照后再调度。
             switchingSpace_=true;
             genie_.Stop();
@@ -700,14 +702,14 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
             SetTimer(board_.hwnd,ForegroundSettled,420,nullptr);
         }
         QueueRefresh(true);
-        return;
+        return accepted;
     }
     const auto& apps=model_.windows;
     auto item=apps[index];
     const auto active=std::find_if(apps.begin(),apps.end(),[](auto& a){return a.isActive;});
     if (item.snapGroup || (active!=apps.end() && active->snapGroup)) join=false;
     if (join && stage_.Enabled() && active!=apps.end()) {
-        if (active->monitor!=item.monitor || switchingSpace_ || space_.id==GUID{}) return;
+        if (active->monitor!=item.monitor || switchingSpace_ || space_.id==GUID{}) return false;
         stage_.Join(*active,item,space_.id);
     }
     auto* local=RailFor(item.monitor);
@@ -724,7 +726,7 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
             item=*next;
             item.isActive=false;
         }
-        else if (transitioning) return;
+        else if (transitioning) return false;
     }
     const bool minimized=IsIconic(item.handle)!=FALSE;
     if (genie_.Active()) genie_.Stop();
@@ -753,13 +755,14 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
         stage_.Enabled() && !switchingSpace_) {
         stage_.Select(item,apps,space_.id);
     }
-    if (minimize) {StopTransition(item.monitor);windows_.Minimize(item.handle);}
+    bool accepted=true;
+    if (minimize) {StopTransition(item.monitor);accepted=windows_.Minimize(item.handle);}
     else {
         if (!minimized && !switchingSpace_) stage_.CancelPendingMinimize(item,space_.id);
         if (item.isSettings && item.handle==settingsWindow_ && IsSettingsWindow(item.handle)) {
             if (!minimized) windows_.Recover(item.handle);
             OpenSettings();
-        } else if (!windows_.Activate(item.handle)) StopTransition(item.monitor);
+        } else if (!windows_.Activate(item.handle)) {StopTransition(item.monitor);accepted=false;}
         else if (minimized && !switchingSpace_) stage_.RestoreSubmitted(item,space_.id);
     }
     if (minimized) {
@@ -769,21 +772,24 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
     if (active_) Board(false);
     SetTimer(board_.hwnd,StageLayout,240,nullptr);
     QueueRefresh(true);
+    return accepted;
 }
 
-void App::ShowDesktop() {
+bool App::ShowDesktop() {
     genie_.Stop();
-    if (switchingSpace_ || drag_.source || menuOpen_) return;
+    if (switchingSpace_ || drag_.source || menuOpen_) return false;
     if (active_) Board(false);
     if (space_.id==GUID{} || space_.id!=windows_.CurrentDesktop().id) {
         NotifyProblem(L"暂时无法确认当前桌面，请稍后再试。");
-        return;
+        return false;
     }
     RefreshWindows(false);
+    bool sent{};
     if (stage_.Enabled()) {
         StopTransition();
         desktopRevealed_=true;
-        if (stage_.ShowDesktop(model_.windows,space_.id,parkResults_))
+        sent=stage_.ShowDesktop(model_.windows,space_.id,parkResults_);
+        if (sent)
             SetTimer(board_.hwnd,DesktopSettled,380,nullptr);
         EachRail([&](Surface& rail) {
             rail.strip.offset=0;
@@ -792,9 +798,10 @@ void App::ShowDesktop() {
         Render(false);
     } else {
         // 不启用台前调度，也不还原用户原先自行最小化的应用。
-        reveal_.Toggle(model_.windows,space_.id);
+        sent=reveal_.Toggle(model_.windows,space_.id);
     }
     QueueRefresh(true);
+    return sent;
 }
 
 void App::Fire(Surface& s,Button button) {

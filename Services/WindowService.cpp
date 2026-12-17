@@ -558,9 +558,9 @@ bool WindowService::ActivateOther(const WindowItem& item) {
     return SetForegroundWindow(focus) != FALSE || GetForegroundWindow() == focus;
 }
 
-void WindowService::Minimize(HWND handle) {
-    if (const auto target=CurrentWindow(handle); target && !IsIconic(handle))
-        RequestWindowShow(*target,SW_MINIMIZE);
+bool WindowService::Minimize(HWND handle) {
+    const auto target=CurrentWindow(handle);
+    return target && (IsIconic(handle) || RequestWindowShow(*target,SW_MINIMIZE));
 }
 
 bool WindowService::IsDesktopForeground(HWND window) {

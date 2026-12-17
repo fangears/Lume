@@ -100,24 +100,26 @@ bool AgentRuntime::WindowAction(Verb verb,const JsonObject& plan) {
     const auto w=*m.DockItem(i);
     const bool here=size_t(i)<m.windows.size();
     switch (verb) {
-    case Verb::Activate:
-        app.SwitchTo(app.dock_,i,{},false,true);
-        return true;
+    case Verb::Activate: {
+        const bool mission=app.mission_.Active();
+        if (mission) {app.mission_.Close();app.refreshAfterMission_=true;}
+        return app.SwitchTo(app.dock_,i,{},false,true,mission);
+    }
     case Verb::Minimize:
         if (!here) return false;
         app.StopTransition(w.monitor);
-        app.windows_.Minimize(w.handle);
+        if (!app.windows_.Minimize(w.handle)) return false;
         break;
     case Verb::Recover: return here && app.windows_.Recover(w.handle);
     case Verb::Group: {
         const auto front=std::ranges::find(m.windows,true,&WindowItem::isActive);
         if (!here || !app.stage_.Enabled() || front==m.windows.end() || front->handle==w.handle ||
             front->snapGroup || w.snapGroup || front->monitor!=w.monitor || app.space_.id==GUID{}) return false;
-        app.SwitchTo(app.dock_,i,{},true,true);
+        if (!app.SwitchTo(app.dock_,i,{},true,true)) return false;
         break;
     }
     case Verb::Separate:
-        if (!here || !app.stage_.Enabled() || w.snapGroup) return false;
+        if (!here || !app.stage_.ManualGroup(w,app.space_.id)) return false;
         app.stage_.Separate(w,app.space_.id);
         break;
     case Verb::Close: return menu::CloseTask(w);
@@ -233,8 +235,23 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
         break;
     }
     case Verb::EndMission:if (app.mission_.Active()) app.FinishMission(true);break;
-    case Verb::Desktop:app.ShowDesktop();break;
-    case Verb::RevealDesktop:app.Fire(app.control_,{{},Action::Desktop});break;
+    case Verb::Desktop:accepted=app.ShowDesktop();break;
+    case Verb::RevealDesktop: {
+        const auto next=app.reveal_.Next(m.windows,app.space_.id,app.stage_.Enabled());
+        if (String(plan,L"expected")!=desktopActions[int(next)] || app.space_.id!=app.windows_.CurrentDesktop().id) {
+            m.desktopAction=next;
+            return desktop::Failure(6,L"控制中心的动作与请求不一致，请重新核对运行清单。");
+        }
+        app.Control(false);
+        if (next==DesktopAction::Zones) app.Board(true);
+        else {
+            if (app.active_) app.Board(false);
+            accepted=app.reveal_.Run(next,m.windows,app.space_.id);
+            m.desktopAction=app.reveal_.Next(m.windows,app.space_.id,app.stage_.Enabled());
+            app.QueueRefresh();
+        }
+        break;
+    }
     case Verb::Activate: case Verb::Minimize: case Verb::Recover: case Verb::Group: case Verb::Separate:
     case Verb::Close: case Verb::CloseAll: case Verb::EndTask: case Verb::NewWindow: case Verb::PrivateWindow:
     case Verb::RevealApp: case Verb::DockMove:
@@ -247,7 +264,7 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
             slot=i;
         }
         if (slot==-1) throw Invalid{L"请使用当前常驻应用名称。"};
-        if (const auto i=m.DockWindow(slot);i>=0) app.SwitchTo(app.dock_,i,{},false,true);
+        if (const auto i=m.DockWindow(slot);i>=0) accepted=app.SwitchTo(app.dock_,i,{},false,true);
         else {
             const auto target=m.pins[slot].target;
             accepted=target.Launch(app.board_.hwnd);
@@ -261,11 +278,17 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
         break;
     case Verb::FileOpen: case Verb::FileReveal: case Verb::FileRename: case Verb::DownloadOpen: case Verb::DownloadReveal:
         accepted=FileAction(verb,plan,output);break;
-    case Verb::Downloads:app.StackDownloads(true);break;
+    case Verb::Downloads:app.StackDownloads(true);accepted=IsWindowVisible(app.downloads_.hwnd)!=FALSE;break;
     case Verb::Tray:
         app.TrayPanel(true);
         accepted=IsWindowVisible(app.trayPanel_.hwnd)!=FALSE;
         break;
+    case Verb::TrayPage:
+        if (!IsWindowVisible(app.trayPanel_.hwnd)) throw Invalid{L"请先打开托盘面板。"};
+        app.TrayPanel(true,Integer(plan.GetNamedNumber(L"offset"),0,app.trayPanel_.layout.maxOffset));
+        accepted=IsWindowVisible(app.trayPanel_.hwnd)!=FALSE;
+        break;
+    case Verb::TrayExpand:accepted=app.trayService_.CanExpand() && app.trayService_.Expand();break;
     case Verb::TrayClick: case Verb::TrayDouble: case Verb::TrayContext: {
         const auto id=String(plan,L"tray");
         const auto found=std::ranges::find_if(m.trayItems,[&](const auto& item){return item.id && id==std::to_wstring(item.id);});
@@ -275,8 +298,8 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
         break;
     }
     case Verb::TrayRefresh:app.trayService_.Refresh();break;
-    case Verb::NativeTray:app.ShowNativeTray();break;
-    case Verb::Calendar:app.Calendar(true);break;
+    case Verb::NativeTray:accepted=app.ShowNativeTray();break;
+    case Verb::Calendar:app.Calendar(true);accepted=IsWindowVisible(app.calendar_.hwnd)!=FALSE;break;
     case Verb::CalendarDate: {
         const auto value=Integer(plan.GetNamedNumber(L"date"),16010101,99991231);
         SYSTEMTIME date{};
@@ -284,10 +307,11 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
         FILETIME checked{};
         if (!SystemTimeToFileTime(&date,&checked)) throw Invalid{L"日期无效。"};
         if (!IsWindowVisible(app.calendar_.hwnd)) app.Calendar(true);
+        if (!IsWindowVisible(app.calendar_.hwnd)) {accepted=false;break;}
         app.Fire(app.calendar_,{{},Action::CalendarDay,value});
         break;
     }
-    case Verb::Control:app.Control(true);break;
+    case Verb::Control:app.Control(true);accepted=IsWindowVisible(app.control_.hwnd)!=FALSE;break;
     case Verb::HidePanels:
         app.Control(false);app.TrayPanel(false);app.StackDownloads(false);app.Calendar(false);break;
     case Verb::System:accepted=OpenSystem(String(plan,L"target"));break;
