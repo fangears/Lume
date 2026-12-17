@@ -13,6 +13,17 @@ constexpr GUID desktop{22};
 HWND focus{},remote{};
 HWND WINAPI foreground() {return focus;}
 BOOL WINAPI activate(HWND window) {focus=window;return TRUE;}
+// 只延迟指定的测试窗口，让每一步窗口快照都能确定地落在两条异步命令之间。
+HWND delayed{},interruptAfter{};
+std::vector<int> queued;
+ULONGLONG testTime{};
+ULONGLONG WINAPI ticks() {return testTime?testTime:GetTickCount64();}
+BOOL WINAPI post(HWND window,int command) {
+    if (window==interruptAfter) focus=nullptr;
+    if (window!=delayed) return ShowWindowAsync(window,command);
+    queued.push_back(command);
+    return TRUE;
+}
 bool sameProcess{};
 DWORD WINAPI controller() {return sameProcess?GetCurrentProcessId():0;}
 struct Manager final : IVirtualDesktopManager {
@@ -43,7 +54,11 @@ HRESULT manager(REFCLSID cls,IUnknown*,DWORD,REFIID iid,void** out) {
 #define GetForegroundWindow fixture::foreground
 #define SetForegroundWindow fixture::activate
 #define CoCreateInstance fixture::manager
+#define ShowWindowAsync fixture::post
+#define GetTickCount64 fixture::ticks
 #include "Services/StageManager.cpp"
+#undef GetTickCount64
+#undef ShowWindowAsync
 #undef CoCreateInstance
 #undef SetForegroundWindow
 #undef GetForegroundWindow
@@ -203,6 +218,96 @@ void run() {
     windows.check(0b10000);
 }
 
+void rapidFolders() {
+    remote=nullptr;
+    testTime=100;
+    Windows windows;
+    const auto first=windows.add(L"explorer.exe",32,52);
+    const auto slow=windows.add(L"explorer.exe",72,92);
+    windows.add(L"explorer.exe",112,132);
+    const auto manual=windows.add(L"explorer.exe",152,172);
+    const auto other=windows.add(L"editor.exe",192,212);
+    ShowWindow(manual,SW_SHOWMINNOACTIVE);
+    focus=other;
+    auto& items=windows.items;
+    StageManager stage;
+    stage.SetEnabled(true);
+    auto refresh=[&] {
+        windows.refresh(stage);
+        require(items[3].isMinimized && !items[3].stageParked);
+    };
+    auto switchTo=[&](int i) {
+        stage.Select(items[i],items,desktop,false);
+        focus=items[i].handle;
+        ShowWindow(focus,SW_SHOWNOACTIVATE);
+        refresh();
+        stage.Focus(items,focus,desktop,foreground);
+        refresh();
+    };
+    refresh();
+    // 枚举中途焦点离开又回到同一窗口。上次切换被打断，此次必须补齐余下成员。
+    interruptAfter=first;
+    stage.Focus(items,focus,desktop,foreground);
+    interruptAfter=nullptr;
+    focus=other;
+    refresh();
+    require(items[0].stageParked && !items[1].stageParked);
+    stage.Focus(items,focus,desktop,foreground);
+    windows.check(0b10000);
+    refresh();
+    delayed=slow;
+    // 先还原整组，又立刻切到其他应用。慢窗口仍处于最初的最小化状态，
+    // 并非已确认第二次收起。即使有多次反向操作，中间帧也不能吃掉最后一条命令。
+    for (int count:{1,3,8}) {
+        for (int i=0;i<count;++i) {
+            switchTo(0);
+            require(focus==first && items[1].isMinimized && items[1].stageParked);
+            switchTo(4);
+            require(focus==other && items[0].stageParked && items[1].stageParked && items[2].stageParked);
+        }
+        require(queued.size()==size_t(count)*2);
+        for (int cmd:queued) {
+            ShowWindow(slow,cmd);
+            refresh();
+            if (cmd==SW_SHOWMINNOACTIVE) require(items[1].isMinimized && items[1].stageParked);
+        }
+        queued.clear();
+        windows.check(0b10000);
+    }
+    // 显示桌面也要抵消已投递的整组还原。两个事件被合并成一次快照时按最终状态结算。
+    switchTo(0);
+    StageManager::DesktopResults clear;
+    require(stage.ShowDesktop(items,desktop,clear) && clear.submitted==3);
+    require(queued==std::vector<int>{SW_SHOWNOACTIVATE,SW_SHOWMINNOACTIVE});
+    for (int cmd:queued) ShowWindow(slow,cmd);
+    queued.clear();
+    windows.check(0);
+    refresh();
+    testTime+=600;
+    refresh();
+    require(items[1].stageParked);
+    // 请求已由系统接受，但目标窗口未还原。保持侧栏入口，允许下一次显式选择重试。
+    switchTo(0);
+    require(queued==std::vector<int>{SW_SHOWNOACTIVATE});
+    queued.clear();
+    testTime+=600;
+    require(items[1].isMinimized && items[1].stageParked);
+    // 未收到新的系统事件时，用户点击仍须结算已经超时的请求。
+    stage.Select(items[0],items,desktop,false);
+    require(queued==std::vector<int>{SW_SHOWNOACTIVATE});
+    delayed=nullptr;
+    ShowWindow(slow,queued.front());
+    queued.clear();
+    refresh();
+    require(!items[1].isMinimized && !items[1].stageParked);
+    ShowWindow(slow,SW_SHOWMINNOACTIVE);
+    refresh();
+    require(items[1].isMinimized && !items[1].stageParked);
+    stage.SetEnabled(false);
+    windows.check(0b10101);
+    testTime=0;
+}
+
 // 用另一个进程的真实窗口来回切换，验证同进程白名单不会影响普通应用的收起与归还。
 int peerWindow() {
     wchar_t name[96]{};
@@ -330,10 +435,10 @@ int main(int argc,char** argv) {
     const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
-    try {fixture::run();fixture::settingsLifecycle(name);}
+    try {fixture::run();fixture::rapidFolders();fixture::settingsLifecycle(name);}
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetThreadDesktop(previous);
     CloseDesktop(desktop);
-    if (!code) std::puts("已验证同应用整组还原、单选、手动最小化、虚拟桌面隔离、设置跨进程切换及退出撤销。");
+    if (!code) std::puts("已验证多文件夹快速切换、整组还原、单选、手动最小化、虚拟桌面隔离、设置跨进程切换及退出撤销。");
     return code;
 }

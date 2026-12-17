@@ -47,6 +47,8 @@ struct Parked {
     Scope scope;
     ULONGLONG sent;
     Phase phase{Minimizing};
+    unsigned outstanding{phase==Minimized?0u:1u};
+    bool lastIconic{phase!=Minimizing};
 
     // 还原与主程序的还原检查保留同样的时间，允许抵消忙碌窗口尚未执行的命令。
     // 收起仍只在最初的 100 毫秒用于动画，确认最小化后不再重复提交。
@@ -54,10 +56,26 @@ struct Parked {
         return phase != Minimized && GetTickCount64()-sent < (phase==Restoring ? 300u : 380u);
     }
 
+    void Reverse(Phase next) {
+        ++outstanding;
+        phase=next;
+        sent=GetTickCount64();
+    }
+
     bool Released(bool iconic) {
-        if (phase == Restoring) return !iconic || !Pending();
-        if (iconic) phase = Minimized;
-        return !iconic && !Pending();
+        if (phase==Minimized) return !iconic;
+        // 快速来回切换会在同一窗口队列中交替排入还原和收起。旧的最小化状态
+        // 不能确认新命令，每次实际变化只确认一步。快照合并时到期以实况为准。
+        if (lastIconic!=iconic) {
+            lastIconic=iconic;
+            --outstanding;
+        }
+        if (outstanding && Pending()) return false;
+        if (!iconic) return true;
+        // 还原超时但仍最小化时，保留本次收起的归属，下次选择仍能整组还原。
+        phase=Minimized;
+        outstanding=0;
+        return false;
     }
 };
 
@@ -241,7 +259,8 @@ struct StageManager::State {
         if ((foreground && foreground()!=target) || ThreadOf(window,item.processId)!=thread ||
             (!returning && IsIconic(window))) return false;
         if (!ShowWindowAsync(window,SW_SHOWMINNOACTIVE)) return false;
-        parked[window]={item.processId,thread,expected,GetTickCount64()};
+        if (returning) held->second.Reverse(Parked::Minimizing);
+        else parked[window]={item.processId,thread,expected,GetTickCount64()};
         return true;
     }
 
@@ -258,6 +277,7 @@ struct StageManager::State {
     }
 
     ~State() {
+        Prune();
         for (const auto& [window, record] : parked) {
             if (record.phase != Parked::Restoring && CanRestore(window, record)) Restore(window, record);
         }
@@ -309,7 +329,8 @@ void StageManager::MarkParked(std::span<WindowItem> items,const GUID& desktop) {
     for (auto& item:items) {
         const auto held=state_->parked.find(item.handle);
         item.stageParked=held!=state_->parked.end() && held->second.pid==item.processId &&
-            held->second.scope==Scope{item.monitor,desktop} && held->second.phase!=Parked::Restoring;
+            held->second.scope==Scope{item.monitor,desktop} &&
+            (item.isMinimized || held->second.phase==Parked::Minimizing);
     }
 }
 
@@ -323,6 +344,8 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
     state.singlePid=single?target.processId:0;
     state.last=nullptr;
     if (single) return;
+    // 没有新窗口事件时，用户也可能再次点击上次未能还原的同一组。
+    state.Prune();
     // 后排窗口先还原，主窗口由调用方最后激活。已列在程序坞的最小化窗口不跟随。
     for (const auto& item:items) {
         if (item.handle==target.handle || item.monitor!=target.monitor || !SameApp(target,item) ||
@@ -332,8 +355,7 @@ void StageManager::Select(const WindowItem& target,std::span<const WindowItem> i
             auto& record=held->second;
             if (record.phase!=Parked::Restoring && state.CanRestore(item.handle,record,true) &&
                 State::Restore(item.handle,record)) {
-                record.phase=Parked::Restoring;
-                record.sent=GetTickCount64();
+                record.Reverse(Parked::Restoring);
             }
         } else if (includeMinimized && item.isMinimized && IsIconic(item.handle) &&
                    Ordinary(item.handle) && state.InScope(item.handle,scope,true)) {
@@ -365,8 +387,7 @@ bool StageManager::CancelPendingMinimize(const WindowItem& item,const GUID& desk
     // 最小化已投递但对方的消息队列还未处理。按同一队列的顺序抵消，
     // 不能晚些再夺回焦点，也不能碰用户手动最小化的其他窗口。
     if (!ShowWindowAsync(item.handle,SW_SHOWNOACTIVATE)) return false;
-    record.phase=Parked::Restoring;
-    record.sent=GetTickCount64();
+    record.Reverse(Parked::Restoring);
     return true;
 }
 
@@ -458,7 +479,7 @@ bool StageManager::ShowDesktop(std::span<const WindowItem> items,const GUID& des
     state.Prune();
     bool sent=false;
     for (const auto& item:items) {
-        if (!item.monitor || item.isMinimized) continue;
+        if (!item.monitor) continue;
         // 用户主动点击程序坞，前台会在第一扇窗口收起时切换。逐扇重新核对当前桌面。
         if (!state.Park(item,{item.monitor,desktop},nullptr,nullptr,true)) continue;
         const auto& record=state.parked.at(item.handle);
@@ -483,18 +504,18 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
     const Scope scope{lead->monitor, desktop};
     if (!state.InScope(target, scope, true)) return;
     const bool switched=state.last!=target || state.scope!=scope;
-    state.last=target;
     state.scope=scope;
     state.Prune();
 
     // 非前台的新窗口、标题更新和缩放通知不构成切换，不能因此收起用户的新窗口。
     if (!switched) return;
     const bool single=state.single==target && state.singlePid==lead->processId;
-    state.single=nullptr;
+    // 短暂失焦可能中断同组处理，只有整次遍历完成后才能去重相同的前台通知。
+    state.last=nullptr;
     for (const auto& item : current) {
         if (item.monitor != scope.monitor) continue;
         HWND window = item.handle;
-        if (foreground() != target) break;
+        if (foreground() != target) return;
         if (Together(*lead, item, desktop)) {
             if (single && window!=target && SameApp(*lead,item)) continue;
             const auto held = state.parked.find(window);
@@ -502,15 +523,19 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
                               held->second.pid==item.processId;
             if (ours && held->second.phase != Parked::Restoring) {
                 if (window == target) {
-                    if (!CancelPendingMinimize(item,desktop)) state.parked.erase(held);
+                    CancelPendingMinimize(item,desktop);
                 }
                 else if (state.CanRestore(window, held->second) && foreground() == target &&
                          State::Restore(window, held->second))
-                    held->second = {item.processId, held->second.thread, scope, GetTickCount64(), Parked::Restoring};
+                    held->second.Reverse(Parked::Restoring);
             }
             continue;
         }
         state.Park(item,scope,target,foreground,false);
+    }
+    if (foreground()==target) {
+        state.last=target;
+        state.single=nullptr;
     }
 }
 
