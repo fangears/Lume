@@ -1,4 +1,5 @@
 #include "Services/SnapLayout.h"
+#include "Services/Dpi.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -139,15 +140,46 @@ void gaps() {
         }
     }
 }
+
+void restoreFrames() {
+    // 只在未激活的私有桌面模拟系统最小化占位尺寸。不能创建时仍运行几何测试。
+    const auto original=GetThreadDesktop(GetCurrentThreadId());
+    const auto name=L"Lume.Snap.Read."+std::to_wstring(GetCurrentProcessId());
+    const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+    if (!desktop || !SetThreadDesktop(desktop)) {
+        if (desktop) CloseDesktop(desktop);
+        std::puts("无法创建隔离桌面，跳过还原边界实窗测试。");
+        return;
+    }
+    const auto previousDpi=lume::dpi::Thread(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const auto h=CreateWindowExW(0,L"STATIC",L"",WS_POPUP|WS_MINIMIZEBOX,100,100,600,400,
+                                  nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    bool valid=false;
+    if (h) {
+        ShowWindow(h,SW_SHOWNOACTIVATE);
+        const auto ordinary=Read(h,true);
+        const auto resize=[&](int w,int height) {
+            return SetWindowPos(h,nullptr,0,0,w,height,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOMOVE);
+        };
+        const int width=GetSystemMetrics(SM_CXMINIMIZED),height=GetSystemMetrics(SM_CYMINIMIZED);
+        valid=ordinary && resize(width,height) && !IsIconic(h) && !Read(h,true) &&
+              resize(width*3,height) && Read(h,true) && resize(600,400) && Read(h,true);
+        DestroyWindow(h);
+    }
+    if (previousDpi) lume::dpi::Thread(previousDpi);
+    SetThreadDesktop(original);
+    CloseDesktop(desktop);
+    if (!valid) throw std::runtime_error("还原过程中的最小化占位被当成真实边界");
+}
 } // namespace
 
 int main() {
     int failures=0;
-    for (auto test:{layouts,exclusions,legacy,layeredLayouts,gaps}) {
+    for (auto test:{layouts,exclusions,legacy,layeredLayouts,gaps,restoreFrames}) {
         try {test();}
         catch (const std::exception& error) {std::fprintf(stderr,"%s\n",error.what());++failures;}
     }
     if (failures) return 1;
-    std::puts("已验证贴靠布局、比例调整、部分填充、前后顺序、跨屏隔离和旧系统回退。");
+    std::puts("已验证贴靠布局、比例调整、部分填充、分层顺序、跨屏隔离和旧系统回退。");
     return 0;
 }

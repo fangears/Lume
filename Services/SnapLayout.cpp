@@ -1,7 +1,7 @@
 #include "SnapLayout.h"
+#include "Dpi.h"
 #include <dwmapi.h>
 #include <algorithm>
-#include <bit>
 
 namespace lume::snap {
 
@@ -9,7 +9,7 @@ std::optional<Pane> Read(HWND window,bool includeFloating) {
     if (!window || !IsWindowVisible(window) || IsIconic(window) || IsZoomed(window)) return {};
     // Windows 10 1903 之前没有此入口。未贴靠和不支持查询需要分开处理。
     using Query=BOOL (WINAPI*)(HWND);
-    static const auto query=std::bit_cast<Query>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"IsWindowArranged"));
+    static const auto query=dpi::detail::UserFunction<Query>("IsWindowArranged");
     const bool arranged=query && query(window);
     if (query && !arranged && !includeFloating) return {};
     const auto style=GetWindowLongPtrW(window,GWL_STYLE);
@@ -20,7 +20,18 @@ std::optional<Pane> Read(HWND window,bool includeFloating) {
     RECT frame{};
     if (FAILED(DwmGetWindowAttribute(window,DWMWA_EXTENDED_FRAME_BOUNDS,&frame,sizeof(frame))) &&
         !GetWindowRect(window,&frame)) return {};
-    if (IsRectEmpty(&frame)) return {};
+    if (IsRectEmpty(&frame) || IsIconic(window) || IsZoomed(window) || !IsWindowVisible(window)) return {};
+    // 还原时最小化标记可能先消失，桌面合成器仍短暂返回最小化占位的边界。
+    // 此时跳过这一帧，不能把原组成员当成已拖出分屏的普通窗口。
+    static const auto scale=dpi::detail::UserFunction<decltype(&GetDpiForWindow)>("GetDpiForWindow");
+    static const auto metric=dpi::detail::UserFunction<decltype(&GetSystemMetricsForDpi)>("GetSystemMetricsForDpi");
+    const auto dpi=scale?scale(window):0;
+    auto limit=[&](int id) {
+        const int system=GetSystemMetrics(id);
+        return dpi && metric?std::max(system,metric(id,dpi)):system;
+    };
+    if (frame.bottom-frame.top<=limit(SM_CYMINIMIZED) && frame.right-frame.left<=limit(SM_CXMINIMIZED))
+        return {};
     return Pane{window,frame,arranged,!query};
 }
 
