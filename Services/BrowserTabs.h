@@ -1,6 +1,7 @@
 #pragma once
 #include "WindowService.h"
 #include <cstdint>
+#include <string_view>
 #include <thread>
 
 namespace lume::tabs {
@@ -30,7 +31,9 @@ public:
     void Apply(List&);
     void Retain(std::span<const WindowIdentity> live);
     void Forget(WindowIdentity window);
-    void Clear() {entries_.clear();}
+    void SaveStrip(const List&,std::wstring_view caption,bool privateWindow);
+    bool LoadStrip(List&,std::wstring_view caption,bool privateWindow) const;
+    void Clear() {entries_.clear();strips_.clear();}
     size_t Size() const {return entries_.size();}
 private:
     struct Entry {
@@ -40,6 +43,9 @@ private:
         std::shared_ptr<const Image> image;
     };
     std::vector<Entry> entries_;
+    // 有的浏览器最小化时会卸载整个标签栏。只记已核对过的标题和身份，不额外持有图片。
+    struct Strip { List labels;std::wstring caption;bool privateWindow{}; };
+    std::vector<Strip> strips_;
 };
 
 // 辅助功能查询、缩图和标签切换均在单独的后台线程执行。

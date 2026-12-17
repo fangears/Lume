@@ -53,6 +53,23 @@ void exercise() {
     cache.Remember(list,image);
     cache.Clear();
     Check(!cache.Size());
+    list.items[0].image=image;
+    cache.SaveStrip(list,L"窗口标题",false);
+    List saved{a};
+    Check(!cache.LoadStrip(saved,L"窗口标题",true));
+    Check(!cache.LoadStrip(saved,L"不同标题",false));
+    List invalid{recycled};
+    Check(!cache.LoadStrip(invalid,L"窗口标题",false));
+    Check(cache.LoadStrip(saved,L"窗口标题",false) && saved.items[0].key==list.items[0].key &&
+        !saved.items[0].image && saved.items[0].selected);
+    cache.Retain({&b,1});
+    saved.items.clear();
+    Check(!cache.LoadStrip(saved,L"窗口标题",false));
+    cache.SaveStrip(list,L"窗口标题",true);
+    Check(cache.LoadStrip(saved,L"窗口标题",true) && !saved.items[0].image);
+    cache.Clear();
+    saved.items.clear();
+    Check(!cache.LoadStrip(saved,L"窗口标题",true));
     WindowItem w;
     w.exePath=L"C:\\demo\\CHROME.EXE";
     Check(Supported(w));

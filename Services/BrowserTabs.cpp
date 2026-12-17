@@ -20,9 +20,29 @@ bool Supported(const WindowItem& w) {
 
 void Cache::Retain(std::span<const WindowIdentity> live) {
     std::erase_if(entries_,[&](const Entry& e){return std::ranges::find(live,e.window)==live.end();});
+    std::erase_if(strips_,[&](const Strip& s){return std::ranges::find(live,s.labels.window)==live.end();});
 }
 void Cache::Forget(WindowIdentity window) {
     std::erase_if(entries_,[&](const Entry& e){return e.window==window;});
+    std::erase_if(strips_,[&](const Strip& s){return s.labels.window==window;});
+}
+void Cache::SaveStrip(const List& list,std::wstring_view caption,bool privateWindow) {
+    std::erase_if(strips_,[&](const Strip& s){return s.labels.window==list.window;});
+    if (caption.empty() || list.items.size()>512 || std::ranges::count(list.items,true,&Tab::selected)!=1) return;
+    if (strips_.size()>=16) strips_.erase(strips_.begin());
+    List labels{list.window};
+    labels.items.reserve(list.items.size());
+    for (const auto& tab:list.items) labels.items.push_back({tab.key,tab.title,tab.selected});
+    strips_.push_back({std::move(labels),std::wstring(caption),privateWindow});
+}
+bool Cache::LoadStrip(List& list,std::wstring_view caption,bool privateWindow) const {
+    if (!list.items.empty() || caption.empty()) return false;
+    for (const auto& s:strips_) {
+        if (s.labels.window!=list.window || s.privateWindow!=privateWindow || s.caption!=caption) continue;
+        list=s.labels;
+        return true;
+    }
+    return false;
 }
 void Cache::Remember(const List& list,std::shared_ptr<const Image> image) {
     const auto selected=std::ranges::find(list.items,true,&Tab::selected);
@@ -96,7 +116,8 @@ bool previewAllowed(WindowIdentity id) {
 
 struct View {
     List list;
-    bool privateWindow{},profileButton{};
+    bool privateWindow{},profileButton{},edgeStrip{};
+    std::wstring caption;
     ComPtr<Pattern> selected;
     ComPtr<Pattern> requested;
     Node target;
@@ -129,7 +150,9 @@ class Reader {
                 FAILED(item->get_CachedControlType(&type)) || type==UIA_DocumentControlTypeId) continue;
             item->get_CachedClassName(&name.value);
             const auto cls=name.Get();
-            if (type==UIA_ButtonControlTypeId && (cls==L"AvatarToolbarButton" || cls==L"ProfileToolbarButton")) {
+            if (cls==L"EdgeTabStripRegionView") view.edgeStrip=true;
+            if (type==UIA_ButtonControlTypeId && (cls==L"AvatarToolbarButton" ||
+                cls==L"EdgeAvatarToolbarButton" || cls==L"ProfileToolbarButton")) {
                 const auto label=titleOf(item.Get());
                 view.profileButton=!label.empty();
                 view.privateWindow|=privateMode(label);
@@ -191,7 +214,8 @@ public:
         count_=0;
         if (!types_ || !available(window) || FAILED(ui_->ElementFromHandle(window.handle,&root)) || !root)
             return view;
-        view.privateWindow=privateMode(titleOf(root.Get()));
+        view.caption=titleOf(root.Get());
+        view.privateWindow=privateMode(view.caption);
         if (!Visit(root.Get(),view,wanted,0) || !available(window)) return {};
         return view;
     }
@@ -314,6 +338,14 @@ struct Service::State {
                     if (GetForegroundWindow()!=job.window.handle || IsIconic(job.window.handle)) continue;
                 } else if (!job.token && !current(job.window)) continue;
                 auto view=reader.Read(job.window,choose?&job.key:nullptr);
+                // 还原消息可能比浏览器重新挂载标签栏早一帧。重查真实控件，绝不按旧序号点选。
+                for (int retry=0;choose && view.list.items.empty() && retry<6 &&
+                     GetForegroundWindow()==job.window.handle && available(job.window);++retry) {
+                    std::unique_lock lock(mutex);
+                    if (signal.wait_for(lock,45ms,[&]{return obsolete || !Allows(job.window) || selection.window.handle;})) break;
+                    lock.unlock();
+                    view=reader.Read(job.window,&job.key);
+                }
                 if (view.list.window!=job.window) continue;
                 {
                     std::lock_guard lock(mutex);
@@ -324,12 +356,17 @@ struct Service::State {
                     activate(view);
                     continue;
                 }
-                const bool store=view.CanRecord() && previewAllowed(job.window);
-                auto image=store && !job.token?capture(view):nullptr;
+                const bool allowed=previewAllowed(job.window) && view.profileButton;
+                const bool strip=allowed && view.edgeStrip && !view.caption.empty();
+                const bool recall=strip && job.token && view.list.items.empty() && IsIconic(job.window.handle);
+                auto image=allowed && view.CanRecord() && !job.token?capture(view):nullptr;
                 std::lock_guard lock(mutex);
                 if (obsolete || !Allows(job.window)) continue;
+                const bool restored=recall && cache.LoadStrip(view.list,view.caption,view.privateWindow);
+                const bool store=allowed && !view.privateWindow && (view.selected || restored);
                 if (!store) cache.Forget(job.window);
-                else {
+                if (strip && (!restored || !store)) cache.SaveStrip(view.list,view.caption,view.privateWindow);
+                if (store) {
                     cache.Apply(view.list);
                     if (image) cache.Remember(view.list,std::move(image));
                 }

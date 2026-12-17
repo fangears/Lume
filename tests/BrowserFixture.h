@@ -37,7 +37,8 @@ struct Browser {
         auto folder=temp/(L"Lume.Chrome."+std::wstring(id));
         require(fs::create_directory(folder));
         profile=folder;
-        std::wstring pages=incognito?L" --incognito":L"";
+        const bool edge=!_wcsicmp(exe.filename().c_str(),L"msedge.exe");
+        std::wstring pages=incognito?(edge?L" --inprivate":L" --incognito"):L"";
         if (testTabs) {
             // 首尾两个标签标题完全相同。仅使用测试临时目录内的三种纯色网页。
             for (int i=0;i<3;++i) {

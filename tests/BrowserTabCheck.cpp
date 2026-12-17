@@ -30,12 +30,13 @@ HWND WINAPI TestForeground() {return testForeground.load();}
 #include "src/DockPreview.h"
 
 namespace fixture {
-void exercise(Browser& s,bool incognito) {
+void exercise(Browser& s,bool incognito,const fs::path& exe) {
     using namespace lume;
     using namespace lume::tabs;
     s.scan();require(s.handles.size()==1);
     WindowItem w;
-    w.exePath=L"chrome.exe";
+    w.exePath=exe.wstring();
+    require(Supported(w));
     w.handle=s.handles.front();
     w.threadId=GetWindowThreadProcessId(w.handle,&w.processId);
     testForeground=w.handle;
@@ -144,9 +145,15 @@ void exercise(Browser& s,bool incognito) {
     Sleep(400);
     list=inspect();
     require(list.items[0].selected && !list.items[2].selected);
+    // 模拟点击后窗口尚未回到前台，此时切走桌面又立刻返回。旧选择不能补发。
+    testForeground=nullptr;
+    tabs.Select(window,list.items[2].key);
+    Sleep(40);
     tabs.Watch(host,message,{});
     watch();
+    testForeground=w.handle;
     list=inspect();
+    require(list.items[0].selected && !list.items[2].selected);
     require(std::ranges::none_of(list.items,[](const Tab& t){return t.image!=nullptr;}));
     tabs.Stop();
     testForeground=nullptr;
@@ -157,7 +164,8 @@ int wmain(int argc,wchar_t** argv) {
     if (argc!=2 && argc!=3) return 2;
     const bool incognito=argc==3 && !wcscmp(argv[2],L"--incognito");
     const auto exe=std::filesystem::absolute(argv[1]);
-    if (!std::filesystem::is_regular_file(exe) || _wcsicmp(exe.filename().c_str(),L"chrome.exe")) return 2;
+    if (!std::filesystem::is_regular_file(exe) || (_wcsicmp(exe.filename().c_str(),L"chrome.exe") &&
+        _wcsicmp(exe.filename().c_str(),L"msedge.exe"))) return 2;
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     auto name=L"Lume.Test.Tabs."+std::to_wstring(GetCurrentProcessId());
     const auto old=GetThreadDesktop(GetCurrentThreadId());
@@ -169,7 +177,7 @@ int wmain(int argc,wchar_t** argv) {
     browser.desk=desk;
     try {
         browser.start(exe,name,true,incognito);
-        fixture::exercise(browser,incognito);
+        fixture::exercise(browser,incognito,exe);
     } catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());result=1;}
     try {browser.close();}
     catch (const std::exception& e) {
