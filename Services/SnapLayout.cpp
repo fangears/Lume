@@ -67,15 +67,20 @@ struct Layout {
         std::vector<LONG> columns{work.left,work.right};
         std::vector<RECT> rows;
         for (const auto& p:group) {
-            rows.push_back(p.frame);
-            columns.push_back(std::max(work.left,p.frame.left));
-            columns.push_back(std::min(work.right,p.frame.right));
+            // 只给每道接缝一次容差。若先切列再跳过窄列，另一排的分界线会把
+            // 一个真正的空位拆成多段小缝，使未完成的分屏过早结束等待。
+            auto r=p.frame;
+            if (length(work.left,r.left)<=gap) r.left=work.left;
+            r.right=length(r.right,work.right)<=gap?work.right:r.right+gap;
+            rows.push_back(r);
+            columns.push_back(r.left);
+            columns.push_back(r.right);
         }
         std::ranges::sort(columns);
         std::ranges::sort(rows,{},&RECT::top);
         for (size_t i=1;i<columns.size();++i) {
             const auto left=columns[i-1],right=columns[i];
-            if (length(left,right)<=gap) continue;
+            if (left==right) continue;
             auto bottom=work.top;
             for (const auto& r:rows) {
                 if (r.left>left || r.right<right) continue;
@@ -102,34 +107,50 @@ std::vector<Pane> Group(std::span<const Pane> candidates,HWND lead,RECT work,int
     const Layout layout{work,std::max(1,MulDiv(8,dpi,96)),std::max(1,MulDiv(3,dpi,96))};
     if (!layout.Fits(*active)) return {};
 
-    // 优先保留目标窗，其余重叠窗按前后顺序只取最上层，避免带出下层的旧布局。
-    std::vector<Pane> tiles;
-    for (const auto& p:candidates) {
-        if (!layout.Fits(p) || (p.window!=lead && layout.Overlaps(p.frame,active->frame))) continue;
-        if (std::ranges::any_of(tiles,[&](const Pane& t) {
-            return t.window==p.window || layout.Overlaps(t.frame,p.frame);
-        })) continue;
-        tiles.push_back(p);
+    // 先按前后顺序筛出互不遮挡的前排，目标窗无论排在哪一位都优先保留。
+    const auto start=static_cast<size_t>(active-candidates.begin());
+    auto blocked=[&](size_t i,const std::vector<size_t>& selected) {
+        const auto& p=candidates[i];
+        return std::ranges::any_of(selected,[&](size_t j) {
+            return candidates[j].window==p.window || layout.Overlaps(candidates[j].frame,p.frame);
+        });
+    };
+    std::vector<size_t> front{start};
+    std::vector<bool> pending(candidates.size());
+    for (size_t i=0;i<candidates.size();++i) {
+        if (i==start || !layout.Fits(candidates[i])) continue;
+        pending[i]=true;
+        if (!blocked(i,front)) front.push_back(i);
     }
-    if (tiles.size()<2) return {};
+    if (front.size()<2) return {};
 
-    // 未填满时只取从目标窗沿共边可达的部分。按原始顺序返回，保留前后台关系。
-    const auto start=std::ranges::find(tiles,lead,&Pane::window)-tiles.begin();
-    std::vector<size_t> queue{static_cast<size_t>(start)};
-    std::vector<bool> linked(tiles.size());
-    linked[start]=true;
-    for (size_t i=0;i<queue.size();++i) {
-        for (size_t j=0;j<tiles.size();++j) {
-            if (!linked[j] && layout.Adjacent(tiles[queue[i]].frame,tiles[j].frame)) {
-                linked[j]=true;
-                queue.push_back(j);
+    std::vector<size_t> linked{start};
+    auto adjacent=[&](size_t i,size_t j) {
+        return layout.Adjacent(candidates[linked[i]].frame,candidates[j].frame);
+    };
+    for (size_t i=0;i<linked.size();++i) {
+        for (auto j:front) {
+            if (!pending[j] || !adjacent(i,j)) continue;
+            pending[j]=false;
+            linked.push_back(j);
+        }
+    }
+    // 不与目标组共边的旧窗不应挡掉后面的互补窗。保留已连通的前排，
+    // 再沿共边补入未占位的窗口；同位置已有成员时绝不换成下层窗口。
+    if (linked.size()<front.size() && front.size()<candidates.size()) {
+        for (size_t i=0;i<linked.size();++i) {
+            for (size_t j=0;j<candidates.size();++j) {
+                if (!pending[j] || !adjacent(i,j)) continue;
+                pending[j]=false;
+                if (!blocked(j,linked)) linked.push_back(j);
             }
         }
     }
-    if (queue.size()<2) return {};
+    if (linked.size()<2) return {};
+    std::ranges::sort(linked);
     std::vector<Pane> result;
-    for (size_t i=0;i<tiles.size();++i)
-        if (linked[i]) result.push_back(tiles[i]);
+    result.reserve(linked.size());
+    for (auto i:linked) result.push_back(candidates[i]);
     if (std::ranges::any_of(result,&Pane::legacy) && !layout.Filled(result)) return {};
     return result;
 }

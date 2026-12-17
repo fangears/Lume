@@ -88,11 +88,66 @@ void legacy() {
     check({left,pane(2,{543,0,1350,1000},false,true)},1,{});
     check({left,pane(2,{543,0,1800,1000},false,true)},1,{1,2});
 }
+
+void layeredLayouts() {
+    const auto left=pane(1,{0,0,900,1000}),offset=pane(2,{970,0,1800,1000}),right=pane(3,{900,0,1800,1000});
+    // 上层右窗留有大段空白，不能抢占真正与当前左窗共边的位置。
+    check({left,offset,right},1,{1,3});
+    check({offset,left,right},1,{1,3});
+    check({right,offset,left},1,{3,1});
+    check({offset,left,right},2,{});
+    const auto first=pane(4,{0,0,600,1000}),third=pane(5,{1200,0,1800,1000});
+    const auto second=pane(6,{600,0,1200,1000}),wide=pane(7,{600,0,1800,1000});
+    check({first,offset,third,second},4,{4,5,6});
+    check({first,third,wide,second},4,{4,5,6});
+    check({first,wide,third,second},4,{4,7});
+    // 两层相同的分屏。任意重排或激活下面的窗口，也只能从各位置选一扇；
+    // 本轮未选中的窗口应仍可组成另一组，不能被同位置的窗口吞掉。
+    std::array stacked{left,right,pane(8,left.frame),pane(9,right.frame)};
+    do {
+        for (const auto& active:stacked) {
+            const auto group=Group(stacked,active.window,work,96);
+            const auto peer=std::ranges::find_if(stacked,[&](const Pane& p){return p.frame.left!=active.frame.left;});
+            if (group.size()!=2 || !Complete(group,work,96) ||
+                std::ranges::find(group,active.window,&Pane::window)==group.end() ||
+                std::ranges::find(group,peer->window,&Pane::window)==group.end())
+                throw std::runtime_error("同位置的分屏未保留主窗与对侧前排");
+            std::vector<Pane> rest;
+            for (const auto& p:stacked)
+                if (p.window!=active.window && p.window!=peer->window) rest.push_back(p);
+            if (Group(rest,rest.front().window,work,96).size()!=2)
+                throw std::runtime_error("另一层的窗口丢失");
+        }
+    } while (std::ranges::next_permutation(stacked,{},&Pane::window).found);
+}
+
+void gaps() {
+    // 下排的中线不能把上排十像素的空缺拆成两个可忽略的五像素空缺。
+    for (const int dpi:{96,120,144,192}) {
+        const int tolerance=MulDiv(8,dpi,96);
+        for (const int gap:{tolerance-1,tolerance,tolerance+1,tolerance+2}) {
+            const int split=900-gap/2;
+            std::array panes{pane(1,{0,0,split,500}),pane(2,{split+gap,0,1800,500}),
+                             pane(3,{0,500,900,1000}),pane(4,{900,500,1800,1000})};
+            const auto group=Group(panes,window(1),work,dpi);
+            const bool filled=gap<=tolerance;
+            if (group.size()!=4 || Complete(group,work,dpi)!=filled)
+                throw std::runtime_error("接缝被重复计算容差");
+            for (auto& p:panes) {p.arranged=false;p.legacy=true;}
+            if (Group(panes,window(1),work,dpi).size()!=(filled?4u:0u))
+                throw std::runtime_error("旧系统误合并未填满的分屏");
+        }
+    }
+}
 } // namespace
 
 int main() {
-    try {layouts();exclusions();legacy();}
-    catch (const std::exception& error) {std::fprintf(stderr,"%s\n",error.what());return 1;}
+    int failures=0;
+    for (auto test:{layouts,exclusions,legacy,layeredLayouts,gaps}) {
+        try {test();}
+        catch (const std::exception& error) {std::fprintf(stderr,"%s\n",error.what());++failures;}
+    }
+    if (failures) return 1;
     std::puts("已验证贴靠布局、比例调整、部分填充、前后顺序、跨屏隔离和旧系统回退。");
     return 0;
 }
