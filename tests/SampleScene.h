@@ -31,11 +31,11 @@ inline void Background(HDC dc,int w,int h) {
     wave({-2,937},{550,1160},{953,665},{1442,794},0xff3d7b9e,0xff5f73ca,16);
     wave({-2,977},{710,1305},{1160,747},{1442,832},0xff33366a,0xff14245d,7);
 }
-inline void Miniature(HDC dc,RECT rect,int which,bool clipped=true) {
+inline void Miniature(HDC dc,RECT rect,int which,bool clipped=true,int diameter=0) {
     auto saved=SaveDC(dc);
     int w=rect.right-rect.left,h=rect.bottom-rect.top;
     if (clipped) {
-        int d=MulDiv(18,w,160);
+        int d=diameter>0?std::min({diameter,w,h}):MulDiv(18,w,160);
         auto region=CreateRoundRectRgn(rect.left,rect.top,rect.right+1,rect.bottom+1,d,d);
         ExtSelectClipRgn(dc,region,RGN_AND);
         DeleteObject(region);

@@ -19,6 +19,8 @@ void exercise(Browser& s) {
     const auto screen=MonitorFromWindow(handles.front(),MONITOR_DEFAULTTONEAREST);
     model.displays={screen};
     model.stageMode=true;
+    model.width=1440;
+    model.height=760;
     MONITORINFO mi{sizeof(mi)};
     require(GetMonitorInfoW(screen,&mi));
     RECT work=mi.rcWork;
@@ -79,6 +81,26 @@ void exercise(Browser& s) {
         auto it=std::ranges::find(model.windows,handles[i],&WindowItem::handle);
         require(it!=model.windows.end());return *it;
     };
+    auto verifyDock=[&](bool hover) {
+        const auto dock=model.Dock();
+        std::vector<HWND> seen;
+        FontCache fonts;
+        DockPreview panel;
+        for (const auto& b:dock.buttons) {
+            if (b.action!=Action::Switch) continue;
+            const auto* item=model.DockItem(b.index);
+            require(item && std::ranges::find(s.handles,item->handle)!=s.handles.end());
+            require(std::ranges::find(seen,item->handle)==seen.end());
+            seen.push_back(item->handle);
+            if (!hover) continue;
+            require(panel.Show(host,*item,{dock.bounds.x+b.icon.x,720},{0,0,1440,768},96,false,fonts));
+            require(panel.Source()==item->Identity());
+            require(!!IsIconic(item->handle)==item->isMinimized);
+            panel.Hide();
+        }
+        require(seen.size()==s.handles.size());
+        if (hover) std::printf("程序坞 %zu 个独立图标，逐一悬停核对窗口身份和收起状态通过\n",seen.size());
+    };
     sample();
     const auto one=entry(0).snapGroup,two=entry(2).snapGroup;
     require(one && two && one!=two);
@@ -104,6 +126,7 @@ void exercise(Browser& s) {
             }
         }
         if (!stable) return;
+        verifyDock(lead<0);
         auto l=model.Rail(true,screen,760);
         require(l.count==(lead<0?4:3));
         rail.Sync(host,l,model,96,{},palette,at,false);
@@ -141,6 +164,7 @@ void exercise(Browser& s) {
         sample();verify(lead,true);
     };
     settle(0);
+    verifyDock(true);
     auto choose=[&](int lead) {
         auto item=entry(lead);
         require(item.isMinimized && item.stageParked);
@@ -184,6 +208,7 @@ void exercise(Browser& s) {
     require(s.handles.size()==5);
     sample();
     require(!entry(2).snapGroup && entry(2).stageParked && entry(0).snapGroup==one);
+    verifyDock(true);
     auto layout=model.Rail(true,screen,760);
     require(layout.count==3);
     rail.Sync(host,layout,model,96,{},palette,at);

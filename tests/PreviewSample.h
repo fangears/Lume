@@ -37,7 +37,7 @@ struct PreviewSample:private PixelSurface {
         for (const auto& c:preview.cards_) {
             auto frame=c.tile.frame.pixels(96);
             OffsetRect(&frame,origin.x,origin.y);
-            sample::Miniature(target,frame,int(c.source.process)-1);
+            sample::Miniature(target,frame,int(c.source.process)-1,true,c.tile.corner*2);
             const auto& b=c.tile.badge;
             Stamp(palette.art.Get(Action::Switch,c.icon,dpi),{b.x*64,b.y*64,b.w*64},false);
         }

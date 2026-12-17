@@ -213,7 +213,7 @@ int render(int dpi,bool narrow,int panel,const std::filesystem::path& output) {
                 auto preview=stage.Origin(m.windows[i].handle);
                 if (IsRectEmpty(&preview)) continue;
                 OffsetRect(&preview,at.x,at.y);
-                sample::Miniature(dc,preview,i);
+                sample::Miniature(dc,preview,i,true,MulDiv(18,dpi,96));
                 ++previews;
             }
             state=SaveDC(dc);
