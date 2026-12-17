@@ -1,4 +1,5 @@
 #include "Services/AutoStart.h"
+#include "IsolatedProfile.h"
 #include <windows.h>
 #include <cstdio>
 #include <cstring>
@@ -9,40 +10,13 @@
 
 namespace {
 using lume::AutoStart;
+using lume::test::Profile;
 constexpr wchar_t run[]=L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 constexpr wchar_t name[]=L"fangears.Lume";
 
 void require(bool ok,std::source_location at=std::source_location::current()) {
     if (!ok) throw std::runtime_error("登录启动项测试失败，第 "+std::to_string(at.line())+" 行");
 }
-
-// 仅在本测试进程把当前用户根键指向新建的临时项。重定向未成功时绝不调用设置接口。
-struct Profile {
-    std::wstring path=L"Software\\Lume.Test.AutoStart."+std::to_wstring(GetCurrentProcessId())+
-                      L"."+std::to_wstring(GetTickCount64());
-    HKEY root{},key{};
-    bool created{},mapped{};
-    void open() {
-        DWORD disposition{};
-        require(RegCreateKeyExW(HKEY_CURRENT_USER,path.c_str(),0,nullptr,0,KEY_ALL_ACCESS,nullptr,
-                                &root,&disposition)==ERROR_SUCCESS);
-        created=disposition==REG_CREATED_NEW_KEY;
-        require(created);
-        mapped=RegOverridePredefKey(HKEY_CURRENT_USER,root)==ERROR_SUCCESS;
-        require(mapped);
-        // 通过不受重定向影响的原始句柄交叉验证隔离范围。
-        DWORD marker=GetCurrentProcessId(),actual{},bytes=sizeof(actual);
-        require(RegSetValueExW(root,L"Test",0,REG_DWORD,reinterpret_cast<BYTE*>(&marker),sizeof(marker))==ERROR_SUCCESS);
-        require(RegGetValueW(HKEY_CURRENT_USER,nullptr,L"Test",RRF_RT_REG_DWORD,nullptr,&actual,&bytes)==ERROR_SUCCESS &&
-                marker==actual);
-    }
-    ~Profile() {
-        if (key) RegCloseKey(key);
-        if (mapped) RegOverridePredefKey(HKEY_CURRENT_USER,nullptr);
-        if (root) RegCloseKey(root);
-        if (created) RegDeleteTreeW(HKEY_CURRENT_USER,path.c_str());
-    }
-};
 
 void check() {
     Profile profile;
