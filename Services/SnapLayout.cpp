@@ -43,8 +43,9 @@ struct Layout {
             if (d < -gap) return false;
             if (d<=gap) ++edges;
         }
-        // 四角占两边，中列占上下两边。跨屏、悬浮或独占整屏均不属于分屏。
-        return edges>=2 && edges<4;
+        // 三列两行的中列只贴上边或下边，仍须与另一扇贴靠窗口共边。
+        // 不支持查询的系统还会检查整个布局是否填满工作区。
+        return edges>=1 && edges<4;
     }
 
     bool Overlaps(RECT a,RECT b) const {

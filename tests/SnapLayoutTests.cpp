@@ -42,6 +42,15 @@ void layouts() {
                                     &Pane::window,&Pane::window))
                 throw std::runtime_error("四格贴靠顺序错误");
     } while (std::ranges::next_permutation(corners,{},&Pane::window).found);
+    std::array six{pane(1,{0,0,450,540}),pane(2,{450,0,1350,540}),pane(3,{1350,0,1800,540}),
+                   pane(4,{0,540,450,1000}),pane(5,{450,540,1350,1000}),pane(6,{1350,540,1800,1000})};
+    do {
+        for (const auto& lead:six) {
+            const auto group=Group(six,lead.window,work,120);
+            if (!std::ranges::equal(group,six,{},&Pane::window,&Pane::window) || !Complete(group,work,120))
+                throw std::runtime_error("六格贴靠遗漏了中列窗口");
+        }
+    } while (std::ranges::next_permutation(six,{},&Pane::window).found);
 }
 
 void exclusions() {
