@@ -52,6 +52,39 @@ void include(HRGN mask,RECT r,int d) {
         DeleteObject(region);
     }
 }
+void drawHint(Graphics& g,const Button& b,int dpi,bool dark,bool transparent,bool hot,bool down) {
+    const auto r=b.box.pixels(dpi);
+    const float s=dpi/96.f;
+    const BYTE alpha=transparent && !hot && !down?222:255;
+    const auto fill=dark?Color(alpha,31,38,52):Color(alpha,248,251,255);
+    const auto highlight=dark?Color(255,54,68,87):Color(255,228,239,255);
+    const auto ink=dark?Color(255,248,251,255):Color(255,26,41,63);
+    GraphicsPath path;
+    roundRect(path,r,.5f*s,corner*s);
+    SolidBrush base(down?highlight:fill),text(ink);
+    Pen stroke(dark?Color(hot?150:70,255,255,255):Color(hot?130:56,25,46,70),s);
+    g.FillPath(&base,&path);
+    g.DrawPath(&stroke,&path);
+
+    // 预乘透明层使用灰度抗锯齿，避免汉字边缘带上彩色子像素。
+    g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+    FontFamily family(L"Microsoft YaHei UI");
+    Font font(family.IsAvailable()?&family:FontFamily::GenericSansSerif(),12.f*s,FontStyleRegular,UnitPixel);
+    StringFormat format(StringFormat::GenericTypographic());
+    format.SetAlignment(StringAlignmentCenter);
+    format.SetLineAlignment(StringAlignmentCenter);
+    format.SetFormatFlags(format.GetFormatFlags()|StringFormatFlagsNoWrap);
+    const float x=(r.left+r.right)*.5f,y=(r.top+r.bottom)*.5f;
+    RectF size;
+    g.MeasureString(b.tip.c_str(),-1,&font,PointF(),&format,&size);
+    g.DrawString(b.tip.c_str(),-1,&font,PointF(x+8.f*s,y),&format,&text);
+    const auto cx=x-size.Width*.5f-4*s,dy=(b.action==Action::Previous?-2.f:2.f)*s;
+    const PointF points[]={{cx-4*s,y-dy},{cx,y+dy},{cx+4*s,y-dy}};
+    Pen arrow(ink,1.6f*s);
+    arrow.SetLineCap(LineCapRound,LineCapRound,DashCapRound);
+    arrow.SetLineJoin(LineJoinRound);
+    g.DrawLines(&arrow,points,3);
+}
 } // namespace
 
 bool StageView::Pane::Valid() const {
@@ -211,7 +244,7 @@ void StageView::Card::Arrange(Box box,int dpi,bool right) {
             else DwmQueryThumbnailSourceSize(p.thumb.get(),&size);
             frame=scaled(area,size,right);
         }
-        OffsetRect(&badge,0,frame.bottom-area.bottom);
+        OffsetRect(&badge,0,std::max(box.pixels(dpi).top-badge.top,frame.bottom-area.bottom));
         p.frame=frame;
         p.badge=badge;
         return;
@@ -270,6 +303,8 @@ BYTE StageView::Card::Opacity(const Transition::Blend& transfer) const {
 StageView::~StageView() { Clear(); }
 void StageView::Clear() {
     cards_.clear();
+    hints_.clear();
+    cardTop_=cardBottom_=0;
     flow_.duration=0;
     transfer_={};
     std::vector<Pixel>().swap(rows_);
@@ -280,6 +315,11 @@ void StageView::Clear() {
     skip_=-1;
     overlaySkip_=0;
     Reset();
+}
+
+int StageView::LimitShift(const Card& c,int shift) const {
+    // 翻页和补位进行到一半时，系统预览和透明角标都不能滑进提示区。
+    return cardTop_?std::clamp(shift,cardTop_-c.top,cardBottom_-c.bottom):shift;
 }
 
 void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,bool animate) {
@@ -301,15 +341,24 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
     bool motion=false;
     flow_.duration=0;
     cards_.clear();
+    hints_.clear();
+    const auto area=l.viewport.pixels(dpi);
+    const int pad=MulDiv(3,dpi,96);
+    cardTop_=std::max(0L,area.top-pad);
+    cardBottom_=cardTop_?std::min(bounds.bottom-bounds.top,area.bottom+pad):bounds.bottom-bounds.top;
     cards_.reserve(l.buttons.size());
     for (int row=0;row<static_cast<int>(l.buttons.size());++row) {
         const auto& b=l.buttons[row];
+        if (b.action==Action::Previous || b.action==Action::Next) {
+            hints_.push_back({b,row});
+            continue;
+        }
         if (b.action!=Action::Switch || b.index<0 || size_t(b.index)>=m.windows.size()) continue;
         auto& c=cards_.emplace_back(m,b,row);
         if (!host) {c.Arrange(b.box,dpi,right_);continue;}
         const auto slot=b.box.pixels(dpi);
-        c.top=slot.top-MulDiv(3,dpi,96);
-        c.bottom=std::min(bounds.bottom-bounds.top,slot.bottom+MulDiv(3,dpi,96));
+        c.top=slot.top-pad;
+        c.bottom=std::min(bounds.bottom-bounds.top,slot.bottom+pad);
         if (animate) {
             c.shift=-MulDiv(10,dpi,96);
             c.alpha=0;
@@ -334,7 +383,7 @@ void StageView::Build(HWND host,const Layout& l,const Model& m,int dpi,int newY,
             }
             if (shared && c.Panes().size()==1) break;
         }
-        c.firstShift=c.shift;
+        c.firstShift=c.shift=LimitShift(c,c.shift);
         c.firstAlpha=c.alpha;
         c.simplified=c.shift || c.alpha!=255 || std::abs(c.initialVelocity)>.001;
         motion|=c.simplified;
@@ -422,6 +471,8 @@ void StageView::Update(Card& c) {
 }
 void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
     if (!canvas_ || cards_.empty()) return;
+    hintDark_=palette.dark;
+    hintTransparent_=palette.transparent;
     const float s=dpi_/96.f;
     std::fill_n(canvas_,size_t(stride_)*h_,0u);
     {
@@ -455,6 +506,8 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
             Pen stroke(Color(hot?230:c.active?158:95,245,251,255),s*(hot?1.7f:1.05f));
             g.DrawPath(&stroke,&edge);
         }
+        for (const auto& hint:hints_)
+            drawHint(g,hint.button,dpi_,hintDark_,hintTransparent_,pointer.hot==hint.row,pointer.pressed==hint.row);
     }
     for (const auto& c:cards_) {
         for (const auto& pane:c.Panes()) {
@@ -463,8 +516,8 @@ void StageView::Compose(PointerState pointer,DockPalette& palette,bool sample) {
             auto badge=pane.badge;
             if (!pane.thumb && !sample && c.Panes().size()==1) {
                 const int x=(c.frame.right+c.frame.left)/2,y=(c.frame.bottom+c.frame.top)/2;
-                const int d=MulDiv(20,dpi_,96);
-                badge={x-d,y-d,x+d,y+d};
+                const int d=std::min<LONG>(MulDiv(20,dpi_,96),(c.frame.bottom-c.frame.top)/2);
+                if (d>0) badge={x-d,y-d,x+d,y+d};
             }
             Stamp(tile,{badge.left*64,badge.top*64,(badge.right-badge.left)*64},pointer.pressed==c.buttonIndex);
         }
@@ -485,7 +538,9 @@ void StageView::Sync(HWND hwnd,const Layout& l,const Model& m,int dpi,PointerSta
     // 同一批窗口的最小化、焦点、大小通知会相继到达。另一屏未变的最小化卡片无需重建。
     if (animate && visible_ && !collapsed_ && right_==l.rightRail && dpi_==dpi && host_==hwnd &&
         w_==pixels.right-pixels.left && h_==pixels.bottom-pixels.top && position_.y==destination.y &&
-        cards_.size()==l.buttons.size() && std::ranges::all_of(cards_,[&](const Card& c) {
+        cards_.size()+hints_.size()==l.buttons.size() && std::ranges::all_of(hints_,[&](const Hint& hint) {
+            return size_t(hint.row)<l.buttons.size() && hint.button==l.buttons[hint.row];
+        }) && std::ranges::all_of(cards_,[&](const Card& c) {
             if (size_t(c.buttonIndex)>=l.buttons.size()) return false;
             const auto& b=l.buttons[c.buttonIndex];
             return b.action==Action::Switch && b.index>=0 && size_t(b.index)<m.windows.size() &&
@@ -534,7 +589,7 @@ void StageView::MoveRows(HWND host,Clock::time_point now,bool changed,bool shape
     for (auto& c:cards_) {
         const double displacement=c.firstShift*tail+c.initialVelocity*flow_.duration*t*r5*r;
         c.velocity=-12.*t*r2*c.firstShift/flow_.duration+c.initialVelocity*(1.-7.*t)*r5;
-        const auto shift=static_cast<int>(std::round(displacement));
+        const auto shift=LimitShift(c,static_cast<int>(std::round(displacement)));
         const auto alpha=static_cast<BYTE>(std::lround(std::lerp(double(c.firstAlpha),255.,fade)));
         const bool refine=complete && c.simplified;
         if (!refine && shift==c.shift && alpha==c.alpha) continue;
@@ -576,7 +631,10 @@ void StageView::PaintRows() {
         }
     } else {
         if (rows_.empty()) rows_.assign(canvas_,canvas_+size_t(stride_)*h_);
-        std::fill_n(canvas_,size_t(stride_)*h_,0u);
+        // 提示停在原位，只有中间的卡片随过渡移动或淡出。
+        std::copy_n(rows_.data(),cardTop_*stride_,canvas_);
+        std::fill(canvas_+cardTop_*stride_,canvas_+cardBottom_*stride_,0u);
+        std::copy(rows_.begin()+cardBottom_*stride_,rows_.end(),canvas_+cardBottom_*stride_);
         for (const auto& c:cards_) {
             const auto alpha=Opacity(c);
             if (!alpha) continue;
@@ -594,9 +652,12 @@ void StageView::PaintRows() {
     }
     if (overlay_) Submit(overlay_,position_);
 }
+bool StageView::Contains(POINT client) const {
+    if (client.x<0 || client.x>=w_ || client.y<0 || client.y>=h_) return false;
+    return skip_<=0 || (right_?client.x<w_-skip_:client.x>=skip_);
+}
 const StageView::Card* StageView::Pick(POINT client) const {
-    if (client.x<0 || client.x>=w_ || client.y<0 || client.y>=h_) return nullptr;
-    if (skip_>0 && (right_?client.x>=w_-skip_:client.x<skip_)) return nullptr;
+    if (!Contains(client) || client.y<cardTop_ || client.y>=cardBottom_) return nullptr;
     for (auto it=cards_.rbegin();it!=cards_.rend();++it) {
         const auto& c=*it;
         const POINT p{client.x,client.y-c.shift};
@@ -607,6 +668,11 @@ const StageView::Card* StageView::Pick(POINT client) const {
     return nullptr;
 }
 int StageView::Hit(POINT client) const {
+    if (client.y<cardTop_ || client.y>=cardBottom_) {
+        if (Contains(client)) for (const auto& hint:hints_)
+            if (inside(hint.button.box.pixels(dpi_),client,dpi_)) return hint.row;
+        return -1;
+    }
     const auto* card=Pick(client);
     return card?card->buttonIndex:-1;
 }
@@ -630,7 +696,13 @@ int StageView::Target(POINT client,const Model& model) const {
 }
 
 void StageView::Repaint(PointerState state,DockPalette& palette) {
-    if (!overlay_ || cards_.empty() || Moving() || (state.hot==lastHot_ && state.pressed==lastPress_)) return;
+    if (!overlay_ || cards_.empty()) return;
+    if (state.hot==lastHot_ && state.pressed==lastPress_ &&
+        (hints_.empty() || (hintDark_==palette.dark && hintTransparent_==palette.transparent))) return;
+    // 卡片滑动时仍允许连续点击提示，并立即显示按下与松开的反馈。
+    if (Moving() && std::ranges::none_of(hints_,[&](const Hint& hint) {
+        return hint.row==state.hot || hint.row==state.pressed || hint.row==lastHot_ || hint.row==lastPress_;
+    })) return;
     lastHot_=state.hot;
     lastPress_=state.pressed;
     Compose(state,palette,false);
@@ -658,6 +730,10 @@ void StageView::Mask(HWND host,int skip) {
         // 展开后保留对应的边缘热区，光标停在屏幕边界时不会循环开合。
         const int edge=MulDiv(4,dpi_,96);
         auto all=CreateRectRgn(right_?w_-edge:0,0,right_?w_:edge,h_);
+        for (const auto& hint:hints_) {
+            const auto rect=hint.button.box.pixels(dpi_);
+            include(all,rect,2*radiusOf(rect,dpi_));
+        }
         for (const auto& c:cards_) {
             if (!Opacity(c)) continue;
             auto frame=c.frame;

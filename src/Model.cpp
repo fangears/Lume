@@ -104,14 +104,21 @@ bool Model::MinimizedInDock(const WindowItem& item) const {
     return item.isMinimized && !item.stageParked && showDock && (dockScreens || OnScreen(item,nullptr));
 }
 
-std::vector<int> Model::StageCards(HMONITOR screen) const {
-    std::vector<int> apps;
+std::vector<Model::StageCard> Model::StageCards(HMONITOR screen) const {
+    std::vector<StageCard> apps;
     apps.reserve(windows.size());
+    std::vector<bool> seen(windows.size());
     auto add=[&](int index) {
+        if (seen[index]) return;
+        seen[index]=true;
         const auto& item=windows[index];
         if (!OnScreen(item,screen) || MinimizedInDock(item)) return;
-        if (std::ranges::none_of(apps,[&](int i){return i==index || SameStageCard(item,windows[i]);}))
-            apps.push_back(index);
+        auto card=std::ranges::find_if(apps,[&](const StageCard& c){return SameStageCard(item,windows[c.index]);});
+        if (card==apps.end()) apps.push_back({index});
+        else if (item.snapGroup && item.handle!=windows[card->index].handle) {
+            ++card->members;
+            card->singleApp&=SameApp(item,windows[card->index]);
+        }
     };
     // 分屏用最后激活的成员作为代表。其余窗口逐扇保留，包含从未激活的新窗口。
     for (auto handle:recent) {
@@ -344,40 +351,68 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
         });
     }
     // 仅移除这扇前台窗口所在的卡片。独立窗口始终有各自的入口。
-    auto covered=[&](int i,const WindowItem& front) {
-        return SameStageCard(windows[i],front);
+    auto covered=[&](const StageCard& card,const WindowItem& front) {
+        return SameStageCard(windows[card.index],front);
     };
     if (foreground!=windows.end() && OnScreen(*foreground,screen))
-        std::erase_if(apps,[&](int i){return covered(i,*foreground);});
+        std::erase_if(apps,[&](const auto& card){return covered(card,*foreground);});
     if (!foregroundOverride) {
         for (const auto& front:windows)
             if (front.stillOnStage && !front.isMinimized && OnScreen(front,screen))
-                std::erase_if(apps,[&](int i){return covered(i,front);});
+                std::erase_if(apps,[&](const auto& card){return covered(card,front);});
     }
     out.count=static_cast<int>(apps.size());
     if (!out.count) return out;
 
-    constexpr int cardWidth=174,gap=6;
-    const int cardHeight=std::min(110,availableHeight);
-    const int capacity=1+(availableHeight-cardHeight)/(cardHeight+gap);
-    const int show=std::min(capacity,out.count);
+    constexpr int cardWidth=174,gap=6,normal=110;
+    const int capacity=1+(availableHeight-std::min(normal,availableHeight))/(normal+gap);
+    // 需要滚动时同时给两端留位，翻到首尾不会挤动整列。极短的工作区优先保留可操作的预览。
+    const int margin=out.count>capacity && availableHeight>=64?std::min(30,(availableHeight-20)/2):0;
+    const int room=availableHeight-margin*2;
+    const int show=std::min({capacity,out.count,std::max(1,(room+gap)/(94+gap))});
+    const int cardHeight=std::min(normal,(room+gap)/show-gap);
     const int h=show*cardHeight+(show-1)*gap;
     out.maxOffset=out.count-show;
     out.offset=std::clamp(offset,0,out.maxOffset);
     if (!expanded) {
         // 感应范围与后台窗口数无关。避开顶部按钮和底角，在两屏交界处略微加宽。
-        const int margin=std::min(36,availableHeight/10);
-        out.bounds={0,margin,SharedEdge(index,out.rightRail)?10:6,availableHeight-2*margin};
+        const int inset=std::min(36,availableHeight/10);
+        out.bounds={0,inset,SharedEdge(index,out.rightRail)?10:6,availableHeight-2*inset};
         return out;
     }
 
-    out.bounds={0,(availableHeight-h)/2,cardWidth+6,h};
-    out.viewport={out.rightRail?0:6,0,cardWidth,h};
-    out.buttons.reserve(show);
+    // 先移除前台，再以每个应用最近使用的后台卡片为首，保持组内相对顺序。
+    // 包含不同应用的分屏保留独立位置，整组不拆开。分页在整理之后进行。
+    for (auto first=apps.begin();first!=apps.end();) {
+        auto end=first+1;
+        if (first->singleApp) for (auto it=end;it!=apps.end();++it) {
+            if (!it->singleApp || !SameApp(windows[first->index],windows[it->index])) continue;
+            std::rotate(end,it,it+1);
+            ++end;
+        }
+        first=end;
+    }
+    out.bounds={0,(room-h)/2,cardWidth+6,h+margin*2};
+    out.viewport={out.rightRail?0:6,margin,cardWidth,h};
+    out.buttons.reserve(show+(margin?2:0));
     for (int row=0;row<show;++row) {
-        const Box card{out.viewport.x,row*(cardHeight+gap),cardWidth,cardHeight};
-        const auto app=apps[out.offset+row];
-        out.buttons.push_back({card,Action::Switch,app});
+        const Box card{out.viewport.x,margin+row*(cardHeight+gap),cardWidth,cardHeight};
+        out.buttons.push_back({card,Action::Switch,apps[out.offset+row].index});
+    }
+    if (margin) {
+        // 翻动以卡片为单位，提示按窗口数计，包含每个隐藏的分屏成员。
+        auto hint=[&](Action action,int start,int end) {
+            if (start==end) return;
+            int count=0;
+            for (int i=start;i<end;++i) count+=apps[i].members;
+            const int width=count<1000?140:158,height=std::min(24,margin-4);
+            const auto preview=PreviewArea(out.buttons.front().box,out.rightRail);
+            const int y=action==Action::Previous?0:out.bounds.h-height;
+            out.buttons.push_back({{preview.x+(preview.w-width)/2,y,width,height},action,-1,
+                                   L"已隐藏 "+std::to_wstring(count)+L" 个窗口"});
+        };
+        hint(Action::Previous,0,out.offset);
+        hint(Action::Next,out.offset+show,out.count);
     }
     return out;
 }

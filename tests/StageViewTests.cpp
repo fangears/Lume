@@ -5,6 +5,16 @@
 
 namespace lume {
 struct StageViewTest {
+    static std::vector<Pixel> Label(const StageView& view,const Button& hint) {
+        const auto r=hint.box.pixels(view.dpi_);
+        const int x=(r.right-r.left)/4,y=(r.bottom-r.top)/4;
+        std::vector<Pixel> pixels;
+        for (int row=r.top+y;row<r.bottom-y;++row) {
+            const auto* line=view.canvas_+row*view.stride_;
+            pixels.insert(pixels.end(),line+r.left+x,line+r.right-x);
+        }
+        return pixels;
+    }
     static bool Resize(HWND host,HWND window) {
         StageView::Pane p;
         p.source=window;
@@ -98,6 +108,71 @@ struct PrivateWindow {
         if (window) DestroyWindow(window);
     }
 };
+
+void ExerciseScroll(StageView& stage,HWND host,DockPalette& palette,Model model,POINT at,int dpi) {
+    const auto screen=model.displays.front();
+    model.recent.clear();
+    auto show=[&](int offset,bool expanded=true) {
+        const auto page=model.Rail(expanded,screen,286,offset);
+        stage.Sync(host,page,model,dpi,{},palette,at,true);
+        stage.Place(host,at,0);
+        return page;
+    };
+    auto verify=[&](const Button& b,int index) {
+        const auto r=b.box.pixels(dpi);
+        const POINT center{(r.left+r.right)/2,(r.top+r.bottom)/2};
+        CheckCard(stage.Hit(center)==index && stage.Target(center,model)==-1);
+        const auto region=CreateRectRgn(0,0,0,0);
+        CheckCard(region && GetWindowRgn(host,region)!=ERROR);
+        const bool hit=PtInRegion(region,center.x,center.y)!=FALSE;
+        DeleteObject(region);
+        CheckCard(hit);
+        // 提示中央必须同时有前景文字和底色，即使先收起所有卡片也要保持可读。
+        const auto pixels=StageViewTest::Label(stage,b);
+        CheckCard(std::ranges::count_if(pixels,[](Pixel p) {return (p>>24)>=200 && (p&255)<127;})>16);
+        CheckCard(std::ranges::count_if(pixels,[](Pixel p) {return (p>>24)>=200 && (p&255)>178;})>16);
+        return pixels;
+    };
+    for (int offset:{0,1,2,1,0}) {
+        auto page=show(offset);
+        CheckCard(stage.Count()==2 && page.buttons.size()==(offset==1?4u:3u));
+        const auto now=Clock::now();
+        for (int index=2;index<int(page.buttons.size());++index) {
+            const auto& b=page.buttons[index];
+            const auto before=verify(b,index);
+            stage.Repaint({index,index},palette);
+            CheckCard(before!=verify(b,index));
+            stage.Repaint({},palette);
+            stage.Tick(host,now+75ms);
+            const auto first=model.windows[page.buttons.front().index].handle;
+            stage.Handoff(first,255);
+            CheckCard(before==verify(b,index));
+            stage.Handoff();
+            stage.Tick(host,now+250ms);
+            CheckCard(before==verify(b,index));
+            palette.dark=!palette.dark;
+            stage.Repaint({},palette);
+            CheckCard(before!=verify(b,index));
+        }
+        for (int row=0;row<2;++row) {
+            const auto& b=page.buttons[row];
+            const auto r=stage.Origin(model.windows[b.index].handle);
+            const POINT p{(r.left+r.right)/2-at.x,(r.top+r.bottom)/2-at.y};
+            CheckCard(stage.Hit(p)==row && stage.Target(p,model)==b.index);
+        }
+    }
+    // 只有屏外数量变化时也要更新文字，折叠时释放所有缩略图并关闭翻页命中。
+    const auto before=show(0);
+    const auto pixels=StageViewTest::Label(stage,before.buttons.back());
+    model.windows.pop_back();
+    const auto after=show(0);
+    CheckCard(after.buttons.back().tip==L"已隐藏 1 个窗口" && pixels!=verify(after.buttons.back(),2));
+    const auto r=after.buttons.back().box.pixels(dpi);
+    const POINT p{(r.left+r.right)/2,(r.top+r.bottom)/2};
+    stage.Place(host,at,MulDiv(180,dpi,96));
+    CheckCard(stage.Hit(p)<0);
+    CheckCard(show(0,false).buttons.empty() && !stage.Count() && stage.Hit(p)<0);
+}
 
 void CycleGroups(StageView& stage,HWND host,DockPalette& palette,Model model,
                  std::vector<WindowItem> items,POINT at,int dpi) {
@@ -481,6 +556,7 @@ void Exercise(int dpi,bool right) {
     stage.Place(host.window,at,0);
     CheckCard(stage.Count()==items.size());
     validate(singles);
+    ExerciseScroll(stage,host.window,palette,model,at,dpi);
     // 一行对应的窗口已失效时，其余有效卡片仍应返回原布局中的按钮下标。
     auto partial=singles;
     partial.buttons[0].index=-1;

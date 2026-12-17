@@ -8,7 +8,7 @@
 namespace lume {
 
 // 每块屏幕都有独立的预览源、展开进度和滚动位置。
-// 系统负责合成应用客户区。透明的附属窗口只画边线、阴影和应用图标。
+// 系统负责合成应用客户区。透明的附属窗口绘制边线、阴影、应用图标和滚动提示。
 class StageView final:private PixelSurface {
 public:
     bool open{},pinned{true};
@@ -90,11 +90,17 @@ private:
     };
     Transition::Blend transfer_;
     BYTE Opacity(const Card& c) const {return c.Opacity(transfer_);}
+    bool Contains(POINT client) const;
     const Card* Pick(POINT client) const;
     Motion flow_;
     std::vector<Pixel> rows_;
     HWND overlay_{},host_{};
     std::vector<Card> cards_;
+    struct Hint { Button button; int row; };
+    std::vector<Hint> hints_;
+    int cardTop_{},cardBottom_{};
+    bool hintDark_{},hintTransparent_{};
+    int LimitShift(const Card& c,int shift) const;
     int dpi_{96},skip_{-1},overlaySkip_{};
     POINT position_{};
     RECT placed_{};

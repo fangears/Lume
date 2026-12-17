@@ -229,7 +229,11 @@ private:
     void UpdatePrimaryDock();
     bool dockScreensApplied_{true},dockDesktopsApplied_{true};
     bool DockIncludes(int index) const;
-    std::vector<int> StageCards(HMONITOR screen) const;
+    struct StageCard {
+        int index{},members{1};
+        bool singleApp{true};
+    };
+    std::vector<StageCard> StageCards(HMONITOR screen) const;
     std::wstring AppTip(int index) const;
 };
 

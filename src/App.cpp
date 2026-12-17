@@ -1418,9 +1418,9 @@ void App::Benchmark(bool status) {
             thumbnails+=s.strip.Count();
             if (!s.layout.collapsed && IsWindowVisible(s.hwnd)) {
                 ++rails;
-                cards+=s.layout.buttons.size();
                 for (const auto& b:s.layout.buttons) {
-                    if (b.index<0 || size_t(b.index)>=model_.windows.size()) continue;
+                    if (b.action!=Action::Switch || b.index<0 || size_t(b.index)>=model_.windows.size()) continue;
+                    ++cards;
                     if (std::ranges::any_of(model_.windows,[&](const auto& app){
                         return (app.isActive || app.stillOnStage) && !app.isMinimized && app.monitor==s.band.screen &&
                                SameStageCard(app,model_.windows[b.index]);

@@ -29,29 +29,105 @@ std::vector<int> Switches(const Layout& layout) {
     return result;
 }
 
+void CheckHints(const Layout& page,int above,int below) {
+    for (const auto action:{Action::Previous,Action::Next}) {
+        const bool up=action==Action::Previous;
+        const int count=up?above:below;
+        CheckScreen(std::ranges::count(page.buttons,action,&Button::action)==int(count>0));
+        if (!count) continue;
+        const auto hint=std::ranges::find(page.buttons,action,&Button::action);
+        const auto b=hint->box;
+        CheckScreen(hint->index<0 && hint->tip==L"已隐藏 "+std::to_wstring(count)+L" 个窗口");
+        CheckScreen(b.x>=0 && b.right()<=page.bounds.w && b.y>=0 && b.bottom()<=page.bounds.h);
+        CheckScreen(up?b.bottom()<page.viewport.y:b.y>page.viewport.bottom());
+        CheckScreen(page.Hit(b.x+b.w/2,b.y+b.h/2)==hint-page.buttons.begin());
+    }
+}
+
 void CheckPage(const Layout& page,int height) {
     CheckScreen(page.bounds.x==0 && page.viewport.x==6);
     CheckScreen(page.bounds.y>=0 && page.bounds.bottom()<=height);
     CheckScreen(page.bounds.y==(height-page.bounds.h)/2);
     CheckScreen(page.offset>=0 && page.offset<=page.maxOffset);
-    int bottom=0;
+    CheckHints(page,height>=64?page.offset:0,height>=64?page.maxOffset-page.offset:0);
+    int bottom=page.viewport.y;
     for (int i=0;i<static_cast<int>(page.buttons.size());++i) {
         const auto& button=page.buttons[i];
+        if (button.action==Action::Previous || button.action==Action::Next) continue;
         CheckScreen(button.action==Action::Switch && button.tip.empty());
         const auto card=button.box,preview=PreviewArea(card),badge=BadgeArea(card);
-        CheckScreen(card.x==6 && card.y>=bottom && card.bottom()<=page.bounds.h && card.right()<=page.bounds.w);
+        CheckScreen(card.x==6 && card.y>=bottom && card.bottom()<=page.viewport.bottom() && card.right()<=page.bounds.w);
         for (auto box:{preview,badge}) {
             CheckScreen(box.w>0 && box.h>0 && box.x>=card.x && box.y>=card.y);
             CheckScreen(box.right()<=card.right() && box.bottom()<=card.bottom());
             CheckScreen(page.Hit(box.x+box.w/2,box.y+box.h/2)==i);
         }
-        if (height>=110) {
-            CheckScreen(preview.w==160 && preview.h==96 && badge.w==30 && badge.h==30);
+        if (card.h>=30) {
+            CheckScreen(preview.w==160 && preview.h==card.h-14 && badge.w==30 && badge.h==30);
             CheckScreen(badge.x<preview.x && badge.right()>preview.x);
             CheckScreen(badge.y<preview.bottom() && badge.bottom()>preview.bottom());
         }
         bottom=card.bottom();
     }
+    CheckScreen(bottom==page.viewport.bottom());
+    CheckScreen(int(Switches(page).size())==page.count-page.maxOffset);
+}
+
+void CheckGroupedPages(HMONITOR a,HMONITOR b) {
+    Model m;
+    m.displays={a,b};
+    m.stageDisplays={{a,12,L"主屏"},{b,13,L"副屏"}};
+    std::vector<WindowItem> apps{
+        Window(1,a,L"web.exe"),Window(2,a,L"chat.exe"),Window(3,a,L"web.exe"),
+        Window(4,a,L"notes.exe"),Window(5,a,L"WEB.EXE"),Window(6,a,L"web.exe"),
+        Window(7,a,L"web.exe"),Window(8,b,L"web.exe"),Window(9,a,L"web.exe"),
+        Window(10,a,L"chat.exe"),Window(11,a,L"notes.exe")
+    };
+    apps[0].snapGroup=apps[1].snapGroup=11;
+    apps[5].snapGroup=apps[6].snapGroup=12;
+    apps[8].isMinimized=true; // 手动最小化、仍在屏幕上、前台、别屏和别桌面均不计入隐藏数。
+    apps[9].stillOnStage=true;
+    apps[10].isActive=true;
+    m.SetWindows(apps,{Window(12,a,L"web.exe")});
+    const auto original=m.order;
+    const std::vector<int> ordered{0,2,4,5,3};
+    for (const auto side:{StageSide::Left,StageSide::Right}) {
+        CheckScreen(m.SetStagePosition(0,side));
+        const auto full=m.Rail(true,a,574);
+        CheckScreen(Switches(full)==ordered && full.buttons.size()==5 && !full.maxOffset);
+        CheckScreen(full.viewport.h==574 && full.buttons[0].box.h==110);
+        CheckHints(full,0,0);
+        const auto first=m.Rail(true,a,286);
+        CheckScreen(first.count==5 && first.maxOffset==3 && first.buttons[0].box.h==110);
+        // 两组分屏各占一张、各有两扇窗口。上下提示只统计各自方向，滚动不改变卡片坐标。
+        constexpr int before[]{0,2,3,4},after[]{4,3,1,0};
+        for (int n=0;n<=first.maxOffset;++n) {
+            const auto page=m.Rail(true,a,286,n);
+            CheckScreen(page.bounds==first.bounds && page.viewport==first.viewport);
+            CheckScreen(Switches(page)==std::vector<int>{ordered[n],ordered[n+1]});
+            CheckHints(page,before[n],after[n]);
+        }
+        CheckScreen(m.Rail(false,a,286,2).buttons.empty());
+        CheckScreen(m.Rail(true,b,286).count==1 && m.order==original);
+    }
+    // 最近使用顺序决定组序和组内次序，重复记录不重复计入分屏成员。
+    m.recent={apps[3].handle,apps[4].handle,apps[0].handle,apps[1].handle,apps[2].handle};
+    CheckScreen(Switches(m.Rail(true,a,800))==std::vector<int>{3,4,2,5,0});
+    CheckHints(m.Rail(true,a,286),0,5);
+    m.windows[1].isMinimized=true;
+    CheckHints(m.Rail(true,a,286),0,4);
+    // 包应用的身份优先于共享宿主路径。未提供路径的普通窗口按进程归类。
+    apps.resize(6);
+    for (auto& w:apps) {w.snapGroup=0;w.exePath=L"host.exe";}
+    apps[0].appId=L"first";
+    apps[1].appId=L"second";
+    apps[2].appId=L"FIRST";
+    apps[3].exePath.clear();
+    apps[5].exePath.clear();
+    apps[5].processId=apps[3].processId;
+    m.recent.clear();
+    m.SetWindows(apps);
+    CheckScreen(Switches(m.Rail(true,a,800))==std::vector<int>{0,2,1,3,5,4});
 }
 
 void CheckIndependentWindows(HMONITOR a,HMONITOR b) {
@@ -117,12 +193,12 @@ void CheckSnapGroups(HMONITOR a,HMONITOR b) {
     right.isActive=true;
     right.isMinimized=right.stageParked=false;
     m.SetWindows({left,right,ordinary,sibling,remote,other});
-    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{2,5,3});
+    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{2,3,5});
     right.isActive=false;
     right.stillOnStage=true;
     m.recent.insert(m.recent.begin(),left.handle);
     m.SetWindows({left,right,ordinary,sibling,remote,other});
-    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{2,5,3});
+    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{2,3,5});
     CheckScreen(Switches(m.Rail(true,b,650))==std::vector<int>{4});
     // 同屏不同组可以包含相同应用，拆组后恢复为各自独立的窗口。
     right.stillOnStage=false;
@@ -132,7 +208,7 @@ void CheckSnapGroups(HMONITOR a,HMONITOR b) {
     CheckScreen(Switches(groups)==std::vector<int>{0,2,5});
     left.snapGroup=right.snapGroup=ordinary.snapGroup=sibling.snapGroup=0;
     m.SetWindows({left,right,ordinary,sibling,remote,other});
-    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{0,1,2,5,3});
+    CheckScreen(Switches(m.Rail(true,a,650))==std::vector<int>{0,2,3,1,5});
 }
 
 void CheckMinimizedLanding(HMONITOR a,HMONITOR b) {
@@ -322,6 +398,7 @@ void TestScreenLayout() {
     CheckMinimizedLanding(first,second);
     CheckIndependentWindows(first,second);
     CheckSnapGroups(first,second);
+    CheckGroupedPages(first,second);
     for (bool automatic:{false,true}) CheckLocalFront(first,second,third,automatic);
     Model m;
     m.stageMode=true;
@@ -370,7 +447,7 @@ void TestScreenLayout() {
         m.showDock=automatic;
         // 只排除前台本身。两块屏幕上同一应用的其余窗口都有独立预览。
         CheckScreen(Switches(m.Rail(true,first,800))==std::vector<int>{1,5,6});
-        CheckScreen(Switches(m.Rail(true,second,800))==std::vector<int>{0,3,4,7});
+        CheckScreen(Switches(m.Rail(true,second,800))==std::vector<int>{0,4,3,7});
     }
     apps[2].stageParked=apps[2].isMinimized=true;
     m.SetWindows(apps);
@@ -431,7 +508,7 @@ void TestScreenLayout() {
     for (UINT_PTR i=0;i<39;++i) apps.push_back(Window(100+i,i<32?first:second));
     m.SetWindows(apps);
     CheckScreen(m.Rail(true,first,0).bounds==Box{});
-    for (int h:{1,88,109,110,225,226,390,780,1000,2160}) {
+    for (int h:{1,63,64,88,109,110,225,226,285,286,390,780,1000,2160}) {
         const auto hot=m.Rail(false,first,h);
         CheckScreen(hot.collapsed && hot.bounds.x==0 && hot.bounds.w==6 && hot.buttons.empty());
         CheckScreen(hot.bounds.h>0 && hot.bounds.bottom()<=h && hot.bounds==m.Rail(false,second,h).bounds);

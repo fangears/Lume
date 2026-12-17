@@ -270,6 +270,7 @@ RECT App::CardFor(const WindowItem& item,HWND target) {
     auto layout=model_.Rail(true,band.screen,bandHeight(*s),s->strip.offset,target);
     const Button* found=nullptr;
     for (const auto& b:layout.buttons) {
+        if (b.action!=Action::Switch) continue;
         if (SameStageCard(model_.windows[b.index],item)) {found=&b;break;}
     }
     if (!found && !layout.buttons.empty()) found=&layout.buttons.front();
