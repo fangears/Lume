@@ -19,6 +19,7 @@ constexpr UINT barShown=WM_APP+18;
 constexpr UINT windowIconsReady=WM_APP+25;
 // 首帧后的 1.2、3.6、9 秒。给系统外壳和其他桌面工具留出交接时间，不常驻轮询。
 constexpr UINT startupSideDelays[]{1200,2400,5400};
+constexpr UINT startupScanDelays[]{400,1200,3000};
 thread_local App* owner = nullptr;
 
 bool inside(HWND hwnd) {
@@ -900,9 +901,18 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
 }
 
 void App::DesktopScanFailed() {
+    const bool initial=!model_.desktopReady;
     model_.desktopReady=false;
     scanAgain_=false;
     if (!watchingFiles_) {scanFailed_=true;return;}
+    // 登录初期，重定向的桌面目录可能稍后才就绪。只补读首份快照，期间保留系统图标。
+    if (initial && model_.showZones && !active_ && !closing_ && board_.hwnd &&
+        startupScanRetries_<std::size(startupScanDelays) && Clock::now()-started_<std::chrono::seconds(12) &&
+        SetTimer(board_.hwnd,FileRefresh,startupScanDelays[startupScanRetries_],nullptr)) {
+        ++startupScanRetries_;
+        desktopDirty_=true;
+        return;
+    }
     model_.showZones=active_=false;
     SyncDesktop();
     ApplyVisibility();
@@ -1393,8 +1403,8 @@ void App::Benchmark(bool status) {
         fprintf(output,R"("dockThumbnails":%zu,)",dockThumbnails_.Count());
         const char* background=model_.dockStyle==DockStyle::Transparent?"transparent":
                                model_.dockStyle==DockStyle::Opaque?"opaque":"frosted";
-        fprintf(output,R"("dockStyle":"%s","dockZoom":%d,"displayReads":%u,"startupSideChecks":%u,"startupFocusChecks":%u,)",
-                background,model_.dockZoom,clock_.DisplayReads(),startupSidePass_,startupFocusChecks_);
+        fprintf(output,R"("dockStyle":"%s","dockZoom":%d,"displayReads":%u,"startupSideChecks":%u,"startupFocusChecks":%u,"startupScanRetries":%u,)",
+                background,model_.dockZoom,clock_.DisplayReads(),startupSidePass_,startupFocusChecks_,startupScanRetries_);
         const auto& update=updates_.Status();
         fprintf(output,R"("autoUpdate":%d,"updatePhase":%d,"updateInstalled":%d,"updateProgress":%d,"updatePage":%d,)",
             model_.autoUpdate,int(update.phase),update.installed,update.progress,

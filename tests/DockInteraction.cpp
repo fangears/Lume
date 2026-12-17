@@ -590,6 +590,34 @@ struct PanelTest {
         });
         for (const auto& w:items) DestroyWindow(w.handle);
     }
+    void startupScan() {
+        app.settings_=settings.path.wstring();
+        app.started_=Clock::now();
+        m.showMenuBar=m.showDock=m.hideTaskbar=m.stageMode=false;
+        m.showZones=app.watchingFiles_=true;
+        verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
+        const auto board=app.board_.hwnd;
+        for (unsigned attempt=1;attempt<=3;++attempt) {
+            app.desktopDirty_=false;
+            app.DesktopScanFailed();
+            verify(m.showZones && app.watchingFiles_ && !m.desktopReady && !app.shell_.IconsHidden() &&
+                   app.desktopDirty_ && app.startupScanRetries_==attempt);
+            if (attempt<3) verify(KillTimer(board,App::FileRefresh)!=FALSE);
+        }
+        // 用户在等待中关闭分区，晚到的定时器也不能接管桌面。
+        m.showZones=false;
+        app.SyncDesktop();
+        app.Timer(App::FileRefresh);
+        verify(!app.desktopDirty_ && !app.scans_ && !KillTimer(board,App::FileRefresh));
+        m.showZones=app.watchingFiles_=true;
+        app.DesktopScanFailed();
+        verify(!m.showZones && !app.watchingFiles_ && !app.shell_.IconsHidden() &&
+               !KillTimer(board,App::FileRefresh));
+        app.startupScanRetries_=0;
+        m.showZones=app.watchingFiles_=m.desktopReady=true;
+        app.DesktopScanFailed();
+        verify(!m.showZones && !app.startupScanRetries_);
+    }
     void startupChecks() {
         // 独立桌面没有外壳，在所有占位关闭的情况下重放启动中断和收窗失败。
         app.settings_=settings.path.wstring();
@@ -1275,6 +1303,7 @@ int wmain(int argc,wchar_t** argv) {
         if (names) PanelTest{}.zoneName();
         else {
             PanelTest{}.firstOpen();
+            PanelTest{}.startupScan();
             PanelTest{}.startupChecks();
             PanelTest{}.appMenu();
             PanelTest{}.minimizedPreview();
