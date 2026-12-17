@@ -13,7 +13,16 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     auto started = Clock::now();
     const std::wstring_view option(args);
     if (option.starts_with(L"--shell-guard=")) return ShellVisibility::Guard(option);
-    if (option.starts_with(L"--desktop-") || option.starts_with(L"--agent")) return DesktopPlanCommand(mainClass);
+    const auto command=[](std::wstring_view arg){return arg.starts_with(L"--desktop-") || arg.starts_with(L"--agent");};
+    if (command(option)) return DesktopPlanCommand(mainClass);
+    if (option.starts_with(L'"')) {
+        int count{};
+        auto argv=CommandLineToArgvW(GetCommandLineW(),&count);
+        if (!argv) return 2;
+        const bool requested=count>1 && command(argv[1]);
+        LocalFree(argv);
+        if (requested) return DesktopPlanCommand(mainClass);
+    }
     if (option==L"--restore-shell") return ShellVisibility::Recover();
     if (option.starts_with(update::applyOption)) return update::Apply(option.substr(std::size(update::applyOption)-1));
     App::Startup startup=App::Startup::Normal;

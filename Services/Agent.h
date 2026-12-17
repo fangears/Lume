@@ -15,7 +15,7 @@ struct Runtime {
     virtual JsonObject Inspect() const=0;
     virtual Result Execute(const JsonObject& request)=0;
     virtual bool PrepareKeys(const std::array<MissionKey,2>& keys)=0;
-    virtual void Committed(const Model& before)=0;
+    virtual bool Committed(const Model& before)=0;
     virtual ~Runtime()=default;
 };
 

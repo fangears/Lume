@@ -381,7 +381,7 @@ private:
     void RefreshSettings();
     void RefreshUpdate();
     void UpdateChanged();
-    void ConfirmUpdate();
+    void ConfirmUpdate(bool requireConfirmation=false);
     void ApplySetting(SettingsView::Row row);
     static LRESULT CALLBACK SettingsProcedure(HWND,UINT,WPARAM,LPARAM);
     LRESULT SettingsMessage(HWND,UINT,WPARAM,LPARAM);

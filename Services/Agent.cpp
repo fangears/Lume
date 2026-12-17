@@ -10,12 +10,28 @@ namespace {
 enum class Scope { All, Settings, Desktop };
 constexpr std::wstring_view scopes[]{L"all",L"settings",L"desktop"};
 
+// 系统解析器遇到同名字段会保留最后一个。比较规范化前后的成员总数，
+// 也能识别转义拼写不同的重复键；字符串中的冒号不参与计数。
+size_t members(std::string_view json) {
+    size_t count=0;
+    bool quoted=false;
+    for (size_t i=0;i<json.size();++i) {
+        if (quoted && json[i]=='\\') ++i;
+        else if (json[i]=='"') quoted=!quoted;
+        else if (!quoted && json[i]==':') ++count;
+    }
+    return count;
+}
+
 JsonObject parse(std::string_view bytes) {
     if (bytes.starts_with("\xef\xbb\xbf")) bytes.remove_prefix(3);
     if (bytes.empty() || bytes.size()>desktop::maxPlanBytes || bytes.find('\0')!=bytes.npos ||
         !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),int(bytes.size()),nullptr,0))
         throw Invalid{L"请提供不超过 1 兆字节且字符编码正确的计划。"};
-    return JsonObject::Parse(winrt::to_hstring(bytes));
+    const auto plan=JsonObject::Parse(winrt::to_hstring(bytes));
+    if (members(bytes)!=members(winrt::to_string(plan.Stringify())))
+        throw Invalid{L"计划包含重复字段，请为每个字段仅保留一个值。"};
+    return plan;
 }
 
 // 清单可按需读取。局部版本只保护相应范围，不能用于改写未读取的其他模块。
@@ -60,9 +76,14 @@ std::wstring revision(const Model& model,Scope scope,std::optional<bool> autoSta
 }
 
 Result snapshot(const Model& model,Scope scope,const Environment& env,Operation op,std::optional<bool> autoStart,
-                std::wstring_view before={}) {
+                std::wstring_view before={},const wchar_t* error=nullptr,bool* changed=nullptr) {
     JsonObject out;
-    out.SetNamedValue(L"ok",Boolean(true));
+    out.SetNamedValue(L"ok",Boolean(!error));
+    if (error) {
+        out.SetNamedValue(L"code",Number(4));
+        out.SetNamedValue(L"error",Text(error));
+        out.SetNamedValue(L"adjusted",Boolean(true));
+    }
     out.SetNamedValue(L"version",Number(1));
     out.SetNamedValue(L"appVersion",Text(LUME_VERSION_TEXT));
     out.SetNamedValue(L"operation",Text(op==Operation::AgentApply?L"apply":op==Operation::AgentPreview?L"preview":L"list"));
@@ -72,6 +93,7 @@ Result snapshot(const Model& model,Scope scope,const Environment& env,Operation 
         out.SetNamedValue(L"scope",Text(scopes[size_t(scope)]));
         out.SetNamedValue(L"revision",Text(next));
         if (!before.empty()) {
+            if (changed) *changed=next!=before;
             out.SetNamedValue(L"previousRevision",Text(before));
             out.SetNamedValue(L"changed",Boolean(next!=before));
         }
@@ -86,7 +108,7 @@ Result snapshot(const Model& model,Scope scope,const Environment& env,Operation 
         out.SetNamedValue(L"runtime",env.live?env.live->Inspect():JsonObject{});
     auto json=winrt::to_string(out.Stringify());
     if (json.size()>desktop::maxReplyBytes) return Failure(3,L"清单过大，请按模块读取或修改。");
-    return {0,std::move(json)};
+    return {error?4:0,std::move(json)};
 }
 
 void patch(Model& model,const JsonObject& plan,std::optional<bool>& start) {
@@ -154,8 +176,9 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
         Model next=current;
         auto start=env.autoStart;
         patch(next,plan,start);
-        auto result=snapshot(next,scope,env,op,start,before);
-        if (op==Operation::AgentPreview || result.code) return result;
+        bool changed{};
+        auto result=snapshot(next,scope,env,op,start,before,nullptr,&changed);
+        if (op==Operation::AgentPreview || result.code || !changed) return result;
 
         // 先准备新热键，保持旧键可用。只有显式设置登录启动时才触及当前账户的启动项。
         const bool keysChanged=next.missionKeys!=current.missionKeys;
@@ -170,15 +193,17 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
             return Failure(4,L"无法保存配置，已保留原有布局。");
         }
         env.autoStart=start;
-        const auto requestedDock=next.showDock,requestedBar=next.showMenuBar,requestedHide=next.hideTaskbar;
+        const auto requestedDock=next.showDock,requestedBar=next.showMenuBar,requestedHide=next.hideTaskbar,
+                   requestedZones=next.showZones;
         std::swap(current,next);
         if (env.live) {
-            env.live->Committed(next);
-            // 系统可能因工作区不足拒绝接管某一条栏。返回协商后的实际配置。
-            if (scope!=Scope::Desktop &&
-                (current.showDock!=requestedDock || current.showMenuBar!=requestedBar ||
-                 current.hideTaskbar!=requestedHide))
-                result=snapshot(current,scope,env,op,start,before);
+            const bool saved=env.live->Committed(next);
+            // 资源不足或系统拒绝接管时，给出应用后的真实状态和版本，避免盲目重试整批修改。
+            if (!saved || current.showDock!=requestedDock || current.showMenuBar!=requestedBar ||
+                current.hideTaskbar!=requestedHide || current.showZones!=requestedZones)
+                result=snapshot(current,scope,env,op,start,before,saved?
+                    L"系统未能显示部分栏或分区，已保存实际采用的配置，请核对结果。":
+                    L"系统调整了显示状态，未能保存调整后的配置，请核对当前状态及保存权限。");
         }
         return result;
     } catch (const Invalid& issue) {

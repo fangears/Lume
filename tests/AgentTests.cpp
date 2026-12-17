@@ -38,7 +38,8 @@ struct Live:Runtime {
         return {0,R"({"ok":true})"};
     }
     bool PrepareKeys(const std::array<MissionKey,2>&) override {++keys;return accept;}
-    void Committed(const Model&) override {++commits;}
+    std::function<bool()> after;
+    bool Committed(const Model&) override {++commits;return !after || after();}
 };
 
 struct Profile {
@@ -135,6 +136,13 @@ void transactions(const fs::path& root) {
     p.env.live=&live;
     p.run(Op::AgentAction,R"({"version":1,"action":"settings.open","page":"agent"})");
     check(live.actionsSeen==1);
+    const auto stable=p.run(Op::AgentApply,R"({"version":1,"settings":{"dockZoom":200}})");
+    check(!stable.GetNamedBoolean(L"changed") && live.commits==1);
+    live.after=[&] {p.model.showZones=false;return p.model.Save(p.path);};
+    const auto adjusted=p.run(Op::AgentApply,R"({"version":1,"desktop":{"showZones":true}})",4);
+    check(adjusted.GetNamedBoolean(L"adjusted") && !adjusted.GetNamedBoolean(L"changed"));
+    check(!adjusted.GetNamedObject(L"desktop").GetNamedBoolean(L"showZones"));
+    check(adjusted.GetNamedString(L"revision")==p.run(Op::AgentDesktop).GetNamedString(L"revision"));
     check(fs::remove(p.path));
 }
 
@@ -144,6 +152,8 @@ void invalid(const fs::path& root) {
     for (const auto bytes:{
         R"({})",R"({"version":2,"settings":{}})",R"({"version":1})",R"({"version":1,"oops":true})",
         R"({"version":1,"settings":{"unknown":true}})",R"({"version":1,"settings":{"autoStart":1}})",
+        R"({"version":1,"settings":{"dockZoom":125,"dockZoom":150}})",
+        R"({"version":1,"settings":{"dockZoom":125,"dock\u005aoom":150}})",
         R"({"version":1,"settings":{"showDock":false,"dockZoom":180}})",
         R"({"version":1,"settings":{"zoneStyle":"red"}})",R"({"version":1,"settings":{"dockStyle":null}})",
         R"({"version":1,"settings":{"missionKeyAll":"Ctrl+Alt+D"}})",

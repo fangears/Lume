@@ -11,7 +11,7 @@ struct AgentRuntime final:agent::Runtime {
     agent::JsonObject Inspect() const override;
     desktop::Result Execute(const agent::JsonObject&) override;
     bool PrepareKeys(const std::array<MissionKey,2>&) override;
-    void Committed(const Model& before) override;
+    bool Committed(const Model& before) override;
 private:
     App& app;
     std::array<int,2> prepared{};

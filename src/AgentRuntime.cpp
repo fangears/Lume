@@ -48,7 +48,7 @@ bool AgentRuntime::PrepareKeys(const std::array<MissionKey,2>& keys) {
     return true;
 }
 
-void AgentRuntime::Committed(const Model& before) {
+bool AgentRuntime::Committed(const Model& before) {
     auto& m=app.model_;
     if (binding) {
         for (const int id:app.missionHotkeys_) if (id && !used(prepared,id)) UnregisterHotKey(app.board_.hwnd,id);
@@ -61,7 +61,7 @@ void AgentRuntime::Committed(const Model& before) {
     const bool bars=m.showDock!=before.showDock || m.showMenuBar!=before.showMenuBar || m.hideTaskbar!=before.hideTaskbar;
     const bool zones=m.showZones!=before.showZones;
     const bool across=m.dockDesktops!=before.dockDesktops || m.dockScreens!=before.dockScreens;
-    const auto dock=m.showDock,menu=m.showMenuBar,hide=m.hideTaskbar;
+    const auto dock=m.showDock,menu=m.showMenuBar,hide=m.hideTaskbar,show=m.showZones;
     if (m.parkOnDesktop!=before.parkOnDesktop) app.desktopTap_={};
     if (!m.genieEffect && before.genieEffect) app.genie_.Stop();
     if (!m.stageAnimations && before.stageAnimations) {app.StopTransition();app.stageBackgrounds_.clear();}
@@ -111,11 +111,12 @@ void AgentRuntime::Committed(const Model& before) {
         app.preferences_->autoStartError=false;
     }
     app.RefreshSettings();
-    if (dock!=m.showDock || menu!=m.showMenuBar || hide!=m.hideTaskbar) {
+    if (dock!=m.showDock || menu!=m.showMenuBar || hide!=m.hideTaskbar || show!=m.showZones) {
         // 系统拒绝占位后，避免下次载入时再次尝试已回退的设置。
         app.Changed(false);
         app.Save();
     }
+    return !app.dirty_;
 }
 
 JsonObject AgentRuntime::Inspect() const {

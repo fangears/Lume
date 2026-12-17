@@ -177,16 +177,21 @@ void App::UpdateChanged() {
     RefreshUpdate();
 }
 
-void App::ConfirmUpdate() {
+void App::ConfirmUpdate(bool requireConfirmation) {
     if (updatePrompt_ || !settingsWindow_) return;
     if (input_.worker.joinable()) {ZoneName();return;}
     const auto& status=updates_.Status();
-    if (status.phase==UpdatePhase::Ready) {
+    const bool ready=status.phase==UpdatePhase::Ready;
+    if (ready && !requireConfirmation) {
         updates_.Apply();
     } else if (!status.version.empty() &&
-               (status.phase==UpdatePhase::Available || status.phase==UpdatePhase::Failed)) {
+               (ready || status.phase==UpdatePhase::Available || status.phase==UpdatePhase::Failed)) {
+        const auto version=status.version;
+        const auto phase=status.phase;
         const auto title=L"更新到微光桌面 "+status.version+L"？";
-        const wchar_t* description=status.installed?
+        const wchar_t* description=ready?
+            L"智能体已请求安装下载完成的更新。确认后将安装并重启微光，个人设置和桌面文件会保留。":
+            status.installed?
             L"将从项目发布页下载安装版，校验通过后自动安装并重启微光。个人设置和桌面文件会保留。":
             L"将从项目发布页下载快捷版，校验通过后原位更新并重启微光。文件名、位置和个人设置会保留。";
         TASKDIALOG_BUTTON buttons[]={{IDYES,L"更新并重启"},{IDCANCEL,L"稍后"}};
@@ -206,7 +211,11 @@ void App::ConfirmUpdate() {
         const auto hr=TaskDialogIndirect(&prompt,&result,nullptr,nullptr);
         updatePrompt_=false;
         if (FAILED(hr)) updates_.Fail(L"无法显示更新确认，请稍后重试。");
-        else if (result==IDYES && !closing_ && settingsWindow_) updates_.Download();
+        else if (result==IDYES && !closing_ && settingsWindow_ &&
+                 updates_.Status().version==version && updates_.Status().phase==phase) {
+            if (ready) updates_.Apply();
+            else updates_.Download();
+        }
     }
     RefreshUpdate();
 }

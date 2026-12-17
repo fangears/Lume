@@ -1977,7 +1977,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             if (task->Identity().Live()) menu::EndTask(board_.hwnd,*task);
         } else if (std::exchange(agentInstall_,false)) {
             OpenSettings(SettingsView::Page::Updates);
-            ConfirmUpdate();
+            ConfirmUpdate(true);
         }
         agentBusy_=false;
         return 0;
