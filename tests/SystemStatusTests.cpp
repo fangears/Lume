@@ -24,7 +24,8 @@ int main() {
     constexpr UINT first=WM_APP+1,second=WM_APP+2;
     const HWND host=CreateWindowW(L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,nullptr,nullptr);
     StatusService service;
-    if (!host || service.Start(nullptr,first) || service.Start(host,0)) return 1;
+    if (!host || service.Start(nullptr,first) || service.Start(host,0) ||
+        service.Start(host,WM_CLOSE) || service.Start(host,0x10000)) return 1;
     if (!service.Start(host,first) || !service.Start(host,first)) return 2;
     SystemStatus values;
     if (!read(host,first,service,values)) return 3;

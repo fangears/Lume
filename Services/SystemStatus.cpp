@@ -83,9 +83,13 @@ struct Audio {
         if (listener && endpoint) endpoint->UnregisterControlChangeNotify(listener.Get());
         if (listener && devices) devices->UnregisterEndpointNotificationCallback(listener.Get());
     }
-    void Connect() {
+    void Connect(bool reconnect) {
         if (listener && endpoint) endpoint->UnregisterControlChangeNotify(listener.Get());
         endpoint.Reset();
+        if (reconnect && devices) {
+            if (listener) devices->UnregisterEndpointNotificationCallback(listener.Get());
+            devices.Reset();
+        }
         if (!devices && SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,
                                                    IID_PPV_ARGS(&devices))) && listener)
             devices->RegisterEndpointNotificationCallback(listener.Get());
@@ -110,6 +114,7 @@ struct RadioList {
     std::vector<Radio> devices;
     std::vector<Radio::StateChanged_revoker> subscriptions;
     void Load(const std::weak_ptr<Signals>& signal) {
+        known=false;
         try {
             auto operation=Radio::GetRadiosAsync();
             if (operation.wait_for(std::chrono::seconds(2))!=winrt::Windows::Foundation::AsyncStatus::Completed) {
@@ -129,9 +134,9 @@ struct RadioList {
                 } catch (const winrt::hresult_error&) {} // 仍可在时钟更新时读取开关状态。
             }
             known=true;
-        } catch (const winrt::hresult_error&) {known=false;}
+        } catch (const winrt::hresult_error&) {}
     }
-    Bluetooth Read() const {
+    Bluetooth Read() {
         if (!known) return Bluetooth::Unknown;
         auto result=Bluetooth::Missing;
         try {
@@ -140,7 +145,7 @@ struct RadioList {
                 if (state==RadioState::On) return Bluetooth::On;
                 result=state==RadioState::Unknown?Bluetooth::Unknown:Bluetooth::Off;
             }
-        } catch (const winrt::hresult_error&) {return Bluetooth::Unknown;}
+        } catch (const winrt::hresult_error&) {known=false;return Bluetooth::Unknown;}
         return result;
     }
 };
@@ -176,7 +181,8 @@ struct StatusService::Worker:Signals {
             const auto flags=std::exchange(changes,0);
             lock.unlock();
             if (flags&Network) readNetwork(next);
-            if (flags&Devices) audio.Connect();
+            // 音频服务重启后，旧枚举器可能失效且不会再收到设备变化通知。
+            if ((flags&Devices) || ((flags&Volume) && next.volume<0)) audio.Connect(next.volume<0);
             if (flags&Volume) audio.Read(next);
             if (flags&Radios) {
                 // 无线设备枚举可能较慢。音量和网络先显示，不阻塞其他按钮。
@@ -202,7 +208,8 @@ struct StatusService::Worker:Signals {
 StatusService::~StatusService() {Stop();}
 bool StatusService::Start(HWND host,UINT message) {
     DWORD process{};
-    if (!message || !GetWindowThreadProcessId(host,&process) || process!=GetCurrentProcessId()) return false;
+    if (message<WM_APP || message>0xffff || !GetWindowThreadProcessId(host,&process) ||
+        process!=GetCurrentProcessId()) return false;
     if (worker_ && worker_->host==host && worker_->message==message) return true;
     Stop();
     auto next=std::make_shared<Worker>();

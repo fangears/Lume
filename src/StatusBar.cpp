@@ -44,7 +44,7 @@ struct StatusPainter {
         auto& image=cache.icons.try_emplace(handle,handle).first->second;
         const float x=r.x+r.w*.5f,y=r.y+r.h*.5f;
         if (light?image.lightGlyph:image.darkGlyph) {
-            SolidBrush plate(opposite(248));
+            SolidBrush plate(ink(248));
             const float d=size+2.f;
             g.FillEllipse(&plate,x-d/2,y-d/2,d,d);
             size-=2;

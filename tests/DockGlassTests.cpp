@@ -83,6 +83,36 @@ void appearance(int dpi) {
             }
         }
     }
+    // 同色的单色托盘图标需要反差底板。用中心横线和透明的上下留白分别采样。
+    const auto handle=LoadIconW(nullptr,IDI_APPLICATION);
+    m.trayItems.emplace_back().icon=handle;
+    auto& glyph=fonts.icons.try_emplace(handle,handle).first->second;
+    glyph.w=glyph.h=16;
+    const auto tray=m.MenuBar();
+    const auto item=std::find_if(tray.buttons.begin(),tray.buttons.end(),[](const Button& b){
+        return b.action==Action::Tray;
+    });
+    if (item==tray.buttons.end()) throw std::runtime_error("未显示测试托盘图标");
+    const auto r=item->box.pixels(dpi);
+    const int x=(r.left+r.right)/2,y=(r.top+r.bottom)/2;
+    for (bool dark:{false,true}) {
+        palette.dark=dark;
+        ++palette.revision;
+        glyph.darkGlyph=dark;
+        glyph.lightGlyph=!dark;
+        glyph.pixels.assign(16*16*4,0);
+        for (int i=16*5;i<16*11;++i) {
+            if (!dark) std::fill_n(glyph.pixels.data()+i*4,3,BYTE{255});
+            glyph.pixels[i*4+3]=255;
+        }
+        host.Clear();
+        if (!statusGlass.DrawStatusTo(host.dc,{},dpi,m,tray,{},nullptr,fonts,palette))
+            throw std::runtime_error("托盘图标绘制失败");
+        GdiFlush();
+        const int center=host.pixels[y*width+x]&255;
+        const int plate=host.pixels[(y+MulDiv(6,dpi,96))*width+x]&255;
+        if ((dark?plate-center:center-plate)<160) throw std::runtime_error("单色托盘图标与底板对比不足");
+    }
     for (int zoom:dockZoomLevels) {
         m.dockZoom=zoom;
         draw(layout,0xff000000);
