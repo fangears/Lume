@@ -178,7 +178,16 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
         patch(next,plan,start);
         bool changed{};
         auto result=snapshot(next,scope,env,op,start,before,nullptr,&changed);
-        if (op==Operation::AgentPreview || result.code || !changed) return result;
+        if (op==Operation::AgentPreview || result.code) return result;
+        if (!changed) {
+            // 全新配置首次打开时默认登记登录启动。即使当前尚无启动项，
+            // 也要让用户明确要求的“关闭启动”跨过首次启动，不能被默认值覆盖。
+            if (!env.live && plan.HasKey(L"settings") && plan.GetNamedObject(L"settings").HasKey(L"autoStart") &&
+                start==false && GetFileAttributesW(settings.c_str())==INVALID_FILE_ATTRIBUTES &&
+                GetLastError()==ERROR_FILE_NOT_FOUND && !next.Save(settings))
+                return Failure(4,L"无法保存首次启动偏好。");
+            return result;
+        }
 
         // 先准备新热键，保持旧键可用。只有显式设置登录启动时才触及当前账户的启动项。
         const bool keysChanged=next.missionKeys!=current.missionKeys;

@@ -107,8 +107,12 @@ Result command(const wchar_t* boardClass,const wchar_t* instanceLock,int argc,wc
         return Forward(board,op,bytes);
     }
     // 未启动时也占用同一把锁，防止另一个实例在读写布局的间隙载入旧设置。
+    return Offline(DesktopSettingsPath(op==Operation::Apply || op==Operation::AgentApply),op,bytes);
+}
+}
+
+desktop::Result desktop::Offline(const std::wstring& settings,Operation op,std::string_view bytes,DesktopService* source) {
     if (op==Operation::AgentAction) return Failure(5,L"即时操作需要先启动微光桌面。");
-    const auto settings=DesktopSettingsPath(op==Operation::Apply || op==Operation::AgentApply);
     Model model;
     if (settings.empty()) return Failure(4,L"无法访问设置目录。");
     if (GetFileAttributesW(settings.c_str())==INVALID_FILE_ATTRIBUTES) {
@@ -117,7 +121,7 @@ Result command(const wchar_t* boardClass,const wchar_t* instanceLock,int argc,wc
     } else if (!model.Load(settings)) return Failure(4,L"现有布局无法读取，已保留原文件。");
     if (!AgentOperation(op) || agent::NeedsDesktop(op,bytes)) {
         bool complete{};
-        model.files=DesktopService{}.Snapshot(false,&complete);
+        model.files=source?source->Snapshot(false,&complete):DesktopService{}.Snapshot(false,&complete);
         if (!complete) return Failure(4,L"无法完整读取个人或公共桌面，未修改布局。");
         model.Classify();
     }
@@ -127,7 +131,6 @@ Result command(const wchar_t* boardClass,const wchar_t* instanceLock,int argc,wc
         return agent::Evaluate(model,settings,op,bytes,env);
     }
     return Evaluate(model,settings,op,bytes);
-}
 }
 
 std::wstring DesktopSettingsPath(bool create) {

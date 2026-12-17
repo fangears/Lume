@@ -6,6 +6,7 @@
 
 namespace lume {
 struct Model;
+class DesktopService;
 
 inline constexpr wchar_t desktopLock[]=L"Local\\Lume.Desktop.SingleInstance.1";
 std::wstring DesktopSettingsPath(bool create=true);
@@ -27,6 +28,7 @@ struct Result {
 };
 // 清单、预览和应用共享一套校验，在线请求与离线调用得到相同的结果格式。
 Result Evaluate(Model&,const std::wstring& settings,Operation,std::string_view plan);
+Result Offline(const std::wstring& settings,Operation,std::string_view plan,DesktopService* source=nullptr);
 Result Forward(HWND board,Operation,std::string_view plan);
 Result Failure(int code,const wchar_t* message);
 using AgentHandler=std::function<Result(Operation,std::string_view)>;

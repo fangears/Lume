@@ -1,6 +1,8 @@
 #include "Services/Agent.h"
 #include "Services/AgentActions.h"
 #include "src/Preferences.h"
+#include "Services/StartupSettings.h"
+#include "IsolatedProfile.h"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -185,6 +187,51 @@ void invalid(const fs::path& root) {
     check(!p.login && p.switches==2 && p.model.showDock);
 }
 
+void offline(const fs::path& root) {
+    test::Profile isolated;
+    isolated.open();
+    const auto path=(root/L"离线设置.layout").wstring();
+    const auto desktopDir=root/L"模拟桌面";
+    const auto sample=desktopDir/L"周报 文档.txt";
+    DesktopService files({desktopDir.wstring()});
+    auto run=[&](Op op,std::string_view body={},int code=0) {
+        return parsed(desktop::Offline(path,op,body,&files),code);
+    };
+    const auto initial=run(Op::AgentSettings);
+    check(!initial.GetNamedBoolean(L"running") && !fs::exists(path));
+    check(!run(Op::AgentRuntime).GetNamedObject(L"runtime").Size());
+    run(Op::AgentAction,R"({"version":1,"action":"settings.open","page":"agent"})",5);
+    constexpr auto disable=R"({"version":1,"settings":{"autoStart":false}})";
+    run(Op::AgentPreview,disable);
+    check(!fs::exists(path) && AutoStart::Enabled()==false);
+    run(Op::AgentApply,disable);
+    Model launched;
+    check(LoadStartupSettings(launched,path)==StartupSettings::Loaded && AutoStart::Enabled()==false);
+    check(fs::create_directory(desktopDir));
+    check((std::ofstream(sample)<<"sample").good());
+    const auto list=run(Op::AgentList);
+    check(list.GetNamedObject(L"desktop").GetNamedArray(L"files").Size()==1);
+    auto plan=JsonObject::Parse(LR"({"version":1,"settings":{"dockZoom":150},"desktop":{"zones":[{"name":"交付","items":[]}]}})");
+    plan.SetNamedValue(L"ifRevision",list.GetNamedValue(L"revision"));
+    plan.GetNamedObject(L"desktop").GetNamedArray(L"zones").GetObjectAt(0).GetNamedArray(L"items").Append(Text(sample.wstring()));
+    const auto request=winrt::to_string(plan.Stringify());
+    const auto preview=run(Op::AgentPreview,request);
+    check(run(Op::AgentList).GetNamedString(L"revision")==list.GetNamedString(L"revision"));
+    const auto applied=run(Op::AgentApply,request);
+    check(applied.GetNamedString(L"revision")==preview.GetNamedString(L"revision"));
+    check(run(Op::AgentList).GetNamedString(L"revision")==applied.GetNamedString(L"revision"));
+    run(Op::AgentApply,request,6);
+    run(Op::AgentApply,R"({"version":1,"settings":{"zoneCounts":false}})");
+    Model saved;
+    check(saved.Load(path) && saved.assigned.at(sample.wstring())==firstCustom && saved.dockZoom==150 && !saved.zoneCounts);
+    check(fs::remove(sample) && fs::remove(desktopDir));
+    check((std::ofstream(path)<<"unrecognized").good());
+    run(Op::AgentApply,disable,4);
+    std::string unchanged;
+    check(bool(std::ifstream(path)>>unchanged) && unchanged=="unrecognized");
+    check(fs::remove(path) && !fs::exists(path+L".tmp"));
+}
+
 void partial(const fs::path& root) {
     Profile p((root/L"scoped.layout").wstring());
     const auto previous=p.run(Op::AgentSettings).GetNamedString(L"revision");
@@ -215,6 +262,7 @@ int main() {
         discovery();
         transactions(root);
         invalid(root);
+        offline(root);
         partial(root);
         check(fs::remove(root));
         std::cout<<"Verified discovery, scoped queries, previews, settings, shortcuts, pins, displays, zones, conflicts and rollback.\n";
