@@ -21,7 +21,7 @@ public:
     int Slot() const {return slot_;}
 private:
     Layout base_,frame_;
-    struct Position {double x{},y{},size{};};
+    struct Position {double x{},y{},size{},height{};};
     std::vector<Position> start_;
     std::vector<Box> goals_;
     std::vector<int> pageWindows_;

@@ -56,6 +56,8 @@ struct WindowItem {
     unsigned long long snapGroup{};
     std::array<int,4> snapBounds{};
     DWORD threadId{};
+    // 只在最小化时提供。程序坞按原始比例预留缩略图的宽度。
+    std::array<int,2> previewSize{};
     WindowIdentity Identity() const {return {handle,processId,threadId};}
     bool operator==(const WindowItem&) const = default;
 };
@@ -98,6 +100,7 @@ private:
         std::shared_ptr<HICON__> icon;
         bool seen{},genericIcon{};
         bool wasActive{},wasMinimized{},customIcon{};
+        std::array<int,2> lastSize{};
         ULONGLONG iconTicket{},lastIconCheck{};
 
         Metadata() = default;

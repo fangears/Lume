@@ -228,7 +228,7 @@ void PixelSurface::Stamp(const DockTile& tile,Face face,bool pressed) {
     }
 }
 
-void DockGlass::DrawPreview(const Glyph& g,DockPalette& palette,int dpi) {
+void DockGlass::DrawPreview(const Glyph& g,int dpi) {
     const auto& tile=g.preview;
     // 缩略图由系统在上层合成。底层保留完整命中面，圆角外只有细边和投影。
     const int pad=std::max(1,MulDiv(1,dpi,96));
@@ -250,11 +250,6 @@ void DockGlass::DrawPreview(const Glyph& g,DockPalette& palette,int dpi) {
         }
     };
     well(tile.frame,tile.corner,0xff363c47);
-    const auto& badge=tile.badge;
-    well(badge,badge.w/3,palette.dark?0xff30333b:0xfff8f9fc);
-    const int inset=std::min(pad,badge.w/8);
-    Stamp(palette.art.Get(Action::Switch,g.image,dpi),
-          {(badge.x+inset)*64,(badge.y+inset)*64,(badge.w-2*inset)*64},false);
 }
 
 bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,PointerState state,DockPalette& palette,bool full,
@@ -319,6 +314,10 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         }
         g.mark=b.action==Action::Switch;
         auto glyph=b.icon;
+        if (b.action==Action::RestoreWindow && g.action==Action::Switch) {
+            const int side=std::min(glyph.w,glyph.h*7/10);
+            glyph={glyph.x+(glyph.w-side)/2,glyph.y+(glyph.h-side)/2,side,side};
+        }
         if (glyph.w<=0) {
             int size=i==state.hot?17:14;
             glyph={b.box.x+(b.box.w-size)/2,b.box.y+(b.box.h-size)/2,size,size};
@@ -417,7 +416,7 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         if (gap(g.action)) continue;
         const auto& icon=g.icon;
         if (icon.x>=(right_+margin)*64 || icon.x+icon.side<=(left_-margin)*64) continue;
-        if (g.action==Action::RestoreWindow) DrawPreview(g,palette,dpi);
+        if (g.action==Action::RestoreWindow) DrawPreview(g,dpi);
         else Stamp(palette.art.Get(g.action,g.image,dpi),icon,g.down);
         if (g.mark) indicator((icon.x+icon.side/2+32)/64,g.active);
     }

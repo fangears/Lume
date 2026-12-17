@@ -9,22 +9,77 @@ constexpr size_t maxPins=128;
 bool explorerPath(const std::wstring& path) {
     return !_wcsicmp(path.c_str()+(path.find_last_of(L"\\/")+1),L"explorer.exe");
 }
-struct DockCapacity { int size,visible; };
-DockCapacity fit(int width,int count,bool minimized) {
+// 预览高度与程序坞一致，左右各保留四个逻辑像素的间隔。
+int previewSpan(const WindowItem& item) {
+    auto [w,h]=item.previewSize;
+    if ((!w || !h) && item.Identity().Live()) {
+        WINDOWPLACEMENT placement{sizeof(placement)};
+        if (GetWindowPlacement(item.handle,&placement)) {
+            auto r=placement.rcNormalPosition;
+            MONITORINFO monitor{sizeof(monitor)};
+            if ((placement.flags&WPF_RESTORETOMAXIMIZED) &&
+                GetMonitorInfoW(MonitorFromWindow(item.handle,MONITOR_DEFAULTTONEAREST),&monitor)) r=monitor.rcWork;
+            w=r.right-r.left;
+            h=r.bottom-r.top;
+        }
+    }
+    if (w<2 || h<2) return 115;
+    return std::max(10,MulDiv(60,w,h))+8;
+}
+struct DockCapacity {
+    int size{},visible{},offset{},last{};
+    std::vector<int> previews;
+};
+DockCapacity fit(const Model& model,int reveal=-1) {
+    const int width=model.width,regular=model.DockCount();
+    const int count=regular+int(model.minimized.size());
     const int fixed=width>=460?5:4;
-    if (minimized) width-=dockDivider;
     const int preferred=width>=580?54:42;
     const int margin=std::min(width/5,preferred*2+8);
-    const int space=width-margin-20-2*dockDivider;
+    const int space=width-margin-20-2*dockDivider-(model.minimized.empty()?0:dockDivider);
     const int normal=preferred-4;
-    const int all=space/(fixed+count);
-    if (count<=1 || all>=normal) return {std::clamp(all,1,preferred),count};
-    const int room=space-48;
-    int show=std::max(1,room/normal-fixed);
-    if (show==1 && room/(fixed+2)>=32) show=2;
-    show=std::min(show,count);
-    const int size=(show==count?space:room)/(fixed+show);
-    return {std::clamp(size,1,preferred),show};
+    DockCapacity result;
+    result.previews.reserve(model.minimized.size());
+    int previewWidth=0;
+    for (const int index:model.minimized) {
+        const int span=previewSpan(model.windows[index]);
+        result.previews.push_back(span);
+        previewWidth+=span;
+    }
+    const int all=(space-previewWidth)/(fixed+regular);
+    if ((count<=1 && model.minimized.empty()) || all>=normal) {
+        result.size=std::clamp(all,1,preferred);
+        result.visible=count;
+        return result;
+    }
+    const int room=std::max(fixed+1,space-48);
+    if (model.minimized.empty()) {
+        int show=std::max(1,room/normal-fixed);
+        if (show==1 && room/(fixed+2)>=32) show=2;
+        result.visible=std::min(show,count);
+        result.size=std::clamp((show>=count?space:room)/(fixed+result.visible),1,preferred);
+        result.last=count-result.visible;
+        result.offset=std::clamp(model.firstDock,0,result.last);
+        if (reveal>=0) result.offset=std::clamp(result.offset,reveal-result.visible+1,reveal);
+        return result;
+    }
+    // 页首与页尾都按真实宽度计算。即使最后一项是超宽窗口，也能单独滚动到它。
+    const int reserve=std::min({115,*std::ranges::max_element(result.previews),room/2});
+    result.size=std::clamp(std::min(room/(fixed+1),(room-reserve)/fixed),1,preferred);
+    const int available=room-fixed*result.size;
+    for (int& span:result.previews) span=std::min(span,available);
+    auto span=[&](int slot) {return slot<regular?result.size:result.previews[slot-regular];};
+    auto start=[&](int end) {
+        int left=available;
+        while (end && (left-=span(end-1))>=0) --end;
+        return end;
+    };
+    result.last=start(count);
+    result.offset=std::clamp(model.firstDock,0,result.last);
+    if (reveal>=0) result.offset=std::clamp(result.offset,start(reveal+1),reveal);
+    int left=available;
+    for (int i=result.offset;i<count && (left-=span(i))>=0;++i) ++result.visible;
+    return result;
 }
 } // namespace
 
@@ -205,8 +260,7 @@ bool Model::MoveDockItem(int slot,DockDrop drop) {
     UpdatePrimaryDock();
     if (landing>=0 && landing<DockCount()) {
         // 当另一组在翻页箭头后时，松手后仍将落点保留在可见范围内。
-        const int visible=fit(width,DockCount()+int(minimized.size()),!minimized.empty()).visible;
-        firstDock=std::clamp(firstDock,landing-visible+1,landing);
+        firstDock=fit(*this,landing).offset;
     }
     return true;
 }
@@ -230,8 +284,7 @@ void Model::RevealMinimized(int index) {
     auto it=std::ranges::find(minimized,index);
     if (it==minimized.end()) return;
     const auto slot=DockCount()+int(it-minimized.begin());
-    const auto visible=fit(width,DockCount()+int(minimized.size()),true).visible;
-    firstDock=std::clamp(firstDock,slot-visible+1,slot);
+    firstDock=fit(*this,slot).offset;
 }
 
 Layout Model::Dock(double magnify,double peak) {
@@ -242,11 +295,12 @@ Layout Model::Dock(double magnify,double peak) {
     const int regular=DockCount();
     const int count=regular+static_cast<int>(minimized.size());
     const bool large=width>=460;
-    const auto [size,show]=fit(width,count,!minimized.empty());
-    const bool arrows=count>show;
+    const auto page=fit(*this);
+    const auto size=page.size,show=page.visible;
+    const bool arrows=page.last>0;
     out.count=count;
-    out.maxOffset=count-show;
-    out.offset=firstDock=std::clamp(firstDock,0,out.maxOffset);
+    out.maxOffset=page.last;
+    out.offset=firstDock=page.offset;
     const int bottom=dockBottom?dockBottom:height;
     int x=10;
     auto add=[&](Action a,std::wstring tip,int index=0,int span=0) {
@@ -264,7 +318,9 @@ Layout Model::Dock(double magnify,double peak) {
             if (slot==std::max(firstDock,regular)) x+=dockDivider;
             const int index=minimized[slot-regular];
             const auto& item=windows[index];
-            add(Action::RestoreWindow,L"还原 · "+(item.title.empty()?item.appName:item.title),index);
+            add(Action::RestoreWindow,L"还原 · "+(item.title.empty()?item.appName:item.title),index,page.previews[slot-regular]);
+            out.buttons.back().box.y=0;
+            out.buttons.back().box.h=60;
             continue;
         }
         if (slot==std::max(firstDock,PinnedCount())) x+=dockDivider;

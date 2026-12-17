@@ -440,6 +440,11 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
                 meta.lastIconCheck=now;
             }
         }
+        if (!item.isMinimized) {
+            RECT r{};
+            if (GetWindowRect(item.handle,&r) && !IsRectEmpty(&r) && !IsIconic(item.handle))
+                meta.lastSize={r.right-r.left,r.bottom-r.top};
+        } else item.previewSize=meta.lastSize;
         meta.wasActive=item.isActive;
         meta.wasMinimized=item.isMinimized;
         if (!meta.lastTitle.empty()) {

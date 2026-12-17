@@ -26,6 +26,11 @@ void DockMotion::Prepare(Layout& dock, int width, double amount, double peak, in
     for (auto& b : dock.buttons) {
         if (b.action == Action::Next || b.action == Action::Previous) continue;
         const auto& r = b.box;
+        if (b.action==Action::RestoreWindow) {
+            const int span=std::max(1,r.w-8);
+            b.icon={r.x+(r.w-span)/2,r.y,span,r.h};
+            continue;
+        }
         const int size = std::max(1, std::min(r.w - 8, r.h - (compact ? 10 : iconInset)));
         b.icon = {r.x + (r.w - size) / 2, h - size - (compact ? 8 : 11), size, size};
     }
@@ -61,8 +66,8 @@ void DockMotion::SetBase(Layout& dock, int availableWidth, int zoom) {
     for (size_t i = 0; i < cells_.size(); ++i) {
         const auto& b = dock.buttons[i];
         cells_[i] = {b.box, b.icon};
-        if (b.icon.w) pitch_ = std::max(pitch_, b.box.w);
-        size = std::max(size, b.icon.w);
+        if (b.icon.w) pitch_ = std::max(pitch_, std::min(54,b.box.w));
+        size = std::max(size, std::min(42,std::max(b.icon.w,b.icon.h)));
     }
     // 整段动画只在进入时扩展一次透明边缘。玻璃底板始终保持初始屏幕矩形。
     const double magnification = Magnification(zoom);
@@ -80,7 +85,9 @@ void DockMotion::SetBase(Layout& dock, int availableWidth, int zoom) {
         const double start = first_ + 2. * static_cast<double>(i);
         const double end = base_.w - last_ + 2. * static_cast<double>(cells_.size() - i - 1);
         const double spare = std::max(0, cell.hit.w - cell.icon.w - 4);
-        cell.growth = std::min(cell.icon.w * magnification, std::max(0., std::min(start, end) - 9. + spare));
+        // 竖屏和横屏预览沿原始比例放大，最大伸展量与图标相同。
+        const double growth=cell.icon.w * std::min(1.,42./std::max({1,cell.icon.w,cell.icon.h}));
+        cell.growth = std::min(growth * magnification, std::max(0., std::min(start, end) - 9. + spare));
         cell.trim = std::min(spare, cell.growth * .28);
     }
     target_ = std::clamp(target_, first_, last_);
@@ -178,6 +185,10 @@ bool DockMotion::Shape(Layout& dock) {
     if (-first.left > wing + first.hit.x) scale = (wing + first.hit.x) / -first.left;
     if (last.right > wing + base_.w - last.hit.right())
         scale = std::min(scale, (wing + base_.w - last.hit.right()) / last.right);
+    // 狭屏同时存在宽预览和窄按钮时，两端图标的中心仍须留在可点击的底板上。
+    const auto leftTravel=-(first.left+first.right)*.5,rightTravel=(last.left+last.right)*.5;
+    if (leftTravel>first_-2) scale=std::min(scale,(first_-2)/leftTravel);
+    if (rightTravel>base_.w-last_-2) scale=std::min(scale,(base_.w-last_-2)/rightTravel);
     bool changed = frame != dock.bounds;
     dock.bounds = frame;
     dock.viewport = {wing, rise, base_.w, base_.h};
@@ -188,7 +199,9 @@ bool DockMotion::Shape(Layout& dock) {
         // 误差会令同一个图标在指针靠近时反复缩小、放大一个像素。
         const int left = Round(cell.left * scale), right = Round(cell.right * scale);
         const int extra = Round(cell.extra * scale);
-        const int jump = extra + Lift(extra);
+        const double growY=cell.icon.w?cell.extra*scale*cell.icon.h/cell.icon.w:0.;
+        const int taller=Round(growY);
+        const int jump = taller + Lift(taller);
         const Box hit{cell.hit.x + wing + left, cell.hit.y + rise - jump,
                       cell.hit.w + right - left, cell.hit.h + jump};
         Box icon{};
@@ -196,11 +209,11 @@ bool DockMotion::Shape(Layout& dock) {
         if (cell.icon.w) {
             const int size = cell.icon.w + extra;
             const int x = cell.icon.x + wing + Round((cell.left + cell.right - cell.extra) * scale * .5);
-            icon = {x, cell.icon.y + rise - jump, size, size};
+            icon = {x, cell.icon.y + rise - jump, size, cell.icon.h+taller};
             const auto preciseX=(cell.left+cell.right-cell.extra)*scale*.5;
             const auto preciseSize=cell.extra*scale;
             fine.x=static_cast<short>(Round((preciseX-Round(preciseX))*64));
-            fine.y=static_cast<short>(Round((jump-1.28*preciseSize)*64));
+            fine.y=static_cast<short>(Round((jump-1.28*growY)*64));
             fine.size=static_cast<short>(Round((preciseSize-extra)*64));
         }
         changed |= b.box != hit || b.icon != icon || b.fine != fine;

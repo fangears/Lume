@@ -84,6 +84,13 @@ RECT App::MinimizedIcon(HWND source) const {
     for (const auto& b:l.buttons) {
         if (b.action!=Action::RestoreWindow || size_t(b.index)>=model_.windows.size() ||
             model_.windows[b.index].handle!=source) continue;
+        const auto tile=dockThumbnails_.Find(source);
+        if (tile.frame.w>0) {
+            auto r=tile.frame.pixels(96);
+            const auto bounds=l.bounds.pixels(dock_.Scale(dpi_));
+            OffsetRect(&r,work_.left+bounds.left,work_.top+bounds.top);
+            return r;
+        }
         const auto& icon=b.icon;
         const int dpi=dock_.Scale(dpi_);
         auto absolute=[dpi](int at,int fine){return MulDiv(at*64+fine,dpi,96*64);};
@@ -117,7 +124,7 @@ void App::PresentDock(Surface& s) {
     const int edge=dockBounds_.bottom;
     const int footer=std::clamp<int>(edge-area.top-r.bottom,0,MulDiv(6,dpi,96));
     const auto& layout=drag_.dock?drag_.dock->Preview():s.layout;
-    dockThumbnails_.Sync(s.hwnd,position,dpi,model_,layout,s.pointer);
+    dockThumbnails_.Sync(s.hwnd,position,dpi,model_,layout,s.pointer,palette_.art);
     if (!s.glass.Present(s.hwnd,position,dpi,model_,layout,s.pointer,palette_,footer,&dockThumbnails_)) {
         dockThumbnails_.Clear();
         ++presentFailures_;

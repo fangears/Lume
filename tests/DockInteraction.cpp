@@ -996,6 +996,7 @@ struct PanelTest {
     }
     void minimizedTiles(int dpi) {
         setup(dpi);
+        m.width=1440;
         auto& tiles=app.dockThumbnails_;
         std::vector<WindowItem> windows;
         for (int i=0;i<5;++i) {
@@ -1020,6 +1021,9 @@ struct PanelTest {
         app.PlaceDock(dock,m.Dock(),true);
         const auto host=tiles.Window();
         verify(host && IsWindowVisible(host) && GetWindow(host,GW_OWNER)==dock.hwnd);
+        const auto badges=tiles.Badges();
+        verify(badges && IsWindowVisible(badges) && GetWindow(badges,GW_OWNER)==host);
+        verify((GetWindowLongPtrW(badges,GWL_EXSTYLE)&(WS_EX_LAYERED|WS_EX_TRANSPARENT))==(WS_EX_LAYERED|WS_EX_TRANSPARENT));
         verify(tiles.Count()==5 && tiles.Registrations()==5);
         const auto mask=CreateRectRgn(0,0,0,0);
         verify(mask!=nullptr);
@@ -1041,7 +1045,12 @@ struct PanelTest {
                     verify(f.w>0 && f.h>0 && t.badge.w>0);
                     const POINT content{f.x+f.w/3,f.y+f.h/3};
                     verify(PtInRegion(mask,content.x,content.y));
-                    verify(!PtInRegion(mask,t.badge.x+t.badge.w/2,t.badge.y+t.badge.h/3));
+                    verify(PtInRegion(mask,t.badge.x+t.badge.w/2,t.badge.y+t.badge.h/3));
+                    verify(t.badge.bottom()==f.bottom() && t.badge.right()==f.right());
+                    if (!step) {
+                        verify(std::abs(f.h-MulDiv(60,dpi,96))<=2);
+                        verify(std::abs(t.badge.w-MulDiv(13,dpi,96))<=1);
+                    }
                     const POINT point{r.left+content.x,r.top+content.y};
                     const auto button=app.IndexAt(dock,content);
                     verify(button>=0 && dock.layout.buttons[button].action==Action::RestoreWindow &&
@@ -1054,7 +1063,7 @@ struct PanelTest {
         DeleteObject(mask);
         verify(!app.presentFailures_);
         app.HideDock(dock);
-        verify(!IsWindow(host) && !tiles.Count());
+        verify(!IsWindow(host) && !IsWindow(badges) && !tiles.Count());
         app.PlaceDock(dock,m.Dock(),true);
         verify(tiles.Count()==5 && IsWindowVisible(tiles.Window()));
         m.width=432;
@@ -1066,7 +1075,7 @@ struct PanelTest {
             for (const auto& b:dock.layout.buttons) if (b.action==Action::RestoreWindow)
                 verify(tiles.Find(m.windows[b.index].handle).frame.w>0);
         }
-        m.width=960;
+        m.width=1440;
         app.PlaceDock(dock,m.Dock(),true);
         verify(tiles.Count()==5);
         auto stale=windows;

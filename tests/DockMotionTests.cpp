@@ -43,7 +43,10 @@ void CheckFrame(const Layout& base, const Layout& frame, int width) {
         if (b.action == Action::Next || b.action == Action::Previous) {
             EXPECT_DOCK(!icon.w && r.w == a.box.w && r.h == a.box.h);
         } else {
-            EXPECT_DOCK(icon.w >= a.icon.w && icon.w == icon.h);
+            EXPECT_DOCK(icon.w >= a.icon.w && icon.h >= a.icon.h);
+            if (b.action==Action::RestoreWindow) {
+                EXPECT_DOCK(std::abs(icon.w*a.icon.h-icon.h*a.icon.w)<=std::max(a.icon.h,a.icon.w));
+            } else EXPECT_DOCK(icon.w==icon.h);
             EXPECT_DOCK(icon.x >= r.x && icon.right() <= r.right());
             EXPECT_DOCK(icon.y >= r.y && icon.bottom() <= r.bottom());
             EXPECT_DOCK(icon.bottom() + frame.bounds.y <= a.icon.bottom() + base.bounds.y);
@@ -117,9 +120,36 @@ void CheckContinuousWave(const Layout& base, int width, int zoom = defaultDockZo
         }
     }
 }
+void VariableTiles() {
+    Model m;
+    std::vector<WindowItem> windows;
+    for (int i=0;i<14;++i) {
+        auto& w=windows.emplace_back();
+        w.handle=reinterpret_cast<HWND>(UINT_PTR(i+1));
+        w.processId=77;
+        w.isMinimized=true;
+        w.previewSize={i%3==0?2560:i%3==1?580:1280,1024};
+    }
+    m.SetWindows(windows);
+    for (const int width:{280,320,400,460,580,768,960,1440,2560,3840}) {
+        m.width=width;
+        m.dockZoom=dockZoomLevels.back();
+        for (int i=0;i<int(windows.size());++i) {
+            m.RevealMinimized(i);
+            const auto l=m.Dock();
+            const auto at=std::ranges::find_if(l.buttons,[&](const Button& b){
+                return b.action==Action::RestoreWindow && b.index==i;
+            });
+            EXPECT_DOCK(at!=l.buttons.end() && at->icon.h==l.bounds.h);
+            if (width>=960) EXPECT_DOCK(at->icon.w==MulDiv(60,windows[i].previewSize[0],1024));
+            for (int j=0;j<int(l.buttons.size());++j) CheckFrame(l,m.Dock(1.,j),width);
+        }
+    }
+}
 } // namespace
 
 void TestDockMotion() {
+    VariableTiles();
     Model model;
     const auto screen = reinterpret_cast<HMONITOR>(UINT_PTR{7});
     model.displays = {screen};

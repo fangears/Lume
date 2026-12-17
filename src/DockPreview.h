@@ -3,7 +3,8 @@
 #include <dwmapi.h>
 
 namespace lume {
-// 可见的最小化窗口共用一个不接收输入的缩略图层。底板和原生账号图标仍由程序坞绘制。
+class DockArt;
+// 可见的最小化窗口共用一个不接收输入的缩略图层，账号角标叠放在缩略图上方。
 class DockThumbnails {
 public:
     struct Tile {
@@ -11,28 +12,31 @@ public:
         int corner{};
         bool operator==(const Tile&) const=default;
     };
-    DockThumbnails()=default;
-    ~DockThumbnails() {Clear();}
+    DockThumbnails();
+    ~DockThumbnails();
     DockThumbnails(const DockThumbnails&)=delete;
     DockThumbnails& operator=(const DockThumbnails&)=delete;
     static Tile Fit(Box icon,SIZE source);
-    void Sync(HWND owner,POINT origin,int dpi,const Model&,const Layout&,PointerState);
+    void Sync(HWND owner,POINT origin,int dpi,const Model&,const Layout&,PointerState,DockArt&);
     void Show();
     void Clear();
     Tile Find(HWND source) const;
     HWND Window() const {return host_;}
+    HWND Badges() const {return overlay_;}
     size_t Count() const {return cards_.size();}
     unsigned Registrations() const {return registrations_;}
 private:
     struct Card {
-        HWND source{};
-        DWORD pid{};
+        WindowIdentity source{};
+        HICON icon{};
         HTHUMBNAIL thumb{};
         SIZE size{};
         Tile tile;
         bool used{};
     };
-    HWND owner_{},host_{};
+    struct BadgeLayer;
+    std::unique_ptr<BadgeLayer> badges_;
+    HWND owner_{},host_{},overlay_{};
     Box bounds_;
     std::vector<Card> cards_;
     unsigned registrations_{};

@@ -72,7 +72,7 @@ private:
     std::vector<Pixel> plate_;
     bool Prepare(RECT plate,int dpi,const DockPalette& palette,DockStyle style);
     void RestorePlate(RECT plate);
-    void DrawPreview(const Glyph& g,DockPalette& palette,int dpi);
+    void DrawPreview(const Glyph& g,int dpi);
     bool Compose(POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,bool full,int footer=0,
                  const DockThumbnails* previews=nullptr);
 };

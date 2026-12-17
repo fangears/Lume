@@ -144,7 +144,7 @@ void DockReorder::Arrange(int target,int boundary,bool animate,Time now) {
         const bool arrow=b.action==Action::Previous || b.action==Action::Next;
         auto arrowIcon=[](Box box){return Box{box.x+(box.w-14)/2,box.y+(box.h-14)/2,14,14};};
         if (arrow && !b.icon.w) b.icon=arrowIcon(b.box);
-        start_[i]={b.icon.x+b.fine.x/64.,b.icon.y+b.fine.y/64.,b.icon.w+b.fine.size/64.};
+        start_[i]={b.icon.x+b.fine.x/64.,b.icon.y+b.fine.y/64.,b.icon.w+b.fine.size/64.,double(b.icon.h)};
         int shift=plate.x;
         if (i>=first_ && i<=last_) shift+=dockDivider*(int(i>=boundary)-int(i>=oldBoundary));
         b.box=cell.box;
@@ -176,7 +176,7 @@ bool DockReorder::Tick(Time now) {
         sample(start.x,goal.x,b.icon.x,b.fine.x);
         sample(start.y,goal.y,b.icon.y,b.fine.y);
         sample(start.size,goal.w,b.icon.w,b.fine.size);
-        b.icon.h=b.icon.w;
+        b.icon.h=b.action==Action::RestoreWindow?int(std::lround(goal.h+(start.height-goal.h)*tail)):b.icon.w;
     }
     moving_=t<1.;
     return true;
