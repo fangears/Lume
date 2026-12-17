@@ -333,6 +333,7 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
     case Verb::HidePanels:
         app.Control(false);app.TrayPanel(false);app.StackDownloads(false);app.Calendar(false);break;
     case Verb::System:accepted=OpenSystem(String(plan,L"target"));break;
+    case Verb::CloseQuick:accepted=app.CloseQuickSettings();break;
     case Verb::CheckUpdate:accepted=app.updates_.Check();app.RefreshUpdate();break;
     case Verb::CancelUpdate:accepted=app.updates_.Cancel();app.RefreshUpdate();break;
     case Verb::InstallUpdate: {

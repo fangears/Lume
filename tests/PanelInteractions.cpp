@@ -3,6 +3,7 @@
 #include "src/App.h"
 #include "src/ZoneNameView.h"
 #include "Services/AutoStart.h"
+#include "Services/QuickSettings.h"
 #include "Services/FileContextMenu.h"
 #include "src/FileRename.h"
 #include "IsolatedProfile.h"
@@ -66,7 +67,15 @@ UINT findCommand(HMENU root,size_t level) {
     }
     return 0;
 }
-BOOL IgnoreFocus(HWND){return TRUE;}
+HWND testQuickPanel{},testForeground{},lastFocusRequest{};
+int quickFocusCount{};
+HWND InspectQuickPanel() {return testQuickPanel;}
+HWND InspectForeground() {return testForeground?testForeground:GetForegroundWindow();}
+BOOL IgnoreFocus(HWND hwnd){
+    lastFocusRequest=hwnd;
+    if (hwnd && hwnd==testQuickPanel) ++quickFocusCount;
+    return TRUE;
+}
 UINT InspectMenu(HMENU root,UINT,int x,int y,int,HWND,const RECT*) {
     ++popupCalls;
     popupPoint={x,y};
@@ -104,6 +113,8 @@ struct SampleLayout {
 }
 }
 #define SetForegroundWindow IgnoreFocus
+#define GetForegroundWindow InspectForeground
+#define QuickSettingsWindow InspectQuickPanel
 #define TrackPopupMenu InspectMenu
 #define ShowFileContextMenu InspectFileMenu
 #define RenameZoneFile InspectFileRename
@@ -115,6 +126,8 @@ struct SampleLayout {
 #undef ShellExecuteExW
 #undef DialogBoxParamW
 #undef SetForegroundWindow
+#undef GetForegroundWindow
+#undef QuickSettingsWindow
 #undef TrackPopupMenu
 
 namespace lume {
@@ -682,8 +695,35 @@ struct PanelTest {
         app.UpdateBattery(m.battery);
         expect(app.paints_==paints);
         launched.clear();
+        testForeground=bar.hwnd;
+        quickFocusCount=0;
         app.Dispatch(bar,WM_LBUTTONUP,0,at);
         expect(launched==L"ms-actioncenter:controlcenter/true");
+        // 面板晚到时等待，交给外壳一次焦点。其他窗口已接管前台时绝不再请求。
+        app.Timer(App::QuickSettingsReady);
+        expect(app.quickUntil_ && !quickFocusCount);
+        testQuickPanel=app.control_.hwnd;
+        app.Timer(App::QuickSettingsReady);
+        app.Timer(App::QuickSettingsReady);
+        expect(!app.quickUntil_ && quickFocusCount==1);
+        expect(app.OpenQuickSettings());
+        testForeground=app.board_.hwnd;
+        app.Timer(App::QuickSettingsReady);
+        expect(!app.quickUntil_ && quickFocusCount==1);
+        expect(app.OpenQuickSettings());
+        app.quickUntil_=GetTickCount64();
+        app.Timer(App::QuickSettingsReady);
+        expect(!app.quickUntil_ && quickFocusCount==1);
+        // 再点该组收起，不能重发打开命令。没有系统托盘服务时也不强行切换其他前台窗口。
+        launched.clear();
+        testForeground=testQuickPanel;
+        click(bar,Action::Network);
+        expect(launched.empty() && lastFocusRequest==bar.hwnd && !app.quickUntil_);
+        testForeground=bar.hwnd;
+        lastFocusRequest=nullptr;
+        click(bar,Action::Volume);
+        expect(launched.empty() && !lastFocusRequest && !app.quickUntil_);
+        testQuickPanel=testForeground=nullptr;
         launched.clear();
         choosePath={L"电源和电池设置"};
         app.Dispatch(bar,WM_RBUTTONDOWN,MK_RBUTTON,at);

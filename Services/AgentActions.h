@@ -11,7 +11,7 @@ enum class Verb {
     WindowDocuments, WindowDocument, PinDocuments, PinDocument, Tabs, Tab,
     FileOpen, FileReveal, FileRename, Downloads, DownloadOpen, DownloadReveal,
     Tray, TrayPage, TrayExpand, TrayClick, TrayDouble, TrayContext, TrayRefresh, NativeTray,
-    Calendar, CalendarDate, Control, HidePanels, System,
+    Calendar, CalendarDate, Control, HidePanels, System, CloseQuick,
     CheckUpdate, CancelUpdate, InstallUpdate, ReleaseNotes, Exit
 };
 
@@ -79,6 +79,7 @@ inline constexpr Spec actions[]{
     {Verb::CalendarDate,L"calendar.select",L"选择日历日期，date 为八位整数，例如 20261217。",L"date"},
     {Verb::Control,L"control.open",L"打开控制中心。"},
     {Verb::HidePanels,L"panels.close",L"收起托盘、日历、下载和控制中心。"},
+    {Verb::CloseQuick,L"quickSettings.close",L"收起系统快速设置。仅在运行清单 quickSettingsOpen 为 true 时使用。"},
     {Verb::System,L"system.open",L"打开系统入口。target 为 quickSettings（系统快速设置）、start、overview、trash、home、desktop、downloads、pictures、documents、network、bluetooth、volume、battery、date、taskbar 或 project。",L"target"},
     {Verb::CheckUpdate,L"update.check",L"检查新版本，会连接项目发布服务。"},
     {Verb::CancelUpdate,L"update.cancel",L"取消更新。"},

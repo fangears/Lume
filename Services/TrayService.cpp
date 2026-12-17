@@ -1,4 +1,5 @@
 #include "TrayService.h"
+#include "QuickSettings.h"
 #include "Services/Dpi.h"
 #include "SettingsWatch.h"
 #include <ole2.h>
@@ -23,6 +24,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 using Id=std::uint64_t;
 constexpr Id expandId=std::numeric_limits<Id>::max();
+constexpr Id quickId=expandId-1;
 constexpr wchar_t settingsPath[]=L"Control Panel\\NotifyIconSettings";
 
 bool ownWindow(HWND window) {
@@ -56,7 +58,7 @@ Id runtimeId(IUIAutomationElement* item,HWND host) {
         }
     }
     SafeArrayDestroy(parts);
-    return result==expandId?0:result;
+    return result>=quickId?0:result;
 }
 
 std::wstring text(BSTR value) {
@@ -71,6 +73,10 @@ std::wstring text(BSTR value) {
     return result;
 }
 
+bool volumeButton(const std::wstring& label) {
+    return label.find(L"音量")!=label.npos || label.find(L"Volume")!=label.npos;
+}
+
 struct Button {
     TrayItem item;
     RECT area{};
@@ -80,7 +86,7 @@ struct Button {
     ComPtr<IUIAutomationElement3> context;
 
     // 核实资源和图标位置期间系统可能重建或复用托盘按钮，执行前再查当前节点。
-    bool StillCurrent() const {
+    bool StillCurrent(bool quick=false) const {
         DWORD owner{};
         int process{};
         BOOL enabled{};
@@ -95,7 +101,14 @@ struct Button {
         context->get_CurrentClassName(&cls);
         context->get_CurrentName(&name);
         const auto currentKey=text(key),currentClass=text(cls),currentName=text(name);
+        if (quick) return currentKey==L"SystemTrayIcon" && currentClass==L"SystemTray.OmniButtonCenter" &&
+            volumeButton(currentName);
         return currentKey==L"NotifyItemIcon" && currentClass==L"SystemTray.NormalButton" && currentName==item.tooltip;
+    }
+
+    bool PerformQuick(HWND expected,ULONGLONG queued) const {
+        return expected && item.canInvoke && action && StillCurrent(true) &&
+            GetTickCount64()-queued<=700 && QuickSettingsWindow()==expected && action->Invoke()==S_OK;
     }
 
     bool Perform(TrayGesture gesture) const {
@@ -116,7 +129,7 @@ struct Button {
 struct Buttons {
     ComPtr<IUIAutomation2> client;
     std::vector<Button> items;
-    Button arrow;
+    Button arrow,quick;
     bool expanded{};
 };
 
@@ -165,6 +178,25 @@ void collect(Buttons& found,IUIAutomation* api,IUIAutomationCondition* match,
         element->get_CachedAutomationId(&automation);
         element->get_CachedClassName(&cls);
         const auto key=text(automation),type=text(cls);
+        if (!overflow && key==L"SystemTrayIcon" && type==L"SystemTray.OmniButtonCenter") {
+            // 系统托盘的音量按钮与网络和电量共用快速设置。只允许系统组件提供的单击操作。
+            BOOL enabled{};
+            CONTROLTYPEID control{};
+            if (SUCCEEDED(element->get_CachedIsEnabled(&enabled)) && enabled &&
+                SUCCEEDED(element->get_CachedControlType(&control)) && control==UIA_ButtonControlTypeId) {
+                element->get_CachedName(&name);
+                const auto label=text(name);
+                if (volumeButton(label)) {
+                    auto& quick=found.quick;
+                    quick.host=host;
+                    quick.item.id=runtimeId(element.Get(),host);
+                    element->GetCachedPatternAs(UIA_InvokePatternId,IID_PPV_ARGS(&quick.action));
+                    element.As(&quick.context);
+                    quick.item.canInvoke=quick.item.id && quick.action && quick.context;
+                }
+            }
+            continue;
+        }
         const bool notify=key==L"NotifyItemIcon" || type==L"SystemTray.NotifyIconView";
         if (!notify && type!=L"SystemTray.ChevronIconView" &&
             (key!=L"SystemTrayIcon" || type!=L"SystemTray.NormalButton")) continue;
@@ -604,7 +636,7 @@ struct TrayIcons {
         // 同一项目同时有系统按钮和位置查询结果时，只为按钮补上已核实的图标。
         auto attach=[&](Id id,const RECT& area,const Key& key,const FILETIME& time,
                         const LegacySearch::Slot* legacy=nullptr) {
-            if (!id || id==expandId) return;
+            if (!id || id>=quickId) return;
             for (size_t i=0;i<buttons.items.size();++i) {
                 if (!containsIcon(buttons.items[i].area,area)) continue;
                 if (!result[i].stamp_) Load(result[i],id,key,time,previous,legacy);
@@ -676,12 +708,13 @@ struct TrayService::Worker {
     std::mutex guard;
     HWND target{};
     UINT message{};
-    bool initialized{},canExpand{},running{},refresh{};
+    bool initialized{},canExpand{},canQuick{},running{},refresh{};
     struct Command {
         TrayItem item;
         TrayGesture gesture{};
         POINT point{};
         ULONGLONG queued{};
+        HWND quickPanel{};
     };
     std::deque<Command> commands;
     bool acting{};
@@ -716,14 +749,18 @@ struct TrayService::Worker {
 
     // 请求通过系统线程池合并执行。没有轮询、驻留线程或全局事件监听。
     static bool Queue(const std::shared_ptr<Worker>& state,Id action,TrayGesture gesture=TrayGesture::Click,
-                      POINT point={},const TrayItem* pressed=nullptr) {
+                      POINT point={},const TrayItem* pressed=nullptr,HWND panel=nullptr) {
         if (!state) return false;
         std::lock_guard lock(state->guard);
         if (!state->target) return false;
         if (action) {
             if (state->commands.size()>=8) return false;
             Command command{{},gesture,point,GetTickCount64()};
-            if (action==expandId) {
+            if (action==quickId) {
+                if (!state->canQuick) return false;
+                command.item.id=quickId;
+                command.quickPanel=panel;
+            } else if (action==expandId) {
                 if (!state->canExpand) return false;
                 command.item.id=expandId;
             } else {
@@ -764,12 +801,19 @@ struct TrayService::Worker {
                 }
                 acting=requested.id!=0;
                 if (!requested.id) refresh=false;
-                if (requested.id!=expandId) previous=items;
+                if (requested.id<quickId) previous=items;
             }
             auto buttons=automation?readButtons():Buttons{};
             {
                 std::lock_guard lock(guard);
                 if (!ownWindow(target)) return;
+            }
+            if (requested.id==quickId) {
+                const auto success=buttons.quick.PerformQuick(command.quickPanel,command.queued);
+                std::lock_guard lock(guard);
+                acting=false;
+                if (!success) Notify(1);
+                continue;
             }
             std::vector<TrayItem> next;
             if (requested.id!=expandId) next=TrayIcons::Read(buttons,previous,legacy);
@@ -802,10 +846,12 @@ struct TrayService::Worker {
             } else {
                 std::lock_guard lock(guard);
                 if (!target) return;
-                if (!initialized || items!=next || canExpand!=buttons.arrow.item.canInvoke) {
+                if (!initialized || items!=next || canExpand!=buttons.arrow.item.canInvoke ||
+                    canQuick!=buttons.quick.item.canInvoke) {
                     initialized=true;
                     items.swap(next);
                     canExpand=buttons.arrow.item.canInvoke;
+                    canQuick=buttons.quick.item.canInvoke;
                     Notify(0);
                 }
             }
@@ -900,10 +946,10 @@ std::vector<TrayItem> TrayService::Snapshot() const {
 }
 
 bool TrayService::Invoke(std::uint64_t id,TrayGesture gesture,POINT point) {
-    return id && id!=expandId && Worker::Queue(worker_,id,gesture,point);
+    return id && id<quickId && Worker::Queue(worker_,id,gesture,point);
 }
 bool TrayService::Invoke(const TrayItem& pressed,TrayGesture gesture,POINT point) {
-    return pressed.id && pressed.id!=expandId && Worker::Queue(worker_,pressed.id,gesture,point,&pressed);
+    return pressed.id && pressed.id<quickId && Worker::Queue(worker_,pressed.id,gesture,point,&pressed);
 }
 
 bool TrayService::CanExpand() const {
@@ -913,6 +959,16 @@ bool TrayService::CanExpand() const {
 }
 
 bool TrayService::Expand() { return Worker::Queue(worker_,expandId); }
+
+bool TrayService::CanQuickSettings() const {
+    if (!worker_) return false;
+    std::lock_guard lock(worker_->guard);
+    return worker_->canQuick;
+}
+bool TrayService::CloseQuickSettings(HWND expected) {
+    return expected && expected==QuickSettingsWindow() &&
+        Worker::Queue(worker_,quickId,TrayGesture::Click,{},nullptr,expected);
+}
 
 void TrayService::Stop() {
     changes_.reset();

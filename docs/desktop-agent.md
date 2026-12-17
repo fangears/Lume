@@ -276,6 +276,8 @@ Invoke-LumeAgent action -Body '{"version":1,"action":"settings.open","page":"age
 Invoke-LumeAgent action -Body '{"version":1,"action":"system.open","target":"quickSettings"}'
 ```
 
+在提供独立快速设置窗口的系统上，运行清单的 `quickSettingsOpen`（已检测到系统快速设置）和 `quickSettingsFocused`（快速设置在前台）可用来核对结果。系统可能限制后台程序切换焦点。需要收起已检测到的面板时使用 `quickSettings.close`（收起系统快速设置），再读取运行清单。用户也可以再点一次设备图标组。
+
 **操作后的核对方法**
 
 - `window` 和 `tray`（托盘标识）使用最新运行清单里的字符串标识。`zone` 使用分区清单里的数字编号。

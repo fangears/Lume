@@ -32,7 +32,7 @@ void CheckItems(const std::vector<TrayItem>& items) {
     std::set<std::uint64_t> ids;
     const auto board=FindWindowW(L"Lume.Desktop.Board.1",nullptr);
     for (const auto& item:items) {
-        CheckTray(item.id && item.id!=std::numeric_limits<std::uint64_t>::max());
+        CheckTray(item.id && item.id<std::numeric_limits<std::uint64_t>::max()-1);
         CheckTray(ids.insert(item.id).second && !item.tooltip.empty());
         CheckTray(item.tooltip.find_first_of(L"\r\n")==std::wstring::npos);
         CheckTray(!item.IsCallback(board) && !item.IsCallback(nullptr));
@@ -132,19 +132,21 @@ void TestTrayService() {
         TrayService service;
         CheckTray(!service.Start(nullptr,ready) && !service.Start(receiver,WM_PAINT));
         CheckTray(!service.Start(receiver,ready,ready) && !service.Start(receiver,ready,WM_CLOSE));
-        CheckTray(service.Snapshot().empty() && !service.CanExpand());
+        CheckTray(service.Snapshot().empty() && !service.CanExpand() && !service.CanQuickSettings());
         CheckTray(!service.Invoke(0) && !service.Expand());
         CheckTray(service.Start(receiver,ready,ready+10));
         for (int i=0;i<64;++i) service.Refresh();
         CheckTray(WaitForSnapshot(receiver,ready));
         saved=service.Snapshot();
         CheckItems(saved);
+        CheckTray(!service.CloseQuickSettings(nullptr) && !service.CloseQuickSettings(receiver));
+        CheckTray(!service.Invoke(std::numeric_limits<std::uint64_t>::max()-1));
         CheckTray(!service.Invoke(0,TrayGesture::Context) &&
                   !service.Invoke(std::numeric_limits<std::uint64_t>::max(),TrayGesture::DoubleClick));
         service.Stop();
         service.Stop();
         service.Refresh();
-        CheckTray(service.Snapshot().empty() && !service.CanExpand());
+        CheckTray(service.Snapshot().empty() && !service.CanExpand() && !service.CanQuickSettings());
         CheckTray(service.Start(receiver,ready+1));
         CheckTray(WaitForSnapshot(receiver,ready+1));
         CheckItems(service.Snapshot());

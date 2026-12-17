@@ -21,6 +21,8 @@ void PanelTest::agentInteraction() {
     expect(app.preferences_ && app.preferences_->page==SettingsView::Page::Agent);
     const auto view=client.call(L"--agent-list runtime").GetNamedObject(L"runtime");
     expect(view.GetNamedString(L"settingsPage")==L"agent" && view.HasKey(L"windows"));
+    expect(view.HasKey(L"quickSettingsOpen") && view.HasKey(L"quickSettingsFocused"));
+    expect(!view.GetNamedBoolean(L"quickSettingsFocused") || view.GetNamedBoolean(L"quickSettingsOpen"));
     expect(view.GetNamedString(L"zoneDisplay")==L"hidden");
     expect(view.HasKey(L"desktopAction") && !view.GetNamedBoolean(L"stageEnabled") && !view.GetNamedBoolean(L"trayCanExpand"));
     client.call(L"--agent-action",R"({"version":1,"action":"tray.native"})",4);
@@ -80,6 +82,16 @@ void PanelTest::agentInteraction() {
     client.call(L"--agent-action",R"({"version":1,"action":"system.open","target":"C:\\unlisted.exe"})",3);
     client.call(L"--agent-action",R"({"version":1,"action":"system.open","target":"quickSettings"})");
     expect(launched==L"ms-actioncenter:controlcenter/true");
+    client.call(L"--agent-action",R"({"version":1,"action":"quickSettings.close"})",4);
+    testQuickPanel=testForeground=app.control_.hwnd;
+    // 没有可见的微光窗口承接焦点时必须报告无法收起，不能随意选其他应用。
+    expect(!IsWindowVisible(app.bar_.hwnd));
+    client.call(L"--agent-action",R"({"version":1,"action":"quickSettings.close"})",4);
+    ShowWindow(app.bar_.hwnd,SW_SHOWNOACTIVATE);
+    client.call(L"--agent-action",R"({"version":1,"action":"quickSettings.close"})");
+    expect(lastFocusRequest==app.bar_.hwnd);
+    ShowWindow(app.bar_.hwnd,SW_HIDE);
+    testQuickPanel=testForeground=nullptr;
     client.call(L"--agent-action",R"({"version":1,"action":"system.open","target":"volume"})");
     expect(launched==L"ms-settings:sound");
     client.call(L"--agent-action",R"({"version":1,"action":"window.close","window":"unknown"})",3);

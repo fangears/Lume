@@ -74,6 +74,9 @@ public:
     bool Invoke(std::uint64_t id,TrayGesture gesture=TrayGesture::Click,POINT screen={});
     bool Invoke(const TrayItem& pressed,TrayGesture gesture,POINT screen);
     bool CanExpand() const;
+    bool CanQuickSettings() const;
+    // 只收起发起请求时已确认的系统面板，不能当作任意托盘手势调用。
+    bool CloseQuickSettings(HWND expected);
     bool Expand();
     void Stop();
 private:

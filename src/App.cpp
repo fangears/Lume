@@ -1268,6 +1268,7 @@ void App::Timer(UINT_PTR timer) {
         }
         break;
     case PreviewLeave: CheckPreview();break;
+    case QuickSettingsReady: FinishQuickSettings();break;
     case RecordTab:
         if (browser_.handle && browser_.handle==GetForegroundWindow() && browser_.Live() &&
             !closing_ && !switchingSpace_ && !mission_.Active()) tabs_.Observe(browser_);

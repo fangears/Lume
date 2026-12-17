@@ -1,6 +1,7 @@
 #include "AgentRuntime.h"
 #include "App.h"
 #include "Services/AutoStart.h"
+#include "Services/QuickSettings.h"
 
 namespace lume {
 using namespace agent;
@@ -138,6 +139,9 @@ JsonObject AgentRuntime::Inspect() const {
     const bool loading=!m.desktopReady || app.worker_.joinable() || app.desktopDirty_;
     state.SetNamedValue(L"zoneDisplay",Text(!app.active_ && !m.showZones?L"hidden":loading?L"loading":L"ready"));
     state.SetNamedValue(L"controlOpen",Boolean(visible(app.control_.hwnd)));
+    const auto quick=QuickSettingsWindow();
+    state.SetNamedValue(L"quickSettingsOpen",Boolean(quick!=nullptr));
+    state.SetNamedValue(L"quickSettingsFocused",Boolean(quick && quick==GetForegroundWindow()));
     state.SetNamedValue(L"mission",Text(!app.mission_.Active()?L"":app.mission_.Scope()==MissionScope::All?L"all":L"current"));
     state.SetNamedValue(L"trayOpen",Boolean(visible(app.trayPanel_.hwnd)));
     state.SetNamedValue(L"trayCanExpand",Boolean(app.trayService_.CanExpand()));

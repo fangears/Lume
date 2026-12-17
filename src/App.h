@@ -84,7 +84,8 @@ private:
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
         TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
-        StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled,RecordTab,PreviewLeave,ForgetAgentLookup
+        StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled,RecordTab,PreviewLeave,ForgetAgentLookup,
+        QuickSettingsReady
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -284,6 +285,10 @@ private:
     void TrayPanel(bool show,int offset=0);
     bool ShowNativeTray();
     bool OpenQuickSettings();
+    bool CloseQuickSettings();
+    void FinishQuickSettings();
+    HWND quickSource_{};
+    ULONGLONG quickUntil_{};
     bool OpenDeviceSettings(Action);
     void Menu(POINT at,Surface* source=nullptr,int index=-1,bool taskMenu=false,
               std::span<const TaskbarDocument> documents={});

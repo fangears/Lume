@@ -3,6 +3,7 @@
 #include "ContextMenu.h"
 #include "ZoneNameView.h"
 #include "Services/FileContextMenu.h"
+#include "Services/QuickSettings.h"
 #include "FileRename.h"
 #include <commctrl.h>
 #include <shlobj.h>
@@ -325,11 +326,47 @@ bool App::OpenQuickSettings() {
     Control(false);
     StackDownloads(false);
     if (active_) Board(false);
+    KillTimer(board_.hwnd,QuickSettingsReady);
+    quickUntil_=0;
+    const auto before=GetForegroundWindow();
     // 交给系统面板管理亮度、音量和无线设备，不模拟按键，也不改变任务栏接管状态。
     if (tryLaunch(board_.hwnd,L"ms-actioncenter:controlcenter/true") ||
-        tryLaunch(board_.hwnd,L"ms-controlcenter:")) return true;
+        tryLaunch(board_.hwnd,L"ms-controlcenter:")) {
+        quickSource_=before;
+        quickUntil_=GetTickCount64()+600;
+        SetTimer(board_.hwnd,QuickSettingsReady,70,nullptr);
+        return true;
+    }
     NotifyProblem(L"无法打开系统快速设置。可右击状态图标进入相应设置。");
     return false;
+}
+
+bool App::CloseQuickSettings() {
+    const auto panel=QuickSettingsWindow();
+    if (!panel) return false;
+    KillTimer(board_.hwnd,QuickSettingsReady);
+    quickUntil_=0;
+    // 通过系统任务栏的原按钮收起。执行时再次核对面板身份，防止已经收起时反向打开。
+    if (trayService_.CloseQuickSettings(panel)) return true;
+    // 旧版系统没有合适的按钮时，只允许已在前台的面板把焦点交回微光。
+    if (GetForegroundWindow()!=panel) return false;
+    for (auto owner:{bar_.hwnd,settingsWindow_,dock_.hwnd})
+        if (owner && IsWindowVisible(owner) && !IsIconic(owner)) return SetForegroundWindow(owner)!=FALSE;
+    return false;
+}
+
+void App::FinishQuickSettings() {
+    // 外壳有时只显示面板而未激活，点回桌面也无法收起。等窗口出现后只请求一次
+    // 正常焦点。若用户已切到其他窗口、换了桌面或超时，立即放弃。
+    if (closing_ || switchingSpace_ || GetTickCount64()>=quickUntil_) {quickUntil_=0;return;}
+    if (GetForegroundWindow()!=quickSource_) {quickUntil_=0;return;}
+    const auto panel=QuickSettingsWindow();
+    if (!panel) {
+        SetTimer(board_.hwnd,QuickSettingsReady,80,nullptr);
+        return;
+    }
+    quickUntil_=0;
+    if (panel!=quickSource_ && GetForegroundWindow()==quickSource_) SetForegroundWindow(panel);
 }
 
 bool App::OpenDeviceSettings(Action action) {
@@ -929,7 +966,10 @@ void App::Fire(Surface& s,Button button) {
     case Action::Clock: Flyout();break;
     case Action::Bluetooth: OpenDeviceSettings(button.action);break;
     case Action::Network: case Action::Volume: case Action::Battery:
-        if (button.action!=Action::Battery || model_.battery.Visible()) OpenQuickSettings();
+        if (button.action!=Action::Battery || model_.battery.Visible()) {
+            if (QuickSettingsWindow()) CloseQuickSettings();
+            else OpenQuickSettings();
+        }
         break;
     case Action::Today:
         GetLocalTime(&model_.calendarDate);
