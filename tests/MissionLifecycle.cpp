@@ -190,6 +190,25 @@ void test() {
     const auto gd=GetGuiResources(process,GR_GDIOBJECTS),us=GetGuiResources(process,GR_USEROBJECTS);
     std::printf("screens %zu, GDI %lu to %lu, USER %lu to %lu\n",m.displays.size(),gdi,gd,user,us);
     check(gd<=gdi+2 && us<=user+2);
+    // 重排前选中主屏最后一张，前面的窗口退出时，回车必须仍打开原来的目标。
+    h=open(MissionScope::All,false);
+    SendMessageW(h,WM_KEYDOWN,VK_END,0);
+    check(DestroyWindow(items[2].handle)!=FALSE);
+    items[2].handle=nullptr;
+    preview.CheckSources();
+    SendMessageW(h,WM_KEYDOWN,VK_RETURN,0);
+    close(items[3].handle);
+    m.SetWindows(items);
+    if (items.size()>4) {
+        h=open(MissionScope::All,false);
+        SendMessageW(h,WM_KEYDOWN,VK_END,0);
+        SendMessageW(h,WM_KEYDOWN,VK_TAB,0);
+        check(DestroyWindow(items[3].handle)!=FALSE);
+        items[3].handle=nullptr;
+        preview.CheckSources();
+        SendMessageW(h,WM_KEYDOWN,VK_RETURN,0);
+        close(items[4].handle);
+    }
     m.SetWindows({});
     h=open(MissionScope::All,false);
     click(h,{layout.close.x+10,layout.close.y+10});

@@ -66,7 +66,7 @@ struct MissionControl::Session {
             view.cards.clear();
         }
         bool Create(HMONITOR display,const DockPalette& palette);
-        void Arrange(int page);
+        void Arrange(int page,int keepSource=-1);
         void Page(int delta);
         void Update(double progress);
         void Highlight(int hit);
@@ -125,12 +125,27 @@ struct MissionControl::Session {
         for (auto& s:screens) s->Update(1.);
     }
     void Prune() {
-        bool changed=false;
+        std::vector<HMONITOR> changed;
         for (size_t i=0;i<items.size();++i) if (items[i].handle && !identities[i].Valid()) {
+            if (scope==MissionScope::All || (front.handle && SameApp(items[i],front)))
+                changed.push_back(items[i].monitor?items[i].monitor:primary);
             items[i].handle=nullptr;
-            changed=true;
         }
-        if (changed) Arrange(false);
+        if (changed.empty()) return;
+        Settle();
+        // 只重建受影响屏幕的缩略图。按原始快照中的窗口身份追踪选择，避免回车选错。
+        for (auto& s:screens) {
+            if (std::ranges::find(changed,s->monitor)==changed.end()) continue;
+            const auto index=s->view.selected;
+            const int keep=size_t(index)<s->previews.size()?s->previews[index].source:-1;
+            s->Arrange(s->view.layout.page,keep);
+            s->Update(1.);
+            InvalidateRect(s->window,nullptr,FALSE);
+        }
+        if (focused && focused->previews.empty()) {
+            focused=nullptr;
+            for (auto& s:screens) if (!s->previews.empty()) {s->Highlight(0);break;}
+        }
     }
     void Focus(Screen& screen) {
         if (focused==&screen) return;
@@ -159,7 +174,7 @@ bool MissionControl::Session::Screen::Create(HMONITOR display,const DockPalette&
     return true;
 }
 
-void MissionControl::Session::Screen::Arrange(int page) {
+void MissionControl::Session::Screen::Arrange(int page,int keepSource) {
     // 在按住期间关闭源窗口或切换页面，松手不能误选重排后的其他窗口或退出。
     if (GetCapture()==window) ReleaseCapture();
     Clear();
@@ -172,6 +187,13 @@ void MissionControl::Session::Screen::Arrange(int page) {
     const int w=bounds.right-bounds.left,h=bounds.bottom-bounds.top;
     std::vector<SIZE> sizes(list.size(),SIZE{800,500});
     auto& l=view.layout;
+    if (keepSource>=0 && !list.empty() && l.capacity>0) {
+        // 窗口关闭后，优先选中原窗口，其次选后一个，末尾则退到最后一张。
+        const auto it=std::ranges::lower_bound(list,keepSource);
+        const int at=std::min(int(it-list.begin()),int(list.size())-1);
+        page=at/l.capacity;
+        view.selected=at%l.capacity;
+    }
     l=L::Arrange(w,h,dpi,sizes,page);
     previews.resize(l.slots.size());
     view.cards.resize(previews.size());
