@@ -200,6 +200,11 @@ void App::ApplySetting(SettingsView::Row row) {
             NotifyProblem(L"无法打开项目主页，请检查默认浏览器设置。");
         return;
     case Opt::Dock: SetBarEnabled(true,!m.showDock);return;
+    case Opt::TabPreviews:
+        m.tabPreviews=!m.tabPreviews;
+        dockPreview_.Hide();
+        SyncTabs(m.windows);
+        break;
     case Opt::MenuBar: SetBarEnabled(false,!m.showMenuBar);return;
     case Opt::AutoZones:
         m.autoZones=!m.autoZones;

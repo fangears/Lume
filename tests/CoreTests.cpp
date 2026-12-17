@@ -188,14 +188,14 @@ void ZoneSettings() {
     namespace fs=std::filesystem;
     Model model;
     CHECK(model.missionKeys==defaultMissionKeys && model.genieEffect && model.missionMotion);
-    CHECK(model.missionPinned && model.missionGestures);
+    CHECK(model.missionPinned && model.missionGestures && model.tabPreviews);
     MissionKey temp{};
     for (const auto* bad:{L"",L"000",L"00000",L"00GG",L"0800",L"00FF",L"0041",L"0441",L"0344",L"0357",L"037B",L"0173"})
         CHECK(!temp.Parse(bad) && !temp.key);
     CHECK(temp.Parse(L"024B") && temp.Label()==L"Ctrl + K");
     model.missionKeys={temp,MissionKey{}};
     model.missionMotion=model.genieEffect=false;
-    model.missionPinned=model.missionGestures=false;
+    model.missionPinned=model.missionGestures=model.tabPreviews=false;
     model.autoZones=true;
     model.files={{L"样品 1.txt",L"样品",L"文档",{}},{L"测试",L"测试",L"文件夹",{}}};
     model.Classify();
@@ -224,7 +224,7 @@ void ZoneSettings() {
     copy.files=model.files;
     CHECK(copy.Load(path.wstring()));
     CHECK(copy.missionKeys==model.missionKeys && !copy.genieEffect && !copy.missionMotion);
-    CHECK(!copy.missionPinned && !copy.missionGestures);
+    CHECK(!copy.missionPinned && !copy.missionGestures && !copy.tabPreviews);
     copy.stageDisplays={model.stageDisplays[1],model.stageDisplays[0]};
     CHECK(copy.StagePosition(0)==StageSide::Right && copy.StagePosition(1)==StageSide::Left);
     CHECK(copy.StageOnRight(0) && !copy.StageOnRight(1) && copy.stageSides==model.stageSides);

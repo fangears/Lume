@@ -92,7 +92,8 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
     if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
     // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
     if (page==Page::Zones) hero.h=height>=590?92:height>=552?68:56;
-    if (page==Page::Dock && hero.h) hero.h=std::clamp(height-515,76,96);
+    const bool shortDock=page==Page::Dock && height<648;
+    if (page==Page::Dock && hero.h) hero.h=std::clamp(height-(shortDock?523:551),66,96);
     const bool compact=page==Page::Dock || page==Page::Mission;
     const int gap=height>=420 && !compact?22:14;
     const int padding=compact || page==Page::Updates?12:
@@ -114,7 +115,8 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         groups.push_back({{left,y,span,0},std::move(title)});
     };
     auto row=[&](Option kind,std::wstring name,std::wstring detail,bool on,bool enabled=true,int index=0) {
-        const int size=compact?(detail.empty()?40:54):(detail.empty()?plainRowHeight:detailRowHeight);
+        const int size=shortDock?(detail.empty()?36:50):
+            compact?(detail.empty()?40:54):(detail.empty()?plainRowHeight:detailRowHeight);
         rows.push_back({{left,y,span,size},kind,index,std::move(name),std::move(detail),on,enabled});
         y+=size;
         groups.back().area.h+=size;
@@ -145,8 +147,10 @@ void SettingsView::Arrange(const Model& m,int w,int h) {
         y+=dockSelectorHeight;
         groups.back().area.h+=2*dockSelectorHeight;
         row(Option::Screens,L"显示其他屏幕上的应用",{},m.dockScreens,m.showDock);
-        row(Option::Desktops,L"显示其他虚拟桌面上的应用",L"按住 Shift（上档键）右击应用，可按桌面选择窗口。",m.dockDesktops,m.showDock);
+        row(Option::Desktops,L"显示其他虚拟桌面上的应用",{},m.dockDesktops,m.showDock);
         row(Option::Genie,L"最小化时使用神奇效果",{},m.genieEffect,m.showDock);
+        row(Option::TabPreviews,L"浏览器标签页预览",span<450?L"看过的页面仅在内存中保留。":
+            L"仅在内存中保留看过的页面小图，关闭此项或退出即清空。",m.tabPreviews,m.showDock);
     } else if (page==Page::Mission) {
         group(L"快捷键");
         row(Option::MissionKey,L"摊开所有应用",span<450?L"包含最小化窗口。":L"查看当前桌面的全部应用窗口。",false,true,0);

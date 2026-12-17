@@ -127,6 +127,7 @@ struct Model {
     bool stageAnimations{true},parkOnDesktop{true},zoneCounts{true};
     bool missionMotion{true},genieEffect{true};
     bool missionPinned{true},missionGestures{true};
+    bool tabPreviews{true};
     std::array<MissionKey,2> missionKeys=defaultMissionKeys;
     bool autoUpdate{true};
     ZoneStyle zoneStyle{ZoneStyle::Frosted};

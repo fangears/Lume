@@ -117,9 +117,13 @@ void preferences() {
                 verify(v.Hit(star)==SettingsView::pageCount);
                 verify(v.Hit({-1,0})==-1 && v.Hit({width,0})==-1 && v.Hit({width/2,height})==-1);
                 if (height>=590 || (page==Page::Zones && height>=540)) verify(!v.limit && v.Scrollbar()==Box{});
-                if (page==Page::Mission)
+                if (page==Page::Mission) {
                     verify(std::ranges::count(v.rows,Opt::MissionKey,&SettingsView::Row::option)==2);
+                    verify(std::ranges::count(v.rows,Opt::MissionPinned,&SettingsView::Row::option)==1);
+                    verify(std::ranges::count(v.rows,Opt::MissionGestures,&SettingsView::Row::option)==1);
+                }
                 if (page==Page::Dock) {
+                    verify(std::ranges::count(v.rows,Opt::TabPreviews,&SettingsView::Row::option)==1);
                     verify(std::ranges::count(v.rows,Opt::DockBackground,&SettingsView::Row::option)==3);
                     verify(std::ranges::count(v.rows,Opt::DockZoom,&SettingsView::Row::option)==int(dockZoomLevels.size()));
                 }
@@ -163,7 +167,7 @@ void preferences() {
     v.Arrange(m,824,610);
     for (const auto& r:v.rows) {
         if (r.option==Opt::SystemBar) verify(!r.checked && !r.enabled && m.hideTaskbar);
-        if (r.option==Opt::Magnify || r.option==Opt::DockBackground || r.option==Opt::DockZoom)
+        if (r.option==Opt::Magnify || r.option==Opt::DockBackground || r.option==Opt::DockZoom || r.option==Opt::TabPreviews)
             verify(!r.enabled && v.Hit({r.area.x+r.area.w/2,r.area.y+r.area.h/2})==-1);
     }
     m.showDock=true;

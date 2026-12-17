@@ -9,7 +9,7 @@ add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc
 add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/DesktopService.cpp Services/WindowService.cpp Services/WindowIcon.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/SnapLayout.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp Services/AutoStart.cpp Services/TouchpadGesture.cpp
-  Services/FileContextMenu.cpp src/FileRename.cpp
+  Services/FileContextMenu.cpp src/FileRename.cpp Services/BrowserTabs.cpp src/DockHover.cpp
   Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   src/Model.cpp src/MissionKey.cpp src/MissionLayout.cpp src/MissionView.cpp src/MissionControl.cpp src/Zones.cpp src/Motion.cpp src/Genie.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/DockPreview.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/TaskMenu.cpp src/ContextMenu.cpp src/SettingsView.cpp)
@@ -34,6 +34,9 @@ if(BUILD_TESTING)
   set_property(TARGET LumeTests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   target_link_libraries(LumeTests PRIVATE core)
   add_test(NAME core COMMAND LumeTests)
+  add_executable(LumeBrowserTabTests tests/BrowserTabTests.cpp)
+  target_link_libraries(LumeBrowserTabTests PRIVATE core)
+  add_test(NAME browser-tab-cache COMMAND LumeBrowserTabTests)
   add_executable(LumeMissionTests tests/MissionLifecycle.cpp src/Lume.rc)
   target_link_options(LumeMissionTests PRIVATE /MANIFEST:NO)
   target_link_libraries(LumeMissionTests PRIVATE core imm32)
@@ -112,6 +115,9 @@ if(BUILD_TESTING)
   set_tests_properties(stage-lifecycle PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 15)
   # 仅显式运行时才启动临时配置的浏览器，不在常规构建和自动测试中启动。
   add_executable(LumeBrowserCheck EXCLUDE_FROM_ALL tests/BrowserStages.cpp)
+  add_executable(LumeBrowserTabCheck EXCLUDE_FROM_ALL tests/BrowserTabCheck.cpp)
+  target_include_directories(LumeBrowserTabCheck PRIVATE .)
+  target_link_libraries(LumeBrowserTabCheck PRIVATE uiautomationcore ole32 oleaut32 uuid user32 gdi32)
   target_link_libraries(LumeBrowserCheck PRIVATE core)
   set_property(TARGET LumeBrowserCheck PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
   add_test(NAME shell-recovery COMMAND LumeBarCheck --recovery)

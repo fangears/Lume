@@ -31,6 +31,7 @@ inline constexpr UINT setReserve=WM_APP+17;
 inline constexpr UINT pinIconsReady=WM_APP+19;
 inline constexpr UINT openSettings=WM_APP+20,taskMenuReady=WM_APP+23;
 inline constexpr UINT touchpadEvent=WM_APP+26;
+inline constexpr UINT tabsReady=WM_APP+28;
 
 class App;
 struct Surface {
@@ -80,7 +81,7 @@ private:
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
         TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
-        StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled
+        StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled,RecordTab,PreviewLeave
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -154,6 +155,13 @@ private:
     StageSpace stageSpace_;
     FontCache fonts_;
     DockPreview dockPreview_;
+    tabs::Service tabs_;
+    WindowIdentity browser_;
+    HWINEVENTHOOK selectionHook_{};
+    ULONGLONG previewLeaveAt_{};
+    void SyncTabs(std::span<const WindowItem> windows);
+    void CheckPreview();
+    void PickPreview(UINT_PTR token);
     DockThumbnails dockThumbnails_;
     Genie genie_;
     MissionControl mission_;

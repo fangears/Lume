@@ -17,7 +17,7 @@ constexpr Preference preferences[]{
     {L"parkOnDesktop",&Model::parkOnDesktop},{L"zoneCounts",&Model::zoneCounts},
     {L"autoUpdate",&Model::autoUpdate},{L"missionMotion",&Model::missionMotion},
     {L"missionPinned",&Model::missionPinned},{L"missionGestures",&Model::missionGestures},
-    {L"genieEffect",&Model::genieEffect}
+    {L"genieEffect",&Model::genieEffect},{L"tabPreviews",&Model::tabPreviews}
 };
 int columns(int width) { return std::max(1,(width-20)/88); }
 

@@ -1164,10 +1164,59 @@ struct PanelTest {
         verify(!p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
         --src.processId;
         src.stageParked=true;
-        verify(!p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        verify(p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        const auto stale=p.Token();
+        p.Hide();
         src.stageParked=false;
         ShowWindow(src.handle,SW_SHOWNOACTIVATE);
-        verify(!p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        src.isMinimized=false;
+        for (int dpi:{96,120,144,192}) {
+            const auto foreground=GetForegroundWindow();
+            verify(p.Show(dock.hwnd,src,{50,700},{0,0,1240,720},dpi,false,app.fonts_));
+            const auto token=p.Token();
+            tabs::List list{src.Identity()};
+            auto image=std::make_shared<tabs::Image>();
+            image->width=80;image->height=40;image->pixels.resize(80*40,0x22aa66);
+            for (int i=0;i<17;++i) list.items.push_back({{77,i},L"同名页面",i==9,i==1?image:nullptr});
+            p.SetTabs(stale,list);
+            verify(p.tabs_.size()==1 && p.visible_.size()==1);
+            p.SetTabs(token,list);
+            verify(p.visible_.size()>1 && p.tabs_.size()==17 && p.page_==9/p.perPage_);
+            verify(std::ranges::any_of(p.visible_,[](const auto& cell){return cell.index==9;}));
+            while (p.page_>0) SendMessageW(p.Window(),WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),0);
+            verify(p.visible_.front().index==0);
+            UpdateWindow(p.Window());
+            RECT r{};
+            verify(GetWindowRect(p.Window(),&r) && p.Contains({r.left+45,r.top+60}));
+            verify(GetForegroundWindow()==foreground && !IsIconic(src.handle));
+            auto click=[&](RECT area){
+                const auto pos=MAKELPARAM((area.left+area.right)/2,(area.top+area.bottom)/2);
+                SendMessageW(p.Window(),WM_LBUTTONDOWN,MK_LBUTTON,pos);
+                SendMessageW(p.Window(),WM_LBUTTONUP,0,pos);
+            };
+            click(p.forward_);
+            verify(p.page_==1);
+            click(p.back_);
+            verify(!p.page_ && p.pending_<0);
+            const auto pick=p.visible_[1].picture;
+            click(pick);
+            WindowIdentity target;
+            tabs::Key tab;
+            verify(!p.Pick(stale,target,tab));
+            verify(p.Pick(token,target,tab) && target==src.Identity() && tab==list.items[1].key && !p.Window());
+        }
+        src.isMinimized=true;
+        ShowWindow(src.handle,SW_SHOWMINNOACTIVE);
+        app.animations_=false;
+        app.PlaceDock(dock,m.Dock(),true);
+        verify(p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        const auto picture=p.visible_[0].picture;
+        const auto click=MAKELPARAM(picture.left+2,picture.top+2);
+        SendMessageW(p.Window(),WM_LBUTTONDOWN,MK_LBUTTON,click);
+        SendMessageW(p.Window(),WM_LBUTTONUP,0,click);
+        MSG msg{};
+        while (PeekMessageW(&msg,dock.hwnd,previewPicked,previewPicked,PM_REMOVE)) DispatchMessageW(&msg);
+        verify(!p.Window());
         DestroyWindow(src.handle);
     }
     void appMenu() {

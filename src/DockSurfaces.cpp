@@ -4,6 +4,77 @@
 #include <objbase.h>
 
 namespace lume {
+void App::SyncTabs(std::span<const WindowItem> windows) {
+    WindowIdentity next;
+    if (!closing_ && model_.showDock && model_.tabPreviews) {
+        tabs_.Watch(board_.hwnd,tabsReady,windows);
+        const auto fg=GetForegroundWindow();
+        for (const auto& w:windows) {
+            if (w.handle==fg && !w.isMinimized && tabs::Supported(w)) {next=w.Identity();break;}
+        }
+    } else tabs_.Stop();
+    if (browser_==next) return;
+    KillTimer(board_.hwnd,RecordTab);
+    if (selectionHook_) {UnhookWinEvent(selectionHook_);selectionHook_=nullptr;}
+    browser_=next;
+    if (!browser_.handle || !browser_.Live()) return;
+    // 标题完全相同的两个标签切换时可能没有标题通知。仅跟踪前台浏览器所属线程。
+    selectionHook_=SetWinEventHook(EVENT_OBJECT_SELECTION,EVENT_OBJECT_SELECTION,nullptr,OnEvent,
+        browser_.process,browser_.thread,WINEVENT_OUTOFCONTEXT|WINEVENT_SKIPOWNPROCESS);
+    SetTimer(board_.hwnd,RecordTab,390,nullptr);
+}
+
+void App::CheckPreview() {
+    if (!dockPreview_.Window()) return;
+    const auto source=dockPreview_.Source();
+    POINT screen{};
+    DWORD affinity{};
+    if (closing_ || switchingSpace_ || menuOpen_ || mission_.Active() || drag_.source ||
+        !IsWindowVisible(dock_.hwnd) || !source.Live() || !IsWindowVisible(source.handle) ||
+        (GetWindowDisplayAffinity(source.handle,&affinity) && affinity!=WDA_NONE) ||
+        !GetCursorPos(&screen)) {dockPreview_.Hide();return;}
+    bool over=dockPreview_.Contains(screen);
+    POINT client=screen;
+    RECT r{};
+    if (!over && ScreenToClient(dock_.hwnd,&client) && GetClientRect(dock_.hwnd,&r) && PtInRect(&r,client)) {
+        const int i=IndexAt(dock_,client);
+        if (i>=0) {
+            const auto& b=dock_.layout.buttons[i];
+            if (b.action==Action::Switch || b.action==Action::RestoreWindow) {
+                const auto* w=model_.DockItem(b.index);
+                over=w && w->Identity()==source;
+            }
+        }
+    }
+    // 穿过图标与预览之间的留白时不抢先关闭。仅面板可见时进行短时检查。
+    const auto now=GetTickCount64();
+    if (over) previewLeaveAt_=0;
+    else if (!previewLeaveAt_) previewLeaveAt_=now;
+    else if (now-previewLeaveAt_>=240) {dockPreview_.Hide();return;}
+    SetTimer(board_.hwnd,PreviewLeave,80,nullptr);
+}
+
+void App::PickPreview(UINT_PTR token) {
+    WindowIdentity selected;
+    tabs::Key key;
+    if (closing_ || switchingSpace_ || menuOpen_ || mission_.Active() || drag_.source ||
+        !dockPreview_.Pick(token,selected,key)) return;
+    const auto it=std::ranges::find_if(model_.windows,[&](const auto& w){return w.Identity()==selected;});
+    if (it==model_.windows.end()) return;
+    const auto index=int(it-model_.windows.begin());
+    const auto source=std::ranges::find_if(dock_.layout.buttons,[&](const auto& b){
+        return (b.action==Action::Switch || b.action==Action::RestoreWindow) && b.index==index;
+    });
+    if (source==dock_.layout.buttons.end()) return;
+    KillTimer(board_.hwnd,PreviewLeave);
+    SetHot(dock_,-1);
+    SwitchTo(dock_,index,source->box,false,true);
+    if (model_.tabPreviews && !key.empty()) {
+        tabs_.Select(selected,std::move(key));
+        SetTimer(board_.hwnd,RecordTab,480,nullptr);
+    }
+}
+
 void App::LoadPinIcons() {
     if (closing_ || !model_.showDock || iconWorker_.joinable()) return;
     for (auto& pin:model_.pins) {

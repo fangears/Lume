@@ -160,6 +160,8 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
 App::~App() {
     closing_=true;
     touchpad_.Stop();
+    tabs_.Stop();
+    if (selectionHook_) UnhookWinEvent(selectionHook_);
     owner=nullptr;
     taskMenu_.canceled=true;
     ReleaseShell();
@@ -522,7 +524,7 @@ void App::SetBarRunning(bool dock,bool enabled) {
     current=enabled;
     if (dock) {
         if (enabled) LoadPinIcons();
-        else {taskMenu_.canceled=true;StackDownloads(false);HideDock(dock_);}
+        else {taskMenu_.canceled=true;StackDownloads(false);HideDock(dock_);SyncTabs({});}
     } else if (enabled) {
         UpdateBattery(BatteryState::Read());
         SetTimer(board_.hwnd,TrayStart,100,nullptr);
@@ -587,6 +589,12 @@ void App::SetStageSide(size_t index,StageSide side) {
 // 系统回调在注册线程上执行，聚合同一操作引发的一组变化，不轮询。
 void CALLBACK App::OnEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG object,LONG child,DWORD,DWORD time) {
     if (!owner || !hwnd || owner->closing_) return;
+    if (event==EVENT_OBJECT_SELECTION) {
+        const auto browser=owner->browser_.handle;
+        if (browser && (hwnd==browser || GetAncestor(hwnd,GA_ROOT)==browser) && GetForegroundWindow()==browser)
+            SetTimer(owner->board_.hwnd,RecordTab,360,nullptr);
+        return;
+    }
     const auto& model=owner->model_;
     if (!model.showDock && !model.showMenuBar && !model.stageMode && !model.showZones &&
         !owner->active_ && !owner->mission_.Active()) return;
@@ -602,7 +610,9 @@ void CALLBACK App::OnEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG object,LONG 
     ++owner->events_;
     if (event==EVENT_OBJECT_NAMECHANGE) {
         ++owner->names_;
-        // 预览不显示文字。右键菜单按需读取最新标题，已知窗口改名不触发重新枚举。
+        // 只在浏览器切页稳定后更新前台快照。普通标题变动不枚举全桌面。
+        if (owner->browser_.handle==hwnd && GetForegroundWindow()==hwnd)
+            SetTimer(owner->board_.hwnd,RecordTab,360,nullptr);
         if (std::find(owner->model_.order.begin(),owner->model_.order.end(),hwnd)!=owner->model_.order.end())
             return;
         wchar_t name[1024]{};
@@ -709,6 +719,7 @@ void App::ChangeSpace() {
         KillTimer(board_.hwnd,RestoreCheck);
         restoring_={};
         dockPreview_.Hide();
+        SyncTabs({});
         dockThumbnails_.Clear();
         dockDirty_=true;
         stage_.EndTraySwitch();
@@ -827,6 +838,7 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     }
     const bool returning=missionReturn_.Consume(focus!=next.end()?&*focus:nullptr,GetTickCount());
     const bool localChanged=model_.windows!=next;
+    if (localChanged || force || browser_.handle!=fg) SyncTabs(next);
     const bool remoteChanged=model_.otherWindows!=others;
     const bool canFocus=stage_.Enabled() && !switchingSpace_ && (!screen || fitted) && !active_ &&
                         !nowDesktop && !parkResults_.Pending() && focus!=next.end() && focus->handle==fg;
@@ -961,7 +973,7 @@ int App::IndexAt(const Surface& s,POINT p) const {
 }
 void App::SetHot(Surface& s,int index) {
     if (s.pointer.hot==index) return;
-    if (&s==&dock_) dockPreview_.Hide();
+    if (&s==&dock_ && index>=0) dockPreview_.Hide();
     auto t=tooltip(board_.hwnd);
     SendMessageW(tip_,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&t));
     KillTimer(board_.hwnd,TipDelay);
@@ -1185,6 +1197,11 @@ void App::CompleteTaskMenu(bool shown,bool timeout) {
 void App::Timer(UINT_PTR timer) {
     KillTimer(board_.hwnd,timer);
     switch (timer) {
+    case PreviewLeave: CheckPreview();break;
+    case RecordTab:
+        if (browser_.handle && browser_.handle==GetForegroundWindow() && browser_.Live() &&
+            !closing_ && !switchingSpace_ && !mission_.Active()) tabs_.Observe(browser_);
+        break;
     case FullscreenSettled: RefreshWindows(false);break;
     case SnapSettled:
         if (stage_.Enabled() && !switchingSpace_) RefreshWindows(false,true);
@@ -1326,10 +1343,17 @@ void App::Timer(UINT_PTR timer) {
             auto pos=(b.icon.w?b.icon:b.box).pixels(s.Scale(dpi_));
             POINT pt{pos.left,pos.top};
             ClientToScreen(s.hwnd,&pt);
-            if (&s==&dock_ && b.action==Action::RestoreWindow && s.pointer.pressed<0) {
+            if (&s==&dock_ && (b.action==Action::RestoreWindow || b.action==Action::Switch) &&
+                size_t(b.index)<model_.windows.size() && s.pointer.pressed<0) {
                 const auto* item=model_.DockItem(b.index);
                 POINT anchor{pt.x+(pos.right-pos.left)/2,std::min(pt.y,dockBounds_.top)};
-                if (item && dockPreview_.Show(s.hwnd,*item,anchor,work_,dpi_,palette_.dark,fonts_)) return true;
+                if (item && dockPreview_.Show(s.hwnd,*item,anchor,work_,s.Scale(dpi_),palette_.dark,fonts_)) {
+                    if (model_.tabPreviews && tabs::Supported(*item))
+                        tabs_.Inspect(item->Identity(),dockPreview_.Token());
+                    previewLeaveAt_=0;
+                    SetTimer(board_.hwnd,PreviewLeave,80,nullptr);
+                    return true;
+                }
             }
             if (TraySurface(s.view) || s.view==View::Board) pt.y+=pos.bottom-pos.top+6;
             else pt.y-=MulDiv(36,s.Scale(dpi_),96);
@@ -1764,6 +1788,14 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         return 0;
     case WM_ENDSESSION:
         if (w) {closing_=true;ReleaseShell();Save();PostQuitMessage(0);}
+        return 0;
+    case tabsReady: {
+        tabs::List result;
+        if (&s==&board_ && tabs_.Take(w,result)) dockPreview_.SetTabs(w,std::move(result));
+        return 0;
+    }
+    case previewPicked:
+        if (&s==&dock_) PickPreview(w);
         return 0;
     case touchpadEvent:
         if (&s==&board_ && touchpad_.Current(l)) OnTouchpad(TouchpadGesture::Event(w));

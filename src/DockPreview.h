@@ -1,5 +1,6 @@
 #pragma once
 #include "Paint.h"
+#include "Services/BrowserTabs.h"
 #include <dwmapi.h>
 
 namespace lume {
@@ -43,7 +44,8 @@ private:
     bool Mask();
 };
 
-// 鼠标稳定悬停时才有一扇预览。位置或对象变化后立即释放系统缩略图。
+inline constexpr UINT previewPicked=WM_APP+27;
+// 悬停时先给出系统窗口画面，随后用同一扇窗口的标签列表扩展面板。
 class DockPreview {
 public:
     DockPreview()=default;
@@ -51,15 +53,33 @@ public:
     DockPreview(const DockPreview&)=delete;
     DockPreview& operator=(const DockPreview&)=delete;
     bool Show(HWND owner,const WindowItem&,POINT anchor,RECT work,int dpi,bool dark,FontCache&);
+    void SetTabs(UINT_PTR token,tabs::List);
+    bool Pick(UINT_PTR token,WindowIdentity&,tabs::Key&);
+    bool Contains(POINT screen) const;
+    UINT_PTR Token() const {return host_?token_:0;}
+    WindowIdentity Source() const {return source_;}
+    bool Scroll(int delta);
     void Hide();
     HWND Window() const {return host_;}
 private:
-    HWND host_{};
+    friend struct PanelTest;
+    struct Cell {RECT area,picture,label;int index;};
+    HWND host_{},owner_{};
+    WindowIdentity source_;
+    UINT_PTR token_{};
+    POINT anchor_{};
+    RECT work_{},back_{},forward_{};
+    SIZE sourceSize_{};
+    std::vector<Cell> visible_;
+    std::vector<tabs::Tab> tabs_;
+    int dpi_{},perPage_{1},page_{},hot_{-1},pressed_{-1},pending_{-1},wheel_{};
     HTHUMBNAIL thumbnail_{};
     HFONT font_{};
-    RECT caption_{};
-    std::wstring title_;
     bool dark_{};
+    bool Arrange(bool locate);
+    void Paint(HWND window);
+    int Hit(POINT) const;
+    int Px(int n) const {return MulDiv(n,dpi_,96);}
     static LRESULT CALLBACK Procedure(HWND,UINT,WPARAM,LPARAM);
 };
 } // namespace lume
