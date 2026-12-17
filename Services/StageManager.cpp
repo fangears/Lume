@@ -229,6 +229,10 @@ struct StageManager::State {
     std::vector<HWND> awaitingPartner;
     HWND snapTarget{};
     ULONGLONG snapUntil{},lastGroup{};
+    struct RestoreCheck {
+        ULONGLONG group{},due{};
+        bool retried{};
+    } restoreCheck;
 
     State() {
         CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_INPROC_SERVER,
@@ -273,6 +277,27 @@ struct StageManager::State {
         });
     }
 
+    void CheckPartners(std::span<const WindowItem> items) {
+        const auto lead=std::ranges::find_if(items,[](const auto& w){return w.isActive && !w.isMinimized;});
+        const auto active=lead==items.end()?snapped.end():snapped.find(lead->handle);
+        const auto id=active==snapped.end()?0:active->second.group;
+        if (!id || restoreCheck.group!=id) restoreCheck={};
+        if (!id) return;
+        const auto missing=[&](const WindowItem& w) {
+            if (!w.isMinimized || !w.stageParked) return false;
+            const auto it=snapped.find(w.handle);
+            return it!=snapped.end() && it->second.group==id;
+        };
+        if (std::ranges::none_of(items,missing)) {restoreCheck={};return;}
+        const auto now=GetTickCount64();
+        if (!restoreCheck.group) restoreCheck={id,now+360};
+        if (!restoreCheck.retried || now<restoreCheck.due) return;
+        // 只要一扇在前台，整组就没有侧栏入口。补发一次仍未恢复时单列缺失的
+        // 窗口，保留收起记录，允许用户重试。已经正常还原的成员不受影响。
+        for (const auto& w:items) if (missing(w)) snapped.erase(w.handle);
+        restoreCheck={};
+    }
+
     void TrackSnaps(std::span<WindowItem> items,const GUID& desktop) {
         awaitingPartner.clear();
         for (auto& item:items) {
@@ -280,7 +305,7 @@ struct StageManager::State {
             item.snapBounds={};
         }
         // 桌面切换中读不到归属时不做调度，也不清空刚收起的分屏记录。
-        if (desktop==GUID{}) return;
+        if (desktop==GUID{}) {restoreCheck={};return;}
         std::unordered_map<HMONITOR,std::vector<snap::Pane>> screens;
         std::erase_if(snapped,[&](const auto& pair) {
             const auto& [h,old]=pair;
@@ -293,6 +318,7 @@ struct StageManager::State {
             return it->processId!=old.pid || it->monitor!=old.scope.monitor ||
                    (it->isMinimized && !it->stageParked);
         });
+        CheckPartners(items);
         for (auto& item:items) {
             if (item.isMinimized || item.stageParked || !item.monitor) continue;
             const Scope expected{item.monitor,desktop};
@@ -541,6 +567,19 @@ bool StageManager::JustParked(const WindowItem& item,const GUID& desktop) const 
         GetTickCount64()-it->second.sent<100 && ThreadOf(item.handle,item.processId)==it->second.thread;
 }
 
+void StageManager::RestoreSubmitted(const WindowItem& item,const GUID& desktop) {
+    if (!state_) return;
+    const auto it=state_->parked.find(item.handle);
+    if (it==state_->parked.end()) return;
+    auto& record=it->second;
+    if (record.pid!=item.processId || record.scope!=Scope{item.monitor,desktop} ||
+        ThreadOf(item.handle,item.processId)!=record.thread || !IsIconic(item.handle)) return;
+    // 还原仍在目标线程的队列中。立即切到另一张卡片时，需要给主窗也补一条
+    // 收起命令，防止迟到的还原只把一半分屏带到新窗口上方。
+    record.Released(true);
+    if (record.phase!=Parked::Restoring) record.Reverse(Parked::Restoring);
+}
+
 bool StageManager::CancelPendingMinimize(const WindowItem& item,const GUID& desktop) {
     if (!state_ || !item.handle || desktop==GUID{} || !item.monitor) return false;
     const auto it=state_->parked.find(item.handle);
@@ -690,9 +729,11 @@ void StageManager::BeginTraySwitch(std::span<const WindowItem> current,const GUI
 }
 
 UINT StageManager::SnapDelay() const {
-    if (!state_ || !state_->snapTarget) return 0;
+    if (!state_) return 0;
     const auto now=GetTickCount64();
-    return state_->snapUntil>now?static_cast<UINT>(state_->snapUntil-now):0;
+    auto due=state_->snapTarget && state_->snapUntil>now?state_->snapUntil:0;
+    if (const auto next=state_->restoreCheck.due;next>now && (!due || next<due)) due=next;
+    return static_cast<UINT>(due?due-now:0);
 }
 
 void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, const GUID& desktop,
@@ -723,9 +764,15 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
     state.snapTarget=nullptr;
     state.scope=scope;
     state.Prune();
+    auto& check=state.restoreCheck;
+    const bool retry=check.group && check.group==lead->snapGroup && !check.retried && now>=check.due;
+    if (retry) {
+        check.retried=true;
+        check.due=now+420;
+    }
 
     // 非前台的新窗口、标题更新和缩放通知不构成切换，不能因此收起用户的新窗口。
-    if (!switched) {
+    if (!switched && !retry) {
         if (tray) {
             // 主窗口获焦时，原应用可能仍被临时弹窗禁用。只补做本次点击前的前台，
             // 不收起之后新开的窗口，也不重复还原已经单独选取的同组窗口。
@@ -760,7 +807,7 @@ void StageManager::Focus(const std::vector<WindowItem>& current, HWND target, co
             }
             continue;
         }
-        state.Park(item,scope,target,foreground,false);
+        if (switched) state.Park(item,scope,target,foreground,false);
     }
     if (foreground()==target) {
         state.last=target;

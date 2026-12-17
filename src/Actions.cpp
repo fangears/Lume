@@ -689,6 +689,7 @@ void App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
             if (!minimized) windows_.Recover(item.handle);
             OpenSettings();
         } else if (!windows_.Activate(item.handle)) StopTransition(item.monitor);
+        else if (minimized && !switchingSpace_) stage_.RestoreSubmitted(item,space_.id);
     }
     if (minimized) {
         restoring_=item.handle;

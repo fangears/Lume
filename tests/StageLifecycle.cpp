@@ -515,6 +515,88 @@ void browserWindows() {
     testTime=0;
 }
 
+void stalledPair() {
+    testTime=20000;
+    Windows windows;
+    const auto left=windows.add(L"chrome.exe",50,50);
+    const auto right=windows.add(L"chrome.exe",490,50);
+    const auto other=windows.add(L"chrome.exe",200,100);
+    auto& items=windows.items;
+    MONITORINFO info{sizeof(info)};
+    require(GetMonitorInfoW(items[0].monitor,&info)!=FALSE);
+    const auto r=info.rcWork;
+    const auto split=(r.left+r.right)/2;
+    panes[left]={left,{r.left,r.top,split,r.bottom},true};
+    panes[right]={right,{split,r.top,r.right,r.bottom},true};
+    StageManager stage;
+    stage.SetEnabled(true);
+    auto observe=[&] {
+        windows.refresh(stage);
+        stage.Focus(items,focus,desktop,foreground);
+        windows.refresh(stage);
+    };
+    focus=other;
+    observe();
+    windows.check(4);
+    const auto group=items[0].snapGroup;
+    require(group && items[1].snapGroup==group);
+    // 点中左窗但它的还原消息尚未执行，用户立刻点回普通窗口。不得只还原半组。
+    delayed=left;
+    stage.Select(items[0],items,desktop);
+    require(post(left,SW_RESTORE)!=FALSE);
+    stage.RestoreSubmitted(items[0],desktop);
+    stage.Select(items[2],items,desktop);
+    observe();
+    require(queued==std::vector<int>{SW_RESTORE,SW_SHOWMINNOACTIVE});
+    for (const auto cmd:queued) ShowWindow(left,cmd);
+    queued.clear();
+    delayed=nullptr;
+    testTime+=500;
+    observe();
+    windows.check(4);
+    require(items[0].stageParked && items[1].stageParked && items[0].snapGroup==group);
+    auto restore=[&] {
+        delayed=right;
+        stage.Select(items[0],items,desktop);
+        focus=left;
+        ShowWindow(left,SW_SHOWNOACTIVATE);
+        observe();
+        windows.check(1);
+        require(queued==std::vector<int>{SW_SHOWNOACTIVATE});
+        queued.clear(); // 系统接收消息，目标未响应。
+        require(stage.SnapDelay()>0 && stage.SnapDelay()<=500);
+        testTime+=stage.SnapDelay();
+        observe();
+        require(queued==std::vector<int>{SW_SHOWNOACTIVATE} && items[1].snapGroup==group);
+        require(stage.SnapDelay()>0 && stage.SnapDelay()<=500);
+    };
+    restore();
+    // 只补还原缺失的右窗，不抢主窗口焦点，也不展开第三扇同应用窗口。
+    ShowWindow(right,queued.front());
+    queued.clear();
+    delayed=nullptr;
+    observe();
+    windows.check(3);
+    require(!stage.SnapDelay() && items[1].snapGroup==group);
+    focus=other;
+    ShowWindow(other,SW_SHOWNOACTIVATE);
+    observe();
+    windows.check(4);
+    restore();
+    // 两次都未完成时不再重发，留下可独立点击的侧栏入口。
+    queued.clear();
+    testTime+=stage.SnapDelay();
+    observe();
+    require(queued.empty() && !items[1].snapGroup && !items[0].snapGroup &&
+            items[1].isMinimized && items[1].stageParked);
+    testTime+=600;
+    observe();
+    require(!stage.SnapDelay() && queued.empty());
+    delayed=nullptr;
+    panes.clear();
+    testTime=0;
+}
+
 void pendingSnap() {
     Windows windows;
     auto& items=windows.items;
@@ -809,7 +891,7 @@ int main(int argc,char** argv) {
     if (!desktop || !SetThreadDesktop(desktop)) return 77;
     int code{};
     try {
-        fixture::browserWindows();
+        fixture::browserWindows();fixture::stalledPair();
         fixture::run();fixture::startupMinimized();fixture::traySwitch();fixture::rapidFolders();
         fixture::snapGroups();fixture::pendingSnap();fixture::settingsLifecycle(name);
     }

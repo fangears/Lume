@@ -66,6 +66,8 @@ public:
     void Separate(const WindowItem& item, const GUID& desktop);
     bool Together(const WindowItem& a, const WindowItem& b, const GUID& desktop) const;
     bool CancelPendingMinimize(const WindowItem& item,const GUID& desktop);
+    // 主窗口的还原由窗口服务发起，和分屏其他成员一样允许后续选择撤销。
+    void RestoreSubmitted(const WindowItem& item,const GUID& desktop);
     void MarkParked(std::span<WindowItem> items,const GUID& desktop);
     void Select(const WindowItem& target,std::span<const WindowItem> items,const GUID& desktop);
     bool JustParked(const WindowItem& item, const GUID& desktop) const;
