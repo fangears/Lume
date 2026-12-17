@@ -21,39 +21,53 @@ void require(bool v,std::source_location l=std::source_location::current()) {
 
 // 前台仅对隔离桌面内这一扇临时浏览器模拟，真实输入桌面不会转入测试窗口。
 namespace {
-std::atomic<HWND> focused{};
-HWND WINAPI TestForeground() {return focused.load();}
+std::atomic<HWND> testForeground{};
+HWND WINAPI TestForeground() {return testForeground.load();}
 }
 #define GetForegroundWindow TestForeground
 #include "Services/BrowserTabs.cpp"
 #undef GetForegroundWindow
+#include "src/DockPreview.h"
 
 namespace fixture {
 void exercise(Browser& s,bool incognito) {
     using namespace lume;
     using namespace lume::tabs;
-    Sleep(820);
     s.scan();require(s.handles.size()==1);
     WindowItem w;
     w.exePath=L"chrome.exe";
     w.handle=s.handles.front();
     w.threadId=GetWindowThreadProcessId(w.handle,&w.processId);
-    focused=w.handle;
+    testForeground=w.handle;
     const auto window=w.Identity();
-    auto host=CreateWindowExW(0,L"STATIC",L"",0,0,0,0,0,HWND_MESSAGE,nullptr,GetModuleHandleW(nullptr),nullptr);
+    auto host=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"",WS_POPUP,
+        0,700,900,60,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
     require(host!=nullptr);
+    ShowWindow(host,SW_SHOWNOACTIVATE);
+    FontCache fonts;
+    DockPreview panel;
     constexpr UINT message=WM_APP+101;
     Service tabs;
     auto watch=[&]{tabs.Watch(host,message,{&w,1});};
     watch();
     UINT_PTR serial=0;
-    auto inspect=[&] {
+    auto inspect=[&](bool loading=false) {
         const auto start=GetTickCount64();
+        auto retry=start+1200;
         tabs.Inspect(window,++serial);
         List list;
         MSG msg{};
         while (GetTickCount64()-start<5200) {
-            if (PeekMessageW(&msg,host,message,message,PM_REMOVE) && tabs.Take(msg.wParam,list)) break;
+            if (PeekMessageW(&msg,host,message,message,PM_REMOVE) && tabs.Take(msg.wParam,list)) {
+                if (!loading || (list.items.size()==3 && list.items[0].title==L"TestTab-0" &&
+                    list.items[1].title==L"TestTab-1" && list.items[2].title==L"TestTab-0")) break;
+                Sleep(80);
+                tabs.Inspect(window,++serial);
+                retry=GetTickCount64()+1200;
+            } else if (loading && list.items.empty() && GetTickCount64()>=retry) {
+                tabs.Inspect(window,++serial);
+                retry=GetTickCount64()+1200;
+            }
             Sleep(5);
         }
         std::printf("result %zu @ %llu ms, ",list.items.size(),GetTickCount64()-start);
@@ -62,15 +76,40 @@ void exercise(Browser& s,bool incognito) {
         require(list.window==window && list.items.size()==3);
         return list;
     };
-    auto list=inspect();
+    auto click=[&](const List& list,int index) {
+        require(panel.Show(host,w,{490,700},{0,0,1024,768},96,false,fonts));
+        const auto token=panel.Token();
+        panel.SetTabs(token,list);
+        RECT area{};
+        require(GetClientRect(panel.Window(),&area) && area.right>=660);
+        const auto pt=MAKELPARAM((2*index+1)*area.right/6,area.bottom/2);
+        SendMessageW(panel.Window(),WM_MOUSEMOVE,0,pt);
+        SendMessageW(panel.Window(),WM_LBUTTONDOWN,MK_LBUTTON,pt);
+        SendMessageW(panel.Window(),WM_LBUTTONUP,0,pt);
+        MSG msg{};
+        require(PeekMessageW(&msg,host,previewPicked,previewPicked,PM_REMOVE) && msg.wParam==token);
+        WindowIdentity picked;
+        Key key;
+        require(panel.Pick(token,picked,key) && picked==window && key==list.items[index].key);
+        tabs.Select(picked,std::move(key));
+    };
+    auto list=inspect(true);
     require(list.items[0].selected && list.items[0].title==L"TestTab-0" && !list.items[1].image);
+    Sleep(400);
     tabs.Observe(window);
     Sleep(550);
     list=inspect();
     require(!!list.items[0].image==!incognito && !list.items[1].image && !list.items[2].image);
     require(list.items[0].title==list.items[2].title && list.items[0].key!=list.items[2].key);
-    tabs.Select(window,list.items[1].key);
-    Sleep(250);
+    const auto switched=GetTickCount64();
+    click(list,1);
+    wchar_t title[512]{};
+    do {
+        Sleep(5);
+        GetWindowTextW(w.handle,title,512);
+    } while (!wcsstr(title,L"TestTab-1") && GetTickCount64()-switched<4000);
+    require(wcsstr(title,L"TestTab-1"));
+    std::printf("click to title %llu ms\n",GetTickCount64()-switched);
     list=inspect();
     require(list.items[1].selected);
     Sleep(400);
@@ -88,17 +127,29 @@ void exercise(Browser& s,bool incognito) {
     require(IsIconic(w.handle));
     list=inspect();
     require(!!list.items[0].image==!incognito && !!list.items[1].image==!incognito && !list.items[2].image);
-    tabs.Select(window,list.items[2].key);
+    click(list,2);
     ShowWindowAsync(w.handle,SW_RESTORE);
     Sleep(700);
     list=inspect();
     require(list.items[2].selected && !list.items[2].image);
+    tabs.Observe(window);
+    Sleep(600);
+    list=inspect();
+    require(list.items[2].selected && !!list.items[2].image==!incognito);
+    if (!incognito) {
+        require(list.items[0].image && center(*list.items[0].image)==0x00cc55);
+        require(center(*list.items[2].image)==0x1111ff);
+    }
+    click(list,0);
+    Sleep(400);
+    list=inspect();
+    require(list.items[0].selected && !list.items[2].selected);
     tabs.Watch(host,message,{});
     watch();
     list=inspect();
     require(std::ranges::none_of(list.items,[](const Tab& t){return t.image!=nullptr;}));
     tabs.Stop();
-    focused=nullptr;
+    testForeground=nullptr;
     DestroyWindow(host);
 }
 } // namespace fixture

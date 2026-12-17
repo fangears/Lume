@@ -1,5 +1,6 @@
 #include "BrowserTabs.h"
 #include <objbase.h>
+#include <oleacc.h>
 #include <uiautomation.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -53,9 +54,9 @@ struct Text {
     std::wstring_view Get() const {return value?std::wstring_view(value,SysStringLen(value)):std::wstring_view{};}
 };
 
-std::wstring titleOf(Element* item) {
+std::wstring titleOf(Element* item,bool cached=false) {
     Text name;
-    if (FAILED(item->get_CurrentName(&name.value))) return {};
+    if ((!cached || FAILED(item->get_CachedName(&name.value))) && FAILED(item->get_CurrentName(&name.value))) return {};
     auto s=name.Get().substr(0,512);
     // 浏览器会在后台标签的辅助名称后面附加实时内存用量。
     for (const auto suffix:{L" - 内存用量",L" - 内存使用量",L" - 記憶體用量",L" - Memory usage",L" - Memory Usage"})
@@ -98,19 +99,23 @@ struct View {
     bool privateWindow{},profileButton{};
     ComPtr<Pattern> selected;
     ComPtr<Pattern> requested;
+    Node target;
     bool CanRecord() const {return !privateWindow && profileButton && selected;}
 };
 
 class Reader {
     ComPtr<IUIAutomation> ui_;
     ComPtr<IUIAutomationCondition> all_;
-    ComPtr<IUIAutomationCacheRequest> types_;
+    ComPtr<IUIAutomationCacheRequest> types_,tabProperties_;
     int count_{};
     bool Visit(Element* node,View& view,const Key* wanted,int depth,bool inTabs=false) {
         if (depth>15 || count_>400 || !available(view.list.window)) return false;
         ComPtr<IUIAutomationElementArray> children;
-        if (FAILED(node->FindAllBuildCache(TreeScope_Children,all_.Get(),types_.Get(),&children)) || !children)
-            return false;
+        bool cached=inTabs && tabProperties_;
+        if (cached && FAILED(node->FindAllBuildCache(TreeScope_Children,all_.Get(),tabProperties_.Get(),&children)))
+            cached=false;
+        if (!cached && FAILED(node->FindAllBuildCache(TreeScope_Children,all_.Get(),types_.Get(),&children))) return false;
+        if (!children) return false;
         int n{};
         if (FAILED(children->get_Length(&n)) || n>2048) return false;
         ++count_;
@@ -133,11 +138,18 @@ class Reader {
                 auto key=runtimeId(item.Get());
                 ComPtr<Pattern> pattern;
                 BOOL selected{};
-                if (key.empty() || FAILED(item->GetCurrentPatternAs(UIA_SelectionItemPatternId,IID_PPV_ARGS(&pattern))) ||
-                    !pattern || FAILED(pattern->get_CurrentIsSelected(&selected))) continue;
+                if (key.empty()) continue;
+                const bool ready=cached &&
+                    SUCCEEDED(item->GetCachedPatternAs(UIA_SelectionItemPatternId,IID_PPV_ARGS(&pattern))) &&
+                    pattern && SUCCEEDED(pattern->get_CachedIsSelected(&selected));
+                if (!ready && (FAILED(item->GetCurrentPatternAs(UIA_SelectionItemPatternId,IID_PPV_ARGS(&pattern))) ||
+                    !pattern || FAILED(pattern->get_CurrentIsSelected(&selected)))) continue;
                 if (selected) view.selected=pattern;
-                if (wanted && key==*wanted) view.requested=pattern;
-                auto title=titleOf(item.Get());
+                if (wanted && key==*wanted) {
+                    view.requested=pattern;
+                    view.target=item;
+                }
+                auto title=titleOf(item.Get(),cached);
                 if (title.empty()) title=L"未命名标签页";
                 view.list.items.push_back({std::move(key),std::move(title),!!selected});
             } else if (type==UIA_TabControlTypeId || type==UIA_GroupControlTypeId ||
@@ -165,6 +177,12 @@ public:
         types_->AddProperty(UIA_ControlTypePropertyId);
         types_->AddProperty(UIA_ProcessIdPropertyId);
         types_->AddProperty(UIA_ClassNamePropertyId);
+        // 只在标签栏批量读取名称和选中状态，避免逐标签往返浏览器进程。
+        // 点击和采集前仍会再次确认当前的选中状态及窗口身份。
+        if (FAILED(types_->Clone(&tabProperties_)) || !tabProperties_ ||
+            FAILED(tabProperties_->AddProperty(UIA_NamePropertyId)) ||
+            FAILED(tabProperties_->AddProperty(UIA_SelectionItemIsSelectedPropertyId)) ||
+            FAILED(tabProperties_->AddPattern(UIA_SelectionItemPatternId))) tabProperties_.Reset();
     }
     View Read(WindowIdentity window,const Key* wanted=nullptr) {
         View view;
@@ -202,6 +220,24 @@ struct Canvas {
 
 bool current(WindowIdentity window) {
     return GetForegroundWindow()==window.handle && !IsIconic(window.handle) && previewAllowed(window);
+}
+
+void activate(const View& view) {
+    const auto window=view.list.window;
+    auto focused=[&] {
+        return available(window) && !IsIconic(window.handle) && GetForegroundWindow()==window.handle;
+    };
+    if (!view.target || !view.requested || !focused()) return;
+    BOOL active{};
+    if (SUCCEEDED(view.requested->get_CurrentIsSelected(&active)) && active) return;
+    // 浏览器的标签默认操作直接切页，不必等待选择接口切换键盘焦点。
+    // 两条路径都只操作刚按运行时标识确认的同一个标签页。
+    ComPtr<IUIAutomationLegacyIAccessiblePattern> action;
+    DWORD role{};
+    if (SUCCEEDED(view.target->GetCurrentPatternAs(UIA_LegacyIAccessiblePatternId,IID_PPV_ARGS(&action))) &&
+        action && SUCCEEDED(action->get_CurrentRole(&role)) && role==ROLE_SYSTEM_PAGETAB && focused() &&
+        SUCCEEDED(action->DoDefaultAction())) return;
+    if (focused()) view.requested->Select();
 }
 
 std::shared_ptr<const Image> capture(const View& view) {
@@ -243,6 +279,8 @@ struct Service::State {
     UINT message{};
     bool stopped{},finished{};
     Job selection,hover,record;
+    WindowIdentity processing;
+    bool obsolete{};
     Cache cache;
     UINT_PTR pending{},ready{};
     List reply;
@@ -261,6 +299,8 @@ struct Service::State {
                 job=std::move(next);
                 next={};
                 if (!Allows(job.window)) continue;
+                processing=job.window;
+                obsolete=false;
             }
             try {
                 const bool choose=!job.key.empty();
@@ -269,25 +309,25 @@ struct Service::State {
                     for (int i=0;i<60 && available(job.window) &&
                          (GetForegroundWindow()!=job.window.handle || IsIconic(job.window.handle));++i) {
                         std::unique_lock lock(mutex);
-                        if (signal.wait_for(lock,20ms,[&]{return !Allows(job.window) || selection.window.handle;})) break;
+                        if (signal.wait_for(lock,20ms,[&]{return obsolete || !Allows(job.window) || selection.window.handle;})) break;
                     }
                     if (GetForegroundWindow()!=job.window.handle || IsIconic(job.window.handle)) continue;
                 } else if (!job.token && !current(job.window)) continue;
                 auto view=reader.Read(job.window,choose?&job.key:nullptr);
                 if (view.list.window!=job.window) continue;
+                {
+                    std::lock_guard lock(mutex);
+                    if (obsolete || !Allows(job.window) || (job.token && job.token!=pending) ||
+                        (choose && selection.window.handle)) continue;
+                }
                 if (choose) {
-                    {
-                        std::lock_guard lock(mutex);
-                        if (!Allows(job.window) || selection.window.handle) continue;
-                    }
-                    if (view.requested && available(job.window) && !IsIconic(job.window.handle) &&
-                        GetForegroundWindow()==job.window.handle) view.requested->Select();
+                    activate(view);
                     continue;
                 }
                 const bool store=view.CanRecord() && previewAllowed(job.window);
                 auto image=store && !job.token?capture(view):nullptr;
                 std::lock_guard lock(mutex);
-                if (!Allows(job.window)) continue;
+                if (obsolete || !Allows(job.window)) continue;
                 if (!store) cache.Forget(job.window);
                 else {
                     cache.Apply(view.list);
@@ -336,6 +376,11 @@ void Service::Watch(HWND owner,UINT message,std::span<const WindowItem> current)
     s.message=message;
     if (s.live==live) return;
     s.live=std::move(live);
+    // 切换桌面后又很快返回时，上一次查询或抓取的延迟结果也必须失效。
+    if (!s.Allows(s.processing)) s.obsolete=true;
+    if (!s.Allows(s.selection.window)) s.selection={};
+    if (!s.Allows(s.record.window)) s.record={};
+    if (!s.Allows(s.hover.window)) s.hover={};
     s.cache.Retain(s.live);
     if (!s.Allows(s.reply.window)) {s.reply={};s.ready=0;}
     s.signal.notify_one();

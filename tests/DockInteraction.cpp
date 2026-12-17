@@ -1210,6 +1210,15 @@ struct PanelTest {
         app.animations_=false;
         app.PlaceDock(dock,m.Dock(),true);
         verify(p.Show(dock.hwnd,src,{50,700},app.work_,96,false,app.fonts_));
+        const auto slot=std::ranges::find_if(dock.layout.buttons,[](const auto& b){
+            return b.action==Action::Switch && b.index==1;
+        });
+        verify(slot!=dock.layout.buttons.end());
+        const auto hoverToken=p.Token();
+        app.SetHot(dock,int(slot-dock.layout.buttons.begin()));
+        app.SetHot(dock,-1);
+        app.SetHot(dock,int(slot-dock.layout.buttons.begin()));
+        verify(p.Token()==hoverToken && hoverToken);
         const auto picture=p.visible_[0].picture;
         const auto click=MAKELPARAM(picture.left+2,picture.top+2);
         SendMessageW(p.Window(),WM_LBUTTONDOWN,MK_LBUTTON,click);

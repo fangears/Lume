@@ -838,7 +838,9 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     }
     const bool returning=missionReturn_.Consume(focus!=next.end()?&*focus:nullptr,GetTickCount());
     const bool localChanged=model_.windows!=next;
-    if (localChanged || force || browser_.handle!=fg) SyncTabs(next);
+    const bool watchingBrowser=model_.showDock && model_.tabPreviews && focus!=next.end() &&
+        focus->handle==fg && tabs::Supported(*focus);
+    if (localChanged || force || browser_.handle!=(watchingBrowser?fg:nullptr)) SyncTabs(next);
     const bool remoteChanged=model_.otherWindows!=others;
     const bool canFocus=stage_.Enabled() && !switchingSpace_ && (!screen || fitted) && !active_ &&
                         !nowDesktop && !parkResults_.Pending() && focus!=next.end() && focus->handle==fg;
@@ -973,14 +975,24 @@ int App::IndexAt(const Surface& s,POINT p) const {
 }
 void App::SetHot(Surface& s,int index) {
     if (s.pointer.hot==index) return;
-    if (&s==&dock_ && index>=0) dockPreview_.Hide();
+    bool keepPreview=false;
+    if (&s==&dock_ && size_t(index)<s.layout.buttons.size() && dockPreview_.Window()) {
+        const auto& b=s.layout.buttons[index];
+        if (b.action==Action::Switch || b.action==Action::RestoreWindow) {
+            const auto* item=model_.DockItem(b.index);
+            keepPreview=item && item->Identity()==dockPreview_.Source();
+        }
+        if (!keepPreview) dockPreview_.Hide();
+        else previewLeaveAt_=0;
+    }
     auto t=tooltip(board_.hwnd);
     SendMessageW(tip_,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&t));
     KillTimer(board_.hwnd,TipDelay);
     const int previous=s.pointer.hot;
     s.pointer.hot=index;
     if (s.view==View::DockEdge) return;
-    if (index>=0 && s.view!=View::Rail && s.view!=View::Calendar && s.view!=View::Control) SetTimer(board_.hwnd,TipDelay,s.view==View::Zone?630:320,nullptr);
+    if (!keepPreview && index>=0 && s.view!=View::Rail && s.view!=View::Calendar && s.view!=View::Control)
+        SetTimer(board_.hwnd,TipDelay,s.view==View::Zone?630:320,nullptr);
     if (s.view==View::Dock) {
         auto arrow=[&](int i){return i>=0 && size_t(i)<s.layout.buttons.size() && s.layout.buttons[i].icon.w==0;};
         if (!arrow(index) && !arrow(previous)) return;
