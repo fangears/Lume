@@ -126,15 +126,32 @@ Icon SettingsLogo(const std::wstring& path) {
     return icon?Icon(icon,DestroyIcon):Icon{};
 }
 
-Icon TaskbarIcon(const Request& job) {
+Icon TaskbarIcon(const Request& job,Source& source) {
     if (job.image.empty()) return {};
     Microsoft::WRL::ComPtr<IPropertyStore> store;
     if (FAILED(SHGetPropertyStoreForWindow(job.window,IID_PPV_ARGS(&store))) || !store) return {};
+    // 系统设置在最小化时可能将应用子窗口从宿主移走，只剩任务栏登记的包身份。
+    // 必须同时核对系统目录、宿主进程、顶层窗口类及固定包名，不能以标题猜测。
+    constexpr Text host=LR"(\ApplicationFrameHost.exe)";
+    if (Ends(job.image,host)) {
+        wchar_t directory[MAX_PATH]{},name[80]{};
+        const auto n=GetSystemDirectoryW(directory,MAX_PATH);
+        if (n && n<MAX_PATH && Equal(Text(job.image).substr(0,job.image.size()-host.size()),Text(directory,n)) &&
+            GetClassNameW(job.window,name,80) && !wcscmp(name,L"ApplicationFrameWindow") &&
+            Equal(Property(store.Get(),PKEY_AppUserModel_ID),settingsPackage)) {
+            if (auto gear=SystemSettings({},settingsPackage)) {
+                source=Source::SettingsFrame;
+                return gear;
+            }
+        }
+    }
     const auto value=Property(store.Get(),PKEY_AppUserModel_RelaunchIconResource);
     if (value.empty() || Property(store.Get(),PKEY_AppUserModel_ID).empty()) return {};
     const auto resource=Resolve(job.image,value,LocalData());
     if (!resource || !LocalFile(resource->path,resource->index==0)) return {};
-    return Extract(resource->path,resource->index);
+    auto icon=Extract(resource->path,resource->index);
+    if (icon) source=Source::Taskbar;
+    return icon;
 }
 
 Icon Provided(HWND window) {
@@ -197,10 +214,12 @@ Result Load(const Request& job) {
     if (!Current(job)) return result;
     auto icon=SystemSettings(job.image,job.appId);
     if (icon) result.source=Source::Package;
-    else if ((icon=TaskbarIcon(job))) result.source=Source::Taskbar;
-    else if ((icon=Provided(job.window))) result.source=Source::Window;
-    else if (job.needDefault && LocalFile(job.image,false) && (icon=Extract(job.image,0)))
-        result.source=Source::Executable;
+    else {
+        icon=TaskbarIcon(job,result.source);
+        if (!icon && (icon=Provided(job.window))) result.source=Source::Window;
+        if (!icon && job.needDefault && LocalFile(job.image,false) && (icon=Extract(job.image,0)))
+            result.source=Source::Executable;
+    }
     if (icon && Current(job))
         result.icon=SameImage(icon.get(),job.previous.get())?job.previous:std::move(icon);
     return result;
@@ -209,8 +228,7 @@ Result Load(const Request& job) {
 
 Icon SystemSettings(Text image,Text appId) {
     constexpr Text suffix=LR"(\ImmersiveControlPanel\SystemSettings.exe)";
-    constexpr Text package=L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
-    const bool verified=Equal(appId,package);
+    const bool verified=Equal(appId,settingsPackage);
     if (!verified && !Ends(image,suffix)) return {};
     wchar_t windows[MAX_PATH]{};
     const auto length=GetSystemWindowsDirectoryW(windows,MAX_PATH);

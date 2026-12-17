@@ -398,6 +398,10 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
             entry.icon=std::move(result.icon);
             entry.genericIcon=false;
             entry.customIcon=result.source==window_icon::Source::Window || result.source==window_icon::Source::Taskbar;
+            if (result.source==window_icon::Source::SettingsFrame) {
+                entry.appId=window_icon::settingsPackage;
+                entry.appName=L"设置";
+            }
         }
     }
     for (auto& [handle, meta] : cache_) meta.seen = false;

@@ -1,4 +1,5 @@
 #include "Services/WindowIcon.h"
+#include "Services/WindowService.h"
 #include "src/DockArt.h"
 #include <shlobj.h>
 #include <shellapi.h>
@@ -222,6 +223,51 @@ int probeChrome() {
     return 0;
 }
 
+// 可选实机回归。只读取快照，在内存比对设置图标，不激活窗口或输出个人标题。
+int probeSettings() {
+    const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    if (FAILED(hr)) return 2;
+    struct Scope {~Scope(){CoUninitialize();}} apartment;
+    const auto package=L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+    const auto gear=SystemSettings({},package);
+    if (!gear) return 77;
+    Host host;
+    lume::WindowService service;
+    require(service.WatchIcons(host.handle,ready));
+    auto read=[&] {
+        int frames=0,recognized=0,matched=0;
+        for (const auto& item:service.Snapshot()) {
+            wchar_t cls[80]{};
+            if (GetClassNameW(item.handle,cls,80) && !wcscmp(cls,L"ApplicationFrameWindow")) ++frames;
+            bool settings=bool(SystemSettings(item.exePath,item.appId));
+            Microsoft::WRL::ComPtr<IPropertyStore> store;
+            if (!settings && !wcscmp(cls,L"ApplicationFrameWindow") &&
+                SUCCEEDED(SHGetPropertyStoreForWindow(item.handle,IID_PPV_ARGS(&store))) && store) {
+                PROPVARIANT value{};
+                if (SUCCEEDED(store->GetValue(PKEY_AppUserModel_ID,&value)) && value.vt==VT_LPWSTR && value.pwszVal)
+                    settings=!_wcsicmp(value.pwszVal,package);
+                PropVariantClear(&value);
+            }
+            if (!settings) continue;
+            ++recognized;
+            const auto match=item.icon && !item.genericIcon && pixels(item.icon)==pixels(gear.get());
+            matched+=match;
+            std::printf("设置窗口，最小化 %d，进程身份 %d，齿轮匹配 %d。\n",int(item.isMinimized),
+                int(bool(SystemSettings(item.exePath,item.appId))),int(match));
+        }
+        std::printf("宿主窗 %d，系统设置 %d，图标匹配 %d。\n",frames,recognized,matched);
+        return !recognized?77:matched==recognized?0:1;
+    };
+    int code=read();
+    const auto end=GetTickCount64()+2400;
+    while (code && GetTickCount64()<end) {
+        MSG msg{};
+        if (PeekMessageW(&msg,host.handle,ready,ready,PM_REMOVE)) code=read();
+        else Sleep(10);
+    }
+    return code;
+}
+
 struct Window {
     HWND handle=CreateWindowW(L"STATIC",L"窗口图标测试",WS_OVERLAPPEDWINDOW,
                               0,0,320,240,nullptr,nullptr,nullptr,nullptr);
@@ -381,6 +427,7 @@ void windows() {
 } // namespace
 int main(int argc,char** argv) {
     if (argc==2 && std::string_view(argv[1])=="--probe-chrome") return probeChrome();
+    if (argc==2 && std::string_view(argv[1])=="--probe-settings") return probeSettings();
     const auto name=L"Lume.Test.Icons."+std::to_wstring(GetCurrentProcessId());
     const auto previous=GetThreadDesktop(GetCurrentThreadId());
     const auto desktop=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
