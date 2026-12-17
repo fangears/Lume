@@ -1,19 +1,20 @@
 cmake_minimum_required(VERSION 3.22)
-project(Lume VERSION 0.17.0 LANGUAGES CXX RC)
+project(Lume VERSION 0.18.0 LANGUAGES CXX RC)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX STRICT WINVER=0x0A00 _WIN32_WINNT=0x0A00)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8;/W4;/permissive-;/EHsc;/Zc:__cplusplus;/MP>")
 
-add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/DesktopService.cpp Services/WindowService.cpp Services/WindowIcon.cpp Services/DockTarget.cpp
+add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/Agent.cpp Services/AgentSettings.cpp Services/AgentHelp.cpp
+  Services/DesktopService.cpp Services/WindowService.cpp Services/WindowIcon.cpp Services/DockTarget.cpp
   Services/StageManager.cpp Services/SnapLayout.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/SystemStatus.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp Services/AutoStart.cpp Services/TouchpadGesture.cpp
   Services/FileContextMenu.cpp src/FileRename.cpp Services/BrowserTabs.cpp src/DockHover.cpp
   Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   src/Model.cpp src/MissionKey.cpp src/MissionLayout.cpp src/MissionView.cpp src/MissionControl.cpp src/Zones.cpp src/Motion.cpp src/Genie.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/DockPreview.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/StatusBar.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/TaskMenu.cpp src/ContextMenu.cpp src/SettingsView.cpp)
-set_source_files_properties(src/SettingsView.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
+set_source_files_properties(src/SettingsView.cpp Services/Agent.cpp Services/AgentHelp.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
   PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
 set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION=\"${PROJECT_VERSION}\"")
 target_include_directories(core PUBLIC .)
@@ -132,6 +133,9 @@ if(BUILD_TESTING)
   add_executable(LumeDesktopPlanTests tests/DesktopPlanTests.cpp)
   target_link_libraries(LumeDesktopPlanTests PRIVATE core)
   add_test(NAME desktop-plan COMMAND LumeDesktopPlanTests)
+  add_executable(LumeAgentTests tests/AgentTests.cpp)
+  target_link_libraries(LumeAgentTests PRIVATE core)
+  add_test(NAME agent COMMAND LumeAgentTests)
   add_executable(LumeTrayCheck EXCLUDE_FROM_ALL tests/TrayCheck.cpp ${LUME_UI} src/Actions.cpp src/Lume.rc)
   target_link_options(LumeTrayCheck PRIVATE /MANIFEST:NO)
   target_compile_definitions(LumeTrayCheck PRIVATE LUME_PANEL_TEST)

@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <string>
+#include <functional>
 #include <string_view>
 
 namespace lume {
@@ -12,11 +13,14 @@ int DesktopPlanCommand(const wchar_t* boardClass);
 
 // 只接收带专用标记的同步请求。返回前已经提交模型和设置，调用方只需刷新视图。
 bool IsDesktopPlan(LPARAM data);
-LRESULT HandleDesktopPlan(Model&,const std::wstring& settings,LPARAM data,bool busy,bool& changed,bool incomplete=false);
 
 namespace desktop {
 inline constexpr size_t maxPlanBytes=1024*1024,maxReplyBytes=8*1024*1024;
-enum class Operation : unsigned { List,Preview,Apply };
+enum class Operation : unsigned {
+    List,Preview,Apply,
+    AgentList,AgentSettings,AgentDesktop,AgentRuntime,AgentPreview,AgentApply,AgentAction
+};
+constexpr bool AgentOperation(Operation op) {return op>=Operation::AgentList && op<=Operation::AgentAction;}
 struct Result {
     int code{};
     std::string json;
@@ -25,5 +29,9 @@ struct Result {
 Result Evaluate(Model&,const std::wstring& settings,Operation,std::string_view plan);
 Result Forward(HWND board,Operation,std::string_view plan);
 Result Failure(int code,const wchar_t* message);
+using AgentHandler=std::function<Result(Operation,std::string_view)>;
 }
+bool PlanNeedsDesktop(LPARAM data);
+LRESULT HandleDesktopPlan(Model&,const std::wstring& settings,LPARAM data,bool busy,bool& changed,bool incomplete=false,
+                          const desktop::AgentHandler& agent={});
 } // namespace lume

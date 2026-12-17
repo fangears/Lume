@@ -205,6 +205,7 @@ struct Model {
     HICON DockIcon(int slot) const;
     bool CanPin(int slot) const;
     bool MoveDockItem(int slot,DockDrop drop);
+    void UpdatePrimaryDock();
     bool CanPin(const DockTarget& target) const;
     bool AddPin(DockTarget target);
     bool PinWindow(const WindowItem& item);
@@ -235,7 +236,6 @@ struct Model {
 private:
     void ResetZones();
     HMONITOR primaryDock_{};
-    void UpdatePrimaryDock();
     bool dockScreensApplied_{true},dockDesktopsApplied_{true},dockVisibleApplied_{true};
     bool DockIncludes(int index) const;
     struct StageCard {

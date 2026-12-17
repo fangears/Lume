@@ -1,4 +1,5 @@
 #include "DesktopPlan.h"
+#include "Agent.h"
 #include "src/Model.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -11,6 +12,7 @@ namespace lume {
 namespace {
 using namespace desktop;
 constexpr ULONG_PTR planMessage=0x4c4d5031;
+constexpr ULONG_PTR agentMessage=0x4c4d4131;
 constexpr LRESULT busyReply=100;
 struct Request {GUID reply;Operation operation;};
 constexpr DWORD replySize=sizeof(DWORD)+maxReplyBytes;
@@ -38,6 +40,20 @@ bool readPlan(const wchar_t* path,std::string& bytes) {
     return ReadFile(file.get(),bytes.data(),size.LowPart,&count,nullptr) && count==size.LowPart;
 }
 
+bool readInput(std::string& bytes) {
+    const HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+    if (!input || input==INVALID_HANDLE_VALUE || GetFileType(input)==FILE_TYPE_CHAR) return false;
+    char block[16384];
+    for (;;) {
+        DWORD count{};
+        if (!ReadFile(input,block,sizeof(block),&count,nullptr))
+            return GetLastError()==ERROR_BROKEN_PIPE && !bytes.empty();
+        if (!count) return !bytes.empty();
+        if (count>maxPlanBytes-bytes.size()) return false;
+        bytes.append(block,count);
+    }
+}
+
 bool writeResult(HANDLE file,std::string bytes) {
     bytes+='\n';
     DWORD mode{},count{};
@@ -60,29 +76,56 @@ Result command(const wchar_t* boardClass,int argc,wchar_t** args) {
     if (option==L"--desktop-list" && argc==2) op=Operation::List;
     else if (option==L"--desktop-preview" && argc==3) op=Operation::Preview;
     else if (option==L"--desktop-apply" && argc==3) op=Operation::Apply;
+    else if ((option==L"--agent-help" || option==L"--agent") && argc==2) return agent::Help();
+    else if (option==L"--agent-list" && (argc==2 || argc==3)) {
+        const std::wstring_view scope=argc==3?args[2]:L"all";
+        if (scope==L"settings") op=Operation::AgentSettings;
+        else if (scope==L"desktop") op=Operation::AgentDesktop;
+        else if (scope==L"runtime") op=Operation::AgentRuntime;
+        else if (scope==L"all") op=Operation::AgentList;
+        else return Failure(2,L"清单范围只支持 settings、desktop、runtime 或 all。");
+    } else if (option==L"--agent-preview" && argc==3) op=Operation::AgentPreview;
+    else if (option==L"--agent-apply" && argc==3) op=Operation::AgentApply;
+    else if (option==L"--agent-action" && argc==3) op=Operation::AgentAction;
+    else if (option.starts_with(L"--agent")) return Failure(2,L"参数错误，请运行 --agent-help 查看操作说明。");
     else return Failure(2,L"请指定 --desktop-list、--desktop-preview 计划文件或 --desktop-apply 计划文件。");
     std::string bytes;
-    if (op!=Operation::List && !readPlan(args[2],bytes))
-        return Failure(3,L"无法读取计划，请检查文件是否为空或超过 1 兆字节。");
+    if (op==Operation::Preview || op==Operation::Apply || op>=Operation::AgentPreview) {
+        const bool input=AgentOperation(op) && std::wstring_view(args[2])==L"-";
+        if (!(input?readInput(bytes):readPlan(args[2],bytes)))
+            return Failure(3,L"无法读取计划，请检查文件或标准输入是否为空或超过 1 兆字节。");
+    }
     winrt::handle lock(CreateMutexW(nullptr,FALSE,desktopLock));
     if (!lock) return Failure(5,L"无法确认桌面实例状态。");
     if (GetLastError()==ERROR_ALREADY_EXISTS) {
         const auto board=FindWindowW(boardClass,nullptr);
         if (!board) return Failure(5,L"微光正在启动或退出，请稍后重试。");
+        if (op==Operation::AgentAction) {
+            DWORD pid{};
+            if (GetWindowThreadProcessId(board,&pid)) AllowSetForegroundWindow(pid);
+        }
         return Forward(board,op,bytes);
     }
     // 未启动时也占用同一把锁，防止另一个实例在读写布局的间隙载入旧设置。
-    const auto settings=DesktopSettingsPath(op==Operation::Apply);
+    if (op==Operation::AgentAction) return Failure(5,L"即时操作需要先启动微光桌面。");
+    const auto settings=DesktopSettingsPath(op==Operation::Apply || op==Operation::AgentApply);
     Model model;
     if (settings.empty()) return Failure(4,L"无法访问设置目录。");
     if (GetFileAttributesW(settings.c_str())==INVALID_FILE_ATTRIBUTES) {
         if (GetLastError()!=ERROR_FILE_NOT_FOUND && GetLastError()!=ERROR_PATH_NOT_FOUND)
             return Failure(4,L"无法确认原有设置。");
     } else if (!model.Load(settings)) return Failure(4,L"现有布局无法读取，已保留原文件。");
-    bool complete{};
-    model.files=DesktopService{}.Snapshot(false,&complete);
-    if (!complete) return Failure(4,L"无法完整读取个人或公共桌面，未修改布局。");
-    model.Classify();
+    if (!AgentOperation(op) || agent::NeedsDesktop(op,bytes)) {
+        bool complete{};
+        model.files=DesktopService{}.Snapshot(false,&complete);
+        if (!complete) return Failure(4,L"无法完整读取个人或公共桌面，未修改布局。");
+        model.Classify();
+    }
+    if (AgentOperation(op)) {
+        agent::ReadDisplays(model);
+        auto env=agent::Local();
+        return agent::Evaluate(model,settings,op,bytes,env);
+    }
     return Evaluate(model,settings,op,bytes);
 }
 }
@@ -135,7 +178,7 @@ desktop::Result desktop::Forward(HWND board,Operation op,std::string_view bytes)
     if (!view) return Failure(4,L"无法读取回复区。");
     std::string data(reinterpret_cast<const char*>(&request),sizeof(request));
     data+=bytes;
-    COPYDATASTRUCT payload{planMessage,DWORD(data.size()),data.data()};
+    COPYDATASTRUCT payload{AgentOperation(op)?agentMessage:planMessage,DWORD(data.size()),data.data()};
     const auto until=GetTickCount64()+5000;
     DWORD_PTR status{};
     for (;;) {
@@ -156,11 +199,26 @@ desktop::Result desktop::Forward(HWND board,Operation op,std::string_view bytes)
 
 bool IsDesktopPlan(LPARAM data) {
     const auto* payload=reinterpret_cast<const COPYDATASTRUCT*>(data);
-    return payload && payload->dwData==planMessage && payload->lpData &&
-           payload->cbData>=sizeof(Request) && payload->cbData<=sizeof(Request)+desktop::maxPlanBytes;
+    if (!payload || !payload->lpData || payload->cbData<sizeof(Request) ||
+        payload->cbData>sizeof(Request)+desktop::maxPlanBytes) return false;
+    Request request{};
+    std::memcpy(&request,payload->lpData,sizeof(request));
+    return (payload->dwData==planMessage && request.operation<=desktop::Operation::Apply) ||
+           (payload->dwData==agentMessage && desktop::AgentOperation(request.operation));
 }
 
-LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM data,bool busy,bool& changed,bool incomplete) {
+bool PlanNeedsDesktop(LPARAM data) {
+    if (!IsDesktopPlan(data)) return false;
+    const auto& payload=*reinterpret_cast<const COPYDATASTRUCT*>(data);
+    if (payload.dwData==planMessage) return true;
+    Request request{};
+    std::memcpy(&request,payload.lpData,sizeof(request));
+    return agent::NeedsDesktop(request.operation,
+        {static_cast<const char*>(payload.lpData)+sizeof(request),payload.cbData-sizeof(request)});
+}
+
+LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM data,bool busy,bool& changed,bool incomplete,
+                          const desktop::AgentHandler& handler) {
     changed=false;
     if (!IsDesktopPlan(data)) return 0;
     if (busy) return busyReply;
@@ -173,8 +231,11 @@ LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM dat
     if (!view) return 0;
     Apartment apartment;
     std::string_view bytes(static_cast<const char*>(payload.lpData)+sizeof(request),payload.cbData-sizeof(request));
+    if (payload.dwData==agentMessage && !handler) return 0;
     const auto result=incomplete?desktop::Failure(4,L"无法完整读取个人或公共桌面，未修改布局。"):
-                                 desktop::Evaluate(current,settings,request.operation,bytes);
+                      payload.dwData==agentMessage?handler(request.operation,bytes):
+                      desktop::Evaluate(current,settings,request.operation,bytes);
+    if (result.json.size()>desktop::maxReplyBytes) return 0;
     changed=!result.code && request.operation==desktop::Operation::Apply;
     const auto size=DWORD(result.json.size());
     std::memcpy(view.get(),&size,sizeof(size));

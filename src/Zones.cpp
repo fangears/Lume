@@ -1,4 +1,5 @@
 #include "ZoneSnap.h"
+#include "Preferences.h"
 #include <shlwapi.h>
 #include <algorithm>
 #include <cstdio>
@@ -9,16 +10,6 @@ namespace {
 constexpr int header=50, row=82, foot=14, gap=zoneGap;
 constexpr std::wstring_view sortKeys[]{L"Default",L"Name",L"Type",L"Modified",L"Created",L"Size"};
 static_assert(std::size(sortKeys)==size_t(ZoneSort::Size)+1);
-struct Preference {const wchar_t* name;bool Model::*value;};
-constexpr Preference preferences[]{
-    {L"showDock",&Model::showDock},{L"showMenuBar",&Model::showMenuBar},
-    {L"dockScreens",&Model::dockScreens},{L"dockDesktops",&Model::dockDesktops},
-    {L"dockMagnify",&Model::dockMagnify},{L"stageAnimations",&Model::stageAnimations},
-    {L"parkOnDesktop",&Model::parkOnDesktop},{L"zoneCounts",&Model::zoneCounts},
-    {L"autoUpdate",&Model::autoUpdate},{L"missionMotion",&Model::missionMotion},
-    {L"missionPinned",&Model::missionPinned},{L"missionGestures",&Model::missionGestures},
-    {L"genieEffect",&Model::genieEffect},{L"tabPreviews",&Model::tabPreviews}
-};
 int columns(int width) { return std::max(1,(width-20)/88); }
 
 int zoneTop(const Model& m) {
