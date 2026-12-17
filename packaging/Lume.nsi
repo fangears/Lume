@@ -14,15 +14,18 @@ CRCCheck force
   !define HOME "${TEST_ROOT}\Installed"
   !define LINK "${TEST_ROOT}\Programs\微光桌面安装验证.lnk"
   !define KEY "Software\Lume.PackageTest.${TEST_ID}"
+  !define RUNKEY "Software\Lume.PackageTest.Startup.${TEST_ID}"
   !define LOCK "Local\Lume.PackageTest.${TEST_ID}"
 !else
   !define TITLE "微光桌面"
   !define HOME "$LOCALAPPDATA\Programs\Lume"
   !define LINK "$SMPROGRAMS\微光桌面.lnk"
   !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\fangears.Lume"
+  !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
   !define LOCK "Local\fangears.Lume.Setup"
 !endif
 !define OWNER "fangears.Lume.1"
+!define RUNVALUE "fangears.Lume"
 
 Name "${TITLE}"
 OutFile "${OUTPUT}"
@@ -45,7 +48,7 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 fangears"
 !define MUI_FINISHPAGE_TITLE "${TITLE}已安装"
 !define MUI_FINISHPAGE_TEXT "从开始菜单打开“${TITLE}”即可使用。$\r$\n$\r$\n需要卸载时，请在系统设置的应用列表中找到“${TITLE}”。"
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "将移除${TITLE}及其开始菜单快捷方式。个人设置会保留。请先退出微光，再继续卸载。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "将移除${TITLE}、开始菜单快捷方式和本安装的登录启动项。个人设置会保留。请先退出微光，再继续卸载。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -317,6 +320,35 @@ SectionEnd
     ${EndIf}
 !macroend
 
+; 仅卸载时处理。和应用一样核对原始字符串类型、字节数及完整命令，保留其他副本的同名值。
+Function un.RemoveAutoStart
+    StrCpy $0 '"$INSTDIR\Lume.exe" --quiet'
+    StrLen $1 $0
+    ${If} $1 > 260
+        Return
+    ${EndIf}
+    IntOp $1 $1 + 1
+    IntOp $2 $1 * 2
+    ; 当前用户、64 位视图、仅查询与设置值。
+    System::Call 'advapi32::RegOpenKeyExW(p 0x80000001, w "${RUNKEY}", i 0, i 0x103, *p .r3) i.r4'
+    StrCmp $4 0 0 done
+    System::Alloc $2
+    Pop $5
+    StrCmp $5 0 close
+    System::Call 'advapi32::RegQueryValueExW(p r3, w "${RUNVALUE}", p 0, *i .r6, p r5, *i r2 r7) i.r4'
+    StrCmp $4 0 0 release
+    StrCmp $6 1 0 release
+    StrCmp $7 $2 0 release
+    System::Call 'kernel32::CompareStringOrdinal(w r0, i r1, p r5, i r1, i 0) i.r4'
+    StrCmp $4 2 0 release
+    System::Call 'advapi32::RegDeleteValueW(p r3, w "${RUNVALUE}") i.r4'
+release:
+    System::Free $5
+close:
+    System::Call 'advapi32::RegCloseKey(p r3)'
+done:
+FunctionEnd
+
 Section "Uninstall"
     SetOutPath "$TEMP"
     !insertmacro CheckWritable
@@ -325,6 +357,7 @@ Section "Uninstall"
     !insertmacro RemoveOwned "$INSTDIR\NOTICE" "Notice"
     !insertmacro RemoveOwned "${LINK}" "Shortcut"
     !insertmacro RemoveOwned "$INSTDIR\Uninstall.exe" "Uninstall"
+    Call un.RemoveAutoStart
     DeleteRegKey HKCU "${KEY}"
     RMDir "$INSTDIR"
     SetErrorLevel 0

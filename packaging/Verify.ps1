@@ -7,8 +7,11 @@ function Test-LumePackage {
     $programs = Join-Path $case 'Programs'
     $scratch = Join-Path $case 'Temp'
     $key = "HKCU:\Software\Lume.PackageTest.$id"
+    $runKey = "HKCU:\Software\Lume.PackageTest.Startup.$id"
+    $runName = 'fangears.Lume'
     $link = Join-Path $programs '微光桌面安装验证.lnk'
     $exe = Join-Path $location 'Lume.exe'
+    $command = '"' + $exe + '" --quiet'
     $uninstall = Join-Path $location 'Uninstall.exe'
     $first = Join-Path $case 'setup-old.exe'
     $update = Join-Path $case 'setup-new.exe'
@@ -59,7 +62,8 @@ function Test-LumePackage {
             Remove-Item -LiteralPath $inspection -Force
         }
     }
-    Assert-LumeTest (!(Test-Path -LiteralPath $case) -and !(Test-Path -LiteralPath $key)) '验证标识已存在。'
+    Assert-LumeTest (!(Test-Path -LiteralPath $case) -and !(Test-Path -LiteralPath $key) -and
+        !(Test-Path -LiteralPath $runKey)) '验证标识已存在。'
     try {
         foreach ($path in $location, $programs, $scratch) { [void][IO.Directory]::CreateDirectory($path) }
         $env:TEMP = $scratch
@@ -88,6 +92,10 @@ function Test-LumePackage {
         [IO.File]::WriteAllText($keep, $id)
         Invoke-LumeTestSetup $first
         Confirm-LumeInstall '0.0.0' $legacy
+        Assert-LumeTest (!(Test-Path -LiteralPath $runKey)) '初次安装不应自动登记登录启动项。'
+        [void](New-Item -Path $runKey)
+        [void](New-ItemProperty -LiteralPath $runKey -Name $runName -PropertyType String -Value $command)
+        [void](New-ItemProperty -LiteralPath $runKey -Name 'Other' -PropertyType String -Value $id)
         # 锁定主程序验证预检。锁定后替换的署名文件，验证已替换的主程序会回退。
         $installedNotice = Join-Path $location 'NOTICE'
         foreach ($occupied in $exe, $installedNotice) {
@@ -98,10 +106,12 @@ function Test-LumePackage {
         }
         Invoke-LumeTestSetup $update
         Confirm-LumeInstall $version $portable
+        Assert-LumeTest ((Get-ItemPropertyValue -LiteralPath $runKey -Name $runName) -ceq $command) '升级改变了登录启动项。'
         Invoke-LumeTestSetup $first -Reject
         Confirm-LumeInstall $version $portable
         Invoke-LumeTestSetup $update
         Confirm-LumeInstall $version $portable
+        Assert-LumeTest ((Get-ItemPropertyValue -LiteralPath $runKey -Name $runName) -ceq $command) '重装改变了登录启动项。'
 
         # 模拟用户以相同长度、相同时间戳替换同名文件。升级与卸载都不得覆盖。
         $bytes = [IO.File]::ReadAllBytes($installedNotice)
@@ -112,19 +122,32 @@ function Test-LumePackage {
         $changed = Get-LumeHash $installedNotice
         Invoke-LumeTestSetup $update -Reject
         Invoke-LumeTestSetup $uninstall
+        $remaining = Get-ItemProperty -LiteralPath $runKey
+        Assert-LumeTest (!$remaining.PSObject.Properties[$runName] -and $remaining.Other -ceq $id) '卸载没有准确清理本安装的启动项。'
         foreach ($removed in $exe, $uninstall, $link, $key, (Join-Path $location 'LICENSE')) {
             Assert-LumeTest (!(Test-Path -LiteralPath $removed)) "卸载后仍有 $removed。"
         }
         Assert-LumeTest ([IO.File]::ReadAllText($keep) -eq $id) '卸载删除了个人文件。'
         Assert-LumeTest ((Get-LumeHash $installedNotice) -eq $changed) '卸载删除了同名个人文件。'
         Remove-Item -LiteralPath $keep, $installedNotice -Force
-        Invoke-LumeTestSetup $update
-        Invoke-LumeTestSetup $uninstall
+        # 便携版、同长度不同参数、附加参数和不同值类型均不属于本安装。仅操作独立测试键。
+        foreach ($item in @(
+            @{ Type = 'String'; Command = ('"' + $legacy + '" --quiet') },
+            @{ Type = 'String'; Command = $command.Replace('--quiet', '--Quiet') },
+            @{ Type = 'String'; Command = ($command + ' --settings') },
+            @{ Type = 'ExpandString'; Command = $command }
+        )) {
+            [void](New-ItemProperty -LiteralPath $runKey -Name $runName -PropertyType $item.Type -Value $item.Command -Force)
+            Invoke-LumeTestSetup $update
+            Invoke-LumeTestSetup $uninstall
+            Assert-LumeTest ((Get-ItemPropertyValue -LiteralPath $runKey -Name $runName) -ceq $item.Command) '卸载误删了同名启动项。'
+        }
         Assert-LumeTest (!(Test-Path -LiteralPath $location)) '卸载未清理空的安装目录。'
-        Write-Host '隔离验证通过，已检查同名文件保护、安装、锁定保护、升级、拒绝降级、重装、开始菜单、许可文件和卸载还原。'
+        Write-Host '隔离验证通过，已检查同名文件保护、安装、锁定保护、升级、拒绝降级、重装、开始菜单、登录启动项、许可文件和卸载还原。'
     } finally {
         $env:TEMP, $env:TMP = $savedTemp, $savedTmp
         if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Force }
+        if (Test-Path -LiteralPath $runKey) { Remove-Item -LiteralPath $runKey -Force }
         if (Test-Path -LiteralPath $case) {
             $resolved = (Resolve-Path -LiteralPath $case).ProviderPath
             if ((Split-Path -Parent $resolved) -ne $parent -or (Split-Path -Leaf $resolved) -ne "verify-$id") {
