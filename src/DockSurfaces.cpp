@@ -12,12 +12,16 @@ void App::LoadPinIcons() {
         pendingPins_.push_back({pin.target});
     }
     if (pendingPins_.empty()) return;
-    iconWorker_=std::thread([this] {
+    if (!StartWorker(iconWorker_,[this] {
         for (auto& entry:pendingPins_) {
-            if (auto icon=entry.target.LoadIcon()) entry.icon.reset(icon,DestroyIcon);
+            try {if (auto icon=entry.target.LoadIcon()) entry.icon.reset(icon,DestroyIcon);}
+            catch (const std::exception&) {entry.icon.reset();}
         }
         PostMessageW(board_.hwnd,pinIconsReady,0,0);
-    });
+    })) {
+        pendingPins_.clear();
+        for (auto& pin:model_.pins) if (!pin.icon) pin.requested=false;
+    }
 }
 void App::PinIconsReady() {
     if (!iconWorker_.joinable()) return;
@@ -55,7 +59,8 @@ void App::RefreshGlass() {
         if (!palette_.bands.empty()) palette_.Replace({});
         return;
     }
-    glassWorker_=std::thread([this,withStage] {
+    // 无法启动取色时继续使用已有底图，下一次桌面变化时重新取色。
+    StartWorker(glassWorker_,[this,withStage] {
         const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
         pendingStage_.clear();
         try {pendingBands_=GlassSource::Load(withStage?&pendingStage_:nullptr);}

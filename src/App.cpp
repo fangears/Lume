@@ -929,15 +929,13 @@ void App::ScanFiles() {
     KillTimer(board_.hwnd,FileRefresh);
     desktopDirty_=scanFailed_=scanComplete_=false;
     scanningIcons_=watchingFiles_;
-    try {
-        worker_=std::thread([this,icons=scanningIcons_] {
-            auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-            try {pendingFiles_=desktop_.Snapshot(icons,&scanComplete_);}
-            catch (...) {scanComplete_=false;pendingFiles_.clear();}
-            if (SUCCEEDED(hr)) CoUninitialize();
-            PostMessageW(board_.hwnd,filesReady,0,0);
-        });
-    } catch (const std::system_error&) {DesktopScanFailed();}
+    if (!StartWorker(worker_,[this,icons=scanningIcons_] {
+        auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+        try {pendingFiles_=desktop_.Snapshot(icons,&scanComplete_);}
+        catch (...) {scanComplete_=false;pendingFiles_.clear();}
+        if (SUCCEEDED(hr)) CoUninitialize();
+        PostMessageW(board_.hwnd,filesReady,0,0);
+    })) DesktopScanFailed();
 }
 
 int App::IndexAt(const Surface& s,POINT p) const {
@@ -1148,14 +1146,13 @@ bool App::RequestTaskMenu(POINT at,int index) {
     pending.index=index;
     pending.foreground=GetForegroundWindow();
     pending.canceled=false;
-    try {
-        pending.worker=std::thread([this,host=board_.hwnd,localOnly] {
-            auto result=RequestTaskbarMenu(taskMenu_.item,&taskMenu_.canceled,localOnly);
-            taskMenu_.documents=std::move(result.documents);
-            PostMessageW(host,taskMenuReady,result.shown,0);
-        });
+    if (StartWorker(pending.worker,[this,host=board_.hwnd,localOnly] {
+        auto result=RequestTaskbarMenu(taskMenu_.item,&taskMenu_.canceled,localOnly);
+        taskMenu_.documents=std::move(result.documents);
+        PostMessageW(host,taskMenuReady,result.shown,0);
+    })) {
         SetTimer(board_.hwnd,TaskMenuTimeout,850,nullptr);
-    } catch (const std::system_error&) {
+    } else {
         Menu(at,&dock_,index,true);
     }
     return true;

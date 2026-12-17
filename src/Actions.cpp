@@ -150,12 +150,16 @@ void App::StackDownloads(bool show) {
     Position(downloads_,model_.Downloads(stackCenter_),true);
     SetForegroundWindow(downloads_.hwnd);
     if (downloadWorker_.joinable()) return;
-    downloadWorker_=std::thread([this] {
+    if (!StartWorker(downloadWorker_,[this] {
         const auto hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-        pendingDownloads_=DesktopService::RecentDownloads();
+        try {pendingDownloads_=DesktopService::RecentDownloads();}
+        catch (const std::exception&) {pendingDownloads_.clear();}
         if (SUCCEEDED(hr)) CoUninitialize();
         PostMessageW(board_.hwnd,WM_APP+13,0,0);
-    });
+    })) {
+        model_.loadingDownloads=false;
+        Position(downloads_,model_.Downloads(stackCenter_),true);
+    }
 }
 void App::DownloadsReady() {
     if (!downloadWorker_.joinable()) return;
@@ -211,7 +215,7 @@ void App::ZoneName(int id) {
     input_.text=id?model_.zones.at(id).title:L"";
     input_.canceled=false;
     const auto screen=MonitorFromWindow(GetActiveWindow(),MONITOR_DEFAULTTOPRIMARY);
-    input_.worker=std::thread([this,screen,dark=palette_.dark] {
+    if (!StartWorker(input_.worker,[this,screen,dark=palette_.dark] {
         auto hr=OleInitialize(nullptr);
         ZoneNameView view(screen,dark);
         std::pair session{&input_,&view};
@@ -220,7 +224,7 @@ void App::ZoneName(int id) {
         if (code!=IDOK) input_.text.clear();
         if (SUCCEEDED(hr)) OleUninitialize();
         PostMessageW(board_.hwnd,WM_APP+11,0,0);
-    });
+    })) NotifyProblem(L"暂时无法打开分区命名框，请稍后重试。");
 }
 void App::AcceptZoneName() {
     if (!input_.worker.joinable() || input_.dialog) return;

@@ -590,6 +590,20 @@ struct PanelTest {
         });
         for (const auto& w:items) DestroyWindow(w.handle);
     }
+    void workers() {
+        struct Busy {
+            Busy()=default;
+            Busy(Busy&&) {throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));}
+            void operator()() const {}
+        };
+        std::thread worker;
+        verify(!App::StartWorker(worker,Busy{}) && !worker.joinable());
+        int result{};
+        verify(App::StartWorker(worker,[&]{result=1;}));
+        const auto replaced=App::StartWorker(worker,[&]{result=2;});
+        worker.join();
+        verify(!replaced && result==1);
+    }
     void startupScan() {
         app.settings_=settings.path.wstring();
         app.started_=Clock::now();
@@ -1303,6 +1317,7 @@ int wmain(int argc,wchar_t** argv) {
         if (names) PanelTest{}.zoneName();
         else {
             PanelTest{}.firstOpen();
+            PanelTest{}.workers();
             PanelTest{}.startupScan();
             PanelTest{}.startupChecks();
             PanelTest{}.appMenu();

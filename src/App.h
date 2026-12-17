@@ -17,6 +17,8 @@
 #include "Services/BarSpace.h"
 #include "Services/UpdateService.h"
 #include <thread>
+#include <system_error>
+#include <utility>
 #include <atomic>
 #include <optional>
 #include <commctrl.h>
@@ -66,6 +68,14 @@ public:
     ~App();
 
 private:
+    // 登录时多个模块几乎同时读取系统资源。线程不足只影响这次请求，保留桌面交互。
+    static bool StartWorker(std::thread& worker,auto task) {
+        if (worker.joinable()) return false;
+        try {worker=std::thread(std::move(task));}
+        catch (const std::system_error&) {return false;}
+        catch (const std::bad_alloc&) {return false;}
+        return true;
+    }
     enum TimerId: UINT_PTR {
         WindowsRefresh=1,FileRefresh,RailLeave,TipDelay,DisplayRefresh,RestoreCheck,
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
