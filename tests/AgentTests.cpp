@@ -212,6 +212,10 @@ void offline(const fs::path& root) {
     check((std::ofstream(sample)<<"sample").good());
     const auto list=run(Op::AgentList);
     check(list.GetNamedObject(L"desktop").GetNamedArray(L"files").Size()==1);
+    const auto file=list.GetNamedObject(L"desktop").GetNamedArray(L"files").GetObjectAt(0);
+    check(file.GetNamedNumber(L"sizeBytes")==6 && file.GetNamedString(L"modifiedUtc").size()==24);
+    check(std::wstring_view(file.GetNamedString(L"createdUtc")).ends_with(L"Z"));
+    check(!run(Op::List).GetNamedArray(L"files").GetObjectAt(0).HasKey(L"sizeBytes"));
     auto plan=JsonObject::Parse(LR"({"version":1,"settings":{"dockZoom":150},"desktop":{"zones":[{"name":"交付","items":[]}]}})");
     plan.SetNamedValue(L"ifRevision",list.GetNamedValue(L"revision"));
     plan.GetNamedObject(L"desktop").GetNamedArray(L"zones").GetObjectAt(0).GetNamedArray(L"items").Append(Text(sample.wstring()));

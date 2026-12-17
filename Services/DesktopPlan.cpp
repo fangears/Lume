@@ -62,6 +62,18 @@ std::wstring ZoneRevision(const Model& m) {
 }
 
 namespace {
+// 桌面枚举已取得这些值。用协调世界时给出日期，避免按本地语言解析或丢失时区。
+void appendTime(std::wstring& result,std::uint64_t ticks) {
+    FILETIME file{DWORD(ticks),DWORD(ticks>>32)};
+    SYSTEMTIME date{};
+    if (!ticks || !FileTimeToSystemTime(&file,&date)) {result+=L"null";return;}
+    wchar_t value[36]{};
+    swprintf_s(value,L"\"%04u-%02u-%02uT%02u:%02u:%02u.%03uZ\"",
+        unsigned(date.wYear),unsigned(date.wMonth),unsigned(date.wDay),
+        unsigned(date.wHour),unsigned(date.wMinute),unsigned(date.wSecond),unsigned(date.wMilliseconds));
+    result+=value;
+}
+
 // 原桌面命令只在 zones 列出可用分区。完整接口把暂停和合并的分区也列在同一数组中。
 std::wstring snapshot(const Model& m,const Operation* legacy=nullptr) {
     JsonObject response;
@@ -118,6 +130,14 @@ std::wstring snapshot(const Model& m,const Operation* legacy=nullptr) {
         result+=text(f.name).Stringify();
         result+=L",\"category\":";
         result+=text(f.category).Stringify();
+        if (!legacy) {
+            result+=L",\"sizeBytes\":";
+            result+=std::to_wstring(f.size);
+            result+=L",\"createdUtc\":";
+            appendTime(result,f.created);
+            result+=L",\"modifiedUtc\":";
+            appendTime(result,f.modified);
+        }
         result+=L",\"zone\":";
         result+=std::to_wstring(targets[i].id);
         result+=L",\"position\":";

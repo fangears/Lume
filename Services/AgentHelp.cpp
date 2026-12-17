@@ -41,6 +41,7 @@ Result Help() {
         },
         "shortcuts": "修饰键 Ctrl（控制键）、Alt（交替键）、Shift（上档键），用 + 连接。主键可为字母、数字、方向键、PageUp、PageDown、Home、End、Insert、Space、F1 至 F24 或 VK 加十进制虚拟键码。沿用设置页的冲突与保留键检查。",
         "desktop": {
+            "files": "只读。每项含 path 完整路径、name 原名、category 原始类型、zone 所在分区、assignedZone 手动分区、position 排序位置、sizeBytes 文件字节数、createdUtc 和 modifiedUtc 创建及修改时间。时间以 UTC（协调世界时）表示，目录大小不含子目录内容。",
             "showZones": "显示桌面分区。", "autoZones": "按类型自动归类。",
             "zoneStyle": ["frosted","light","dark"], "zoneCounts": "显示数量。",
             "arrange": "true 恢复自动排列。", "foldAll": "布尔值，统一折叠或展开。每个分区的单项设置优先。",
