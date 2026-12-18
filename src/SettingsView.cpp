@@ -69,9 +69,10 @@ struct UpdateCard {
 };
 
 // 按实际显示字体折行。特别长的路径可纵向滚动查看，复制时仍是一条完整命令。
-std::vector<std::wstring> commandLines(std::wstring_view line,int span,int dpi) {
+std::vector<std::wstring> commandLines(std::wstring_view line,int span,int dpi,FontCache* shared) {
     std::vector<std::wstring> lines;
-    FontCache fonts;
+    std::optional<FontCache> local;
+    auto& fonts=shared?*shared:local.emplace();
     HDC dc=CreateCompatibleDC(nullptr);
     const auto old=dc?SelectObject(dc,fonts.Get(MulDiv(13,dpi,96),false,false,false)):nullptr;
     while (!line.empty()) {
@@ -106,7 +107,7 @@ struct AgentCard {
 };
 }
 
-void SettingsView::Arrange(const Model& m,int w,int h,int dpi) {
+void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) {
     // 下载进度只影响绘制。避免重建相同的控件，也不打断用户按住的取消按钮。
     if (page==Page::Updates && width==w && height==h && rows.size()>=navCount && rows[int(page)].checked &&
         lastPhase_==UpdatePhase::Downloading && update.phase==lastPhase_ &&
@@ -273,7 +274,13 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi) {
         row(Option::Manage,L"管理桌面分区",{},false);
         row(Option::NewZone,L"新建分区",{},false,m.zones.size()<64);
     } else if (page==Page::Agent) {
-        agentLines=commandLines(agent.command,span-60,dpi);
+        const int lineSpan=span-60;
+        if (agentLineCommand_!=agent.command || agentLineSpan_!=lineSpan || agentLineDpi_!=dpi) {
+            agentLines=commandLines(agent.command,lineSpan,dpi,fonts);
+            agentLineCommand_=agent.command;
+            agentLineSpan_=lineSpan;
+            agentLineDpi_=dpi;
+        }
         const int lines=static_cast<int>(agentLines.size());
         const int info=span>=500?128:164;
         const int cardHeight=AgentCard(hero,lines).height;
@@ -618,8 +625,10 @@ struct Pencil {
         GraphicsPath path;
         shape(path,area,15);
         g.SetClip(&path,CombineModeIntersect);
-        constexpr DWORD start[]={0xff286ac9,0xff6656bf,0xff087980,0xff23427a,0xff4e4bb1},
-                        end[]={0xff54daca,0xffd3a2eb,0xff78dab0,0xff26b4a7,0xff3eb6cf};
+        constexpr DWORD start[]={0xff286ac9,0xff6656bf,0xff087980,0xff23427a,0xff4e4bb1,0xff3a5a8c},
+                        end[]={0xff54daca,0xffd3a2eb,0xff78dab0,0xff26b4a7,0xff3eb6cf,0xff6ea8c9};
+        static_assert(std::size(start)==SettingsView::pageCount && std::size(end)==SettingsView::pageCount);
+        if (s<0 || s>=SettingsView::pageCount) {g.Restore(state);return;}
         LinearGradientBrush sky(Point(area.x-1,area.y-1),Point(area.right()+1,area.bottom()+1),Color(start[s]),Color(end[s]));
         g.FillPath(&sky,&path);
         auto wave=[&](int offset,DWORD color) {

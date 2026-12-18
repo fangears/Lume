@@ -130,7 +130,7 @@ void App::RefreshSettings() {
     GetClientRect(settingsWindow_,&client);
     if (v.page==SettingsView::Page::Agent && v.agent.command.empty())
         v.agent.command=SettingsAgent::HelpCommand(SettingsAgent::ProgramPath());
-    v.Arrange(model_,MulDiv(client.right,96,dpi),MulDiv(client.bottom,96,dpi),dpi);
+    v.Arrange(model_,MulDiv(client.right,96,dpi),MulDiv(client.bottom,96,dpi),dpi,&fonts_);
     InvalidateRect(settingsWindow_,nullptr,FALSE);
 }
 
@@ -156,14 +156,9 @@ void App::UpdateChanged() {
                     !IsIconic(settingsWindow_) && GetForegroundWindow()==settingsWindow_;
     const bool busy=input_.worker.joinable() || drag_.source || menuOpen_ || updatePrompt_;
     if (event==Event::Notify && !here && !fullScreen_) {
-        NOTIFYICONDATAW data{sizeof(data)};
-        data.hWnd=board_.hwnd;
-        data.uID=1;
-        data.uFlags=NIF_INFO|NIF_REALTIME;
-        data.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME;
-        wcscpy_s(data.szInfoTitle,(L"微光桌面 "+updates_.Status().version+L" 已发布").c_str());
-        wcscpy_s(data.szInfo,L"点此打开「启动与更新」，查看版本说明或更新。");
-        Shell_NotifyIconW(NIM_MODIFY,&data);
+        const auto title=L"微光桌面 "+updates_.Status().version+L" 已发布";
+        NotifyBalloon(board_.hwnd,title.c_str(),L"点此打开「启动与更新」，查看版本说明或更新。",
+                      NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME,NIF_REALTIME);
     }
     if (event==Event::Downloaded && here && !busy) updates_.Apply();
     if (event==Event::Restart) {

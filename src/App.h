@@ -1,4 +1,5 @@
 #pragma once
+#include "Messages.h"
 #include "Paint.h"
 #include "TaskMenu.h"
 #include "Motion.h"
@@ -24,16 +25,14 @@
 #include <atomic>
 #include <optional>
 #include <commctrl.h>
+#include <shellapi.h>
 
 namespace lume {
 inline constexpr wchar_t mainClass[]=L"Lume.Desktop.Board.1";
-inline constexpr UINT openBoard=WM_APP+1,quit=WM_APP+2,openRail=WM_APP+3,spaceChanged=WM_APP+7,diagnose=WM_APP+10,downloadsReady=WM_APP+13,trayChanged=WM_APP+15;
-inline constexpr UINT setReserve=WM_APP+17;
-inline constexpr UINT pinIconsReady=WM_APP+19;
-inline constexpr UINT openSettings=WM_APP+20,taskMenuReady=WM_APP+23;
-inline constexpr UINT touchpadEvent=WM_APP+26;
-inline constexpr UINT tabsReady=WM_APP+28;
-inline constexpr UINT agentConfirm=WM_APP+30;
+static_assert(UpdateService::changed==updateChanged);
+static_assert(missionDone==WM_APP+24);
+static_assert(previewPicked==WM_APP+27);
+static_assert(FrameClock::Pulse==WM_APP+50);
 
 class App;
 struct Surface {
@@ -70,6 +69,8 @@ public:
     enum class Startup { Normal,Settings,Updates,UpdateFailed };
     int Run(bool quiet,bool profile,Clock::time_point started,Startup startup=Startup::Normal);
     ~App();
+    static void NotifyBalloon(HWND board,const wchar_t* title,const wchar_t* message,
+                              DWORD infoFlags=NIIF_WARNING,UINT extraFlags=0);
 
 private:
     // 登录时多个模块几乎同时读取系统资源。线程不足只影响这次请求，保留桌面交互。
@@ -246,7 +247,7 @@ private:
         if (closing_ || menuOpen_ || drag_.source) return;
         if (filesWaiting_ && !mission_.Active()) {
             filesWaiting_=false;
-            PostMessageW(board_.hwnd,WM_APP+5,0,0);
+            PostMessageW(board_.hwnd,filesReady,0,0);
         }
         if (downloadsWaiting_) {
             downloadsWaiting_=false;
@@ -262,6 +263,22 @@ private:
             PostMessageW(board_.hwnd,agentConfirm,0,0);
         }
     }
+    struct ModalScope {
+        App& app;
+        bool active{};
+        explicit ModalScope(App& owner):app(owner),active(!owner.menuOpen_) {
+            if (active) app.menuOpen_=true;
+        }
+        ~ModalScope() { End(); }
+        void End() {
+            if (!active) return;
+            active=false;
+            app.menuOpen_=false;
+            app.FlushDeferred();
+        }
+        ModalScope(const ModalScope&)=delete;
+        ModalScope& operator=(const ModalScope&)=delete;
+    };
     ULONGLONG refreshDue_{};
     Clock::time_point started_;
     double firstPaint_{},initMs_{},shellMs_{},renderMs_{},readyMs_{};

@@ -6,6 +6,9 @@ function Publish-LumeFiles {
     $manifest = Join-Path $Directory 'SHA256SUMS.txt'
     $previous = @()
     if ($Managed -and (Test-Path -LiteralPath $manifest -PathType Leaf)) {
+        if ((Get-Item -LiteralPath $manifest -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "发布清单为链接文件，停止读取 $manifest"
+        }
         # 上一次生成的清单限定了可清理的文件名和内容。保留改动过的文件及其他输出。
         foreach ($line in (Get-Content -LiteralPath $manifest)) {
             if ($line -cnotmatch '^([0-9a-fA-F]{64})  (Lume-[0-9]+\.[0-9]+\.[0-9]+-(?:Portable|Setup)-x64\.exe)$') { continue }
@@ -35,8 +38,12 @@ function Publish-LumeFiles {
             $published += $targets[$i]
         }
     } catch {
-        foreach ($path in $published) { Remove-Item -LiteralPath $path -Force }
-        foreach ($path in $backups.Keys) { Move-Item -LiteralPath $backups[$path] -Destination $path }
+        foreach ($path in $published) {
+            try { Remove-Item -LiteralPath $path -Force } catch {}
+        }
+        foreach ($path in $backups.Keys) {
+            try { Move-Item -LiteralPath $backups[$path] -Destination $path } catch {}
+        }
         throw
     }
     foreach ($path in $backups.Values) { Remove-Item -LiteralPath $path -Force }

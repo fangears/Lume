@@ -197,7 +197,7 @@ struct PanelTest {
                     verify(false,loc);
                 }
                 MSG msg{};
-                while (PeekMessageW(&msg,app.board_.hwnd,WM_APP+11,WM_APP+11,PM_REMOVE)) DispatchMessageW(&msg);
+                while (PeekMessageW(&msg,app.board_.hwnd,nameDone,nameDone,PM_REMOVE)) DispatchMessageW(&msg);
                 Sleep(5);
             }
         };

@@ -1,14 +1,29 @@
 name: Windows build
 
 on:
+  push:
+    branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and run unit tests
+        shell: pwsh
+        run: ./build.ps1
+
   package:
-    if: github.repository == 'fangears/Lume' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'fangears/Lume' && github.ref == 'refs/heads/main'
     runs-on: windows-2022
     timeout-minutes: 30
     steps:

@@ -58,6 +58,7 @@ Var OldVersion
 Var OldSize
 Var InstalledSize
 Var MadeLink
+Var MadeDir
 
 !macro Fail CODE TEXT
     MessageBox MB_ICONSTOP|MB_OK "${TEXT}" /SD IDOK
@@ -176,11 +177,23 @@ FunctionEnd
 !macroend
 
 !macro CheckWritable
-    ; 不关闭正在运行的实例，也不在重启时安排删除。
+    ; 不关闭正在运行的实例，也不在重启时安排删除。静默更新时短暂重试以避开杀毒软件瞬时占用。
     ${If} ${FileExists} "$INSTDIR\Lume.exe"
-        System::Call 'kernel32::CreateFileW(w "$INSTDIR\Lume.exe", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p.r0'
-        StrCmp $0 -1 busy
-        System::Call 'kernel32::CloseHandle(p r0)'
+        StrCpy $R9 1
+        IfSilent 0 +2
+        StrCpy $R9 15
+        ${Do}
+            System::Call 'kernel32::CreateFileW(w "$INSTDIR\Lume.exe", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p.r0'
+            ${If} $0 != -1
+                System::Call 'kernel32::CloseHandle(p r0)'
+                ${ExitDo}
+            ${EndIf}
+            IntOp $R9 $R9 - 1
+            ${If} $R9 <= 0
+                Goto busy
+            ${EndIf}
+            Sleep 100
+        ${Loop}
     ${EndIf}
 !macroend
 
@@ -214,6 +227,16 @@ Section "安装"
 
     ; 先完整写入同一卷的暂存目录，更新失败时可将原文件原位还原。
     ClearErrors
+    StrCpy $MadeDir 0
+    System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i.r0'
+    ${If} $0 == -1
+        StrCpy $MadeDir 1
+    ${Else}
+        IntOp $1 $0 & 0x400
+        ${If} $1 != 0
+            Goto foreign
+        ${EndIf}
+    ${EndIf}
     CreateDirectory "$INSTDIR"
     IfErrors busy
     GetTempFileName $Stage "$INSTDIR"
@@ -299,7 +322,14 @@ cleanup:
     Delete "$Stage\LICENSE"
     Delete "$Stage\NOTICE"
     Delete "$Stage\Uninstall.exe"
+    Delete "$Stage\old-Lume.exe"
+    Delete "$Stage\old-LICENSE"
+    Delete "$Stage\old-NOTICE"
+    Delete "$Stage\old-Uninstall.exe"
     RMDir "$Stage"
+    ${If} $MadeDir == 1
+        RMDir "$INSTDIR"
+    ${EndIf}
 busy:
     !insertmacro Fail 13 "无法安装。请先退出微光，确认当前用户可以写入安装目录，再重新运行安装程序。"
 foreign:
@@ -307,20 +337,28 @@ foreign:
 done:
 SectionEnd
 
-!macro RemoveOwned PATH NAME
-    ${If} ${FileExists} "${PATH}"
-        StrCpy $0 "${PATH}"
+!macro StageOwned NAME REGNAME
+    ${If} ${FileExists} "$INSTDIR\${NAME}"
+        StrCpy $0 "$INSTDIR\${NAME}"
         Call un.Digest
-        StrCmp $0 "" busy
-        ReadRegStr $1 HKCU "${KEY}" "File.${NAME}"
+        StrCmp $0 "" unrollback
+        ReadRegStr $1 HKCU "${KEY}" "File.${REGNAME}"
         ${If} $0 == $1
-            Delete "${PATH}"
-            IfErrors busy
+            ClearErrors
+            Rename "$INSTDIR\${NAME}" "$Stage\${NAME}"
+            IfErrors unrollback
         ${EndIf}
     ${EndIf}
 !macroend
 
+!macro RestoreOwned NAME
+    ${If} ${FileExists} "$Stage\${NAME}"
+        Rename "$Stage\${NAME}" "$INSTDIR\${NAME}"
+    ${EndIf}
+!macroend
+
 ; 仅卸载时处理。和应用一样核对原始字符串类型、字节数及完整命令，保留其他副本的同名值。
+; 路径部分忽略大小写，命令参数（" --quiet"）严格区分大小写。
 Function un.RemoveAutoStart
     StrCpy $0 '"$INSTDIR\Lume.exe" --quiet'
     StrLen $1 $0
@@ -339,8 +377,11 @@ Function un.RemoveAutoStart
     StrCmp $4 0 0 release
     StrCmp $6 1 0 release
     StrCmp $7 $2 0 release
-    System::Call 'kernel32::CompareStringOrdinal(w r0, i r1, p r5, i r1, i 0) i.r4'
+    System::Call 'kernel32::CompareStringOrdinal(w r0, i r1, p r5, i r1, i 1) i.r4'
     StrCmp $4 2 0 release
+    System::Call 'kernel32::lstrcpynW(w .r8, p r5, i r1)'
+    StrCpy $9 $8 "" -8
+    StrCmpS $9 " --quiet" 0 release
     System::Call 'advapi32::RegDeleteValueW(p r3, w "${RUNVALUE}") i.r4'
 release:
     System::Free $5
@@ -352,16 +393,43 @@ FunctionEnd
 Section "Uninstall"
     SetOutPath "$TEMP"
     !insertmacro CheckWritable
-    !insertmacro RemoveOwned "$INSTDIR\Lume.exe" "Lume"
-    !insertmacro RemoveOwned "$INSTDIR\LICENSE" "License"
-    !insertmacro RemoveOwned "$INSTDIR\NOTICE" "Notice"
-    !insertmacro RemoveOwned "${LINK}" "Shortcut"
-    !insertmacro RemoveOwned "$INSTDIR\Uninstall.exe" "Uninstall"
+    ClearErrors
+    GetTempFileName $Stage "$INSTDIR"
+    IfErrors busy
+    Delete "$Stage"
+    CreateDirectory "$Stage"
+    IfErrors busy
+    !insertmacro StageOwned "Lume.exe" "Lume"
+    !insertmacro StageOwned "LICENSE" "License"
+    !insertmacro StageOwned "NOTICE" "Notice"
+    !insertmacro StageOwned "Uninstall.exe" "Uninstall"
+    ${If} ${FileExists} "${LINK}"
+        StrCpy $0 "${LINK}"
+        Call un.Digest
+        StrCmp $0 "" unrollback
+        ReadRegStr $1 HKCU "${KEY}" "File.Shortcut"
+        ${If} $0 == $1
+            ClearErrors
+            Delete "${LINK}"
+            IfErrors unrollback
+        ${EndIf}
+    ${EndIf}
     Call un.RemoveAutoStart
     DeleteRegKey HKCU "${KEY}"
+    Delete "$Stage\Lume.exe"
+    Delete "$Stage\LICENSE"
+    Delete "$Stage\NOTICE"
+    Delete "$Stage\Uninstall.exe"
+    RMDir "$Stage"
     RMDir "$INSTDIR"
     SetErrorLevel 0
     Goto done
+unrollback:
+    !insertmacro RestoreOwned "Uninstall.exe"
+    !insertmacro RestoreOwned "NOTICE"
+    !insertmacro RestoreOwned "LICENSE"
+    !insertmacro RestoreOwned "Lume.exe"
+    RMDir "$Stage"
 busy:
     !insertmacro Fail 13 "无法移除正在使用的文件，请先退出微光再卸载。"
 done:

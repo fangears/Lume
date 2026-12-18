@@ -3,9 +3,6 @@
 #include <cstdlib>
 
 namespace lume {
-namespace {
-constexpr UINT filesReady=WM_APP+5;
-}
 App::CardTarget App::PickCard(const Surface& s,POINT client) const {
     if (switchingSpace_ || s.view!=View::Rail || s.layout.collapsed) return {};
     const auto index=s.strip.Target(client,model_);

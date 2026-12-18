@@ -108,6 +108,10 @@ function Test-LumePackage {
             Assert-LumeTest ($metadata.ProductName -ceq 'Lume' -and $metadata.ProductVersion -ceq $version -and
                 $metadata.FileVersion -ceq $version) '程序和安装包的产品名称与版本必须一致。'
         }
+        $portableInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($portable)
+        Assert-LumeTest ($portableInfo.FileDescription -ceq 'Lume Desktop') '主程序文件说明必须为 Lume Desktop。'
+        $setupInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($setup)
+        Assert-LumeTest ($setupInfo.FileDescription -ceq '微光桌面安装程序') '安装程序文件说明必须为 微光桌面安装程序。'
         $binary = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($setup))
         Assert-LumeTest ($binary -match '<requestedExecutionLevel\s+level="asInvoker"') '安装程序请求了额外权限。'
         Copy-Item -LiteralPath $portable -Destination $legacy
@@ -147,6 +151,12 @@ function Test-LumePackage {
         Confirm-LumeInstall $version $portable
         Assert-LumeTest ((Get-ItemPropertyValue -LiteralPath $runKey -Name $runName) -ceq $command) '重装改变了登录启动项。'
 
+        # 锁定后置文件验证卸载阶段回退，主程序、登记信息和暂存目录均不得受损。
+        $lock = [IO.File]::Open($installedNotice, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+        try { Invoke-LumeTestSetup $uninstall -Reject } finally { $lock.Dispose() }
+        Confirm-LumeInstall $version $portable
+        Assert-LumeTest (!(Get-ChildItem -LiteralPath $location -Directory -Force)) '卸载回退后残留暂存目录。'
+
         # 模拟用户以相同长度、相同时间戳替换同名文件。升级与卸载都不得覆盖。
         $bytes = [IO.File]::ReadAllBytes($installedNotice)
         $timestamp = [IO.File]::GetLastWriteTimeUtc($installedNotice)
@@ -164,6 +174,13 @@ function Test-LumePackage {
         Assert-LumeTest ([IO.File]::ReadAllText($keep) -eq $id) '卸载删除了个人文件。'
         Assert-LumeTest ((Get-LumeHash $installedNotice) -eq $changed) '卸载删除了同名个人文件。'
         Remove-Item -LiteralPath $keep, $installedNotice -Force
+        # 仅路径大小写不同仍属于本安装，卸载应准确清理。
+        $lowerCommand = '"' + $exe.ToLowerInvariant() + '" --quiet'
+        [void](New-ItemProperty -LiteralPath $runKey -Name $runName -PropertyType String -Value $lowerCommand -Force)
+        Invoke-LumeTestSetup $update
+        Invoke-LumeTestSetup $uninstall
+        Assert-LumeTest (!(Get-ItemProperty -LiteralPath $runKey).PSObject.Properties[$runName]) '卸载未清理路径大小写不同的本安装启动项。'
+
         # 便携版、同长度不同参数、附加参数和不同值类型均不属于本安装。仅操作独立测试键。
         foreach ($item in @(
             @{ Type = 'String'; Command = ('"' + $legacy + '" --quiet') },

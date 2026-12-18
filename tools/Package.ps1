@@ -13,14 +13,16 @@ if (!(Test-Path -LiteralPath $PayloadPath -PathType Leaf)) { throw '未找到待
 $payload = (Get-Item -LiteralPath $PayloadPath).FullName
 $managed = !$OutputDirectory
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $root 'dist\release' }
-$output = [IO.Directory]::CreateDirectory($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)).FullName
+$resolvedOutput = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 if ($managed) {
-    foreach ($dir in $output, (Split-Path -Parent $output)) {
-        if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    foreach ($dir in (Split-Path -Parent $resolvedOutput), $resolvedOutput) {
+        if ((Test-Path -LiteralPath $dir) -and
+            ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "默认发布目录包含链接，停止替换 $dir"
         }
     }
 }
+$output = [IO.Directory]::CreateDirectory($resolvedOutput).FullName
 $packaging = Join-Path $root 'packaging'
 $license = Join-Path $root 'LICENSE'
 $notice = Join-Path $root 'NOTICE'
@@ -48,6 +50,11 @@ function New-LumeSetup {
         [string]$Source, [string]$Version, [string]$Destination,
         [string]$TestDirectory, [string]$TestId
     )
+    foreach ($argPath in $Source, $Destination, $icon, $license, $notice, $TestDirectory) {
+        if ($argPath -and $argPath.Contains('$')) {
+            throw "打包路径不能包含 `$ 字符：$argPath"
+        }
+    }
     $files = Get-Item -LiteralPath $Source, $license, $notice
     $size = [Math]::Ceiling(($files | Measure-Object -Property Length -Sum).Sum / 1KB)
     $options = @('/NOCONFIG', '/WX', '/V2', '/INPUTCHARSET', 'UTF8', '/OUTPUTCHARSET', 'UTF8',
@@ -66,6 +73,7 @@ function New-LumeSetup {
 $compiler = Resolve-LumeCompiler
 $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($payload)
 if (!$info.FileVersion -or $info.FilePrivatePart -ne 0) { throw '主程序必须包含三段式文件版本号。' }
+if ($info.FileDescription -cne 'Lume Desktop') { throw '主程序文件说明必须为 Lume Desktop。' }
 $version = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart)"
 $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($payload))
 try {
@@ -99,6 +107,9 @@ try {
 } finally {
     foreach ($path in $portable, $setup, $checksums) {
         if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
+    }
+    foreach ($leftover in (Get-ChildItem -LiteralPath $stage -Filter 'previous-*' -File -Force -ErrorAction Ignore)) {
+        Remove-Item -LiteralPath $leftover.FullName -Force
     }
     if (!(Get-ChildItem -LiteralPath $stage -Force)) { [IO.Directory]::Delete($stage) }
 }

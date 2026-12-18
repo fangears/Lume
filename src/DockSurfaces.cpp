@@ -144,7 +144,7 @@ void App::RefreshGlass() {
         try {pendingBands_=GlassSource::Load(withStage?&pendingStage_:nullptr);}
         catch (...) {pendingBands_.clear();pendingStage_.clear();}
         if (SUCCEEDED(hr)) CoUninitialize();
-        PostMessageW(board_.hwnd,WM_APP+14,0,0);
+        PostMessageW(board_.hwnd,glassReady,0,0);
     });
 }
 

@@ -13,7 +13,6 @@
 
 namespace lume {
 namespace {
-constexpr UINT filesReady=WM_APP+5,showNameInput=WM_APP+21;
 
 bool tryLaunch(HWND hwnd,const wchar_t* path) {
     SHELLEXECUTEINFOW info{};
@@ -25,16 +24,8 @@ bool tryLaunch(HWND hwnd,const wchar_t* path) {
     return path && *path && ShellExecuteExW(&info);
 }
 void launch(HWND hwnd, const std::wstring& path) {
-    if (!tryLaunch(hwnd,path.c_str())) {
-        NOTIFYICONDATAW data{sizeof(data)};
-        data.hWnd = hwnd;
-        data.uID = 1;
-        data.uFlags = NIF_INFO;
-        data.dwInfoFlags = NIIF_WARNING;
-        wcscpy_s(data.szInfoTitle,L"无法打开此项目");
-        wcscpy_s(data.szInfo,L"请检查文件位置或默认打开方式。");
-        Shell_NotifyIconW(NIM_MODIFY,&data);
-    }
+    if (!tryLaunch(hwnd,path.c_str()))
+        App::NotifyBalloon(hwnd,L"无法打开此项目",L"请检查文件位置或默认打开方式。");
 }
 void folder(HWND hwnd,REFKNOWNFOLDERID id) {
     PWSTR path{};
@@ -162,7 +153,7 @@ void App::StackDownloads(bool show) {
         try {pendingDownloads_=DesktopService::RecentDownloads();}
         catch (const std::exception&) {pendingDownloads_.clear();}
         if (SUCCEEDED(hr)) CoUninitialize();
-        PostMessageW(board_.hwnd,WM_APP+13,0,0);
+        PostMessageW(board_.hwnd,downloadsReady,0,0);
     })) {
         model_.loadingDownloads=false;
         Position(downloads_,model_.Downloads(stackCenter_),true);
@@ -234,7 +225,7 @@ void App::ZoneName(int id) {
         if (code!=IDOK) input_.text.clear();
         if (SUCCEEDED(hr)) OleUninitialize();
         input_.finished=true;
-        PostMessageW(board_.hwnd,WM_APP+11,0,0);
+        PostMessageW(board_.hwnd,nameDone,0,0);
     })) NotifyProblem(L"暂时无法打开分区命名框，请稍后重试。");
 }
 void App::FileName(Surface& surface,const Button& b) {
@@ -257,7 +248,7 @@ void App::FileName(Surface& surface,const Button& b) {
         input_.text=RenameZoneFile(owner,input_.file,label,dpi,input_.canceled,&input_.dialog);
         if (SUCCEEDED(hr)) OleUninitialize();
         input_.finished=true;
-        PostMessageW(board_.hwnd,WM_APP+11,0,0);
+        PostMessageW(board_.hwnd,nameDone,0,0);
     })) {
         input_.file.clear();
         NotifyProblem(L"暂时无法编辑文件名，请稍后重试。");
@@ -462,15 +453,16 @@ bool App::FileMenu(Surface& s,const Button& b,POINT at) {
     const HWND host=s.hwnd;
     const int zone=s.layout.zone;
     const auto before=GetForegroundWindow();
-    menuOpen_=true;
-    SetHot(s,-1);
-    model_.selectedFile=path;
-    InvalidateRect(host,nullptr,FALSE);
-    SetForegroundWindow(host);
-    const auto result=ShowFileContextMenu(host,path,at);
-    menuOpen_=false;
+    FileMenuResult result=FileMenuResult::Unavailable;
+    {
+        ModalScope modal{*this};
+        SetHot(s,-1);
+        model_.selectedFile=path;
+        InvalidateRect(host,nullptr,FALSE);
+        SetForegroundWindow(host);
+        result=ShowFileContextMenu(host,path,at);
+    }
     if (closing_) return true;
-    FlushDeferred();
     const auto current=zones_.find(zone);
     if (current==zones_.end() || current->second->hwnd!=host || !IsWindow(host)) return true;
     PostMessageW(host,WM_NULL,0,0);
@@ -587,25 +579,26 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         at.y=std::min<LONG>(at.y,dockBounds_.top-MulDiv(5,dpi_,96));
     } else populate(populate,root,entries);
     const HWND sourceHwnd=source?source->hwnd:nullptr;
-    menuOpen_=true;
-    if (source) SetHot(*source,-1);
     HWND host=active_?board_.hwnd:sourceHwnd?sourceHwnd:dock_.hwnd;
     const auto before=GetForegroundWindow();
     const bool barSettings=source==&bar_ && b.action==Action::None;
     // 已打开的面板可直接承载菜单，取消时仍能使用键盘或点外部关闭。
     if (barSettings && before && (before==control_.hwnd || before==calendar_.hwnd ||
         before==trayPanel_.hwnd || before==downloads_.hwnd)) host=before;
-    SetForegroundWindow(host);
-    const UINT alignment=taskMenu?TPM_CENTERALIGN|TPM_BOTTOMALIGN:TPM_LEFTALIGN;
-    const UINT choice=TrackPopupMenu(root,TPM_RETURNCMD|TPM_RIGHTBUTTON|alignment,at.x,at.y,0,host,nullptr);
-    taskStyle_=nullptr;
-    DestroyMenu(root);
-    if (background) DeleteObject(background);
-    PostMessageW(host,WM_NULL,0,0);
-    menuOpen_=false;
+    UINT choice{};
+    {
+        ModalScope modal{*this};
+        if (source) SetHot(*source,-1);
+        SetForegroundWindow(host);
+        const UINT alignment=taskMenu?TPM_CENTERALIGN|TPM_BOTTOMALIGN:TPM_LEFTALIGN;
+        choice=TrackPopupMenu(root,TPM_RETURNCMD|TPM_RIGHTBUTTON|alignment,at.x,at.y,0,host,nullptr);
+        taskStyle_=nullptr;
+        DestroyMenu(root);
+        if (background) DeleteObject(background);
+        PostMessageW(host,WM_NULL,0,0);
+    }
     if (closing_) return;
     source=FindSurface(sourceHwnd);
-    FlushDeferred();
     EachRail([&](Surface& s){if (s.strip.open) SetTimer(s.hwnd,RailLeave,850,nullptr);});
     if (source && source->view==View::Dock) AimDock(*source);
     const bool canceled=!choice || choice>=commands.size();
@@ -635,10 +628,11 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         break;
     }
     case C::EndTask: {
-        menuOpen_=true;
-        const bool ok=menu::EndTask(host,app);
-        menuOpen_=false;
-        FlushDeferred();
+        bool ok=false;
+        {
+            ModalScope modal{*this};
+            ok=menu::EndTask(host,app);
+        }
         if (!closing_ && !ok) NotifyProblem(L"无法安全结束此任务。请通过系统任务管理器检查。");
         break;
     }
@@ -929,16 +923,8 @@ void App::Fire(Surface& s,Button button) {
         if (model_.Pinned(i)) {
             if (active_) Board(false);
             if (const int window=model_.DockWindow(i);window>=0) SwitchTo(s,window,button.box);
-            else if (auto target=model_.pins[i].target;!target.Launch(s.hwnd)) {
-                NOTIFYICONDATAW data{sizeof(data)};
-                data.hWnd=board_.hwnd;
-                data.uID=1;
-                data.uFlags=NIF_INFO;
-                data.dwInfoFlags=NIIF_WARNING;
-                wcscpy_s(data.szInfoTitle,L"未能打开常驻应用");
-                wcscpy_s(data.szInfo,L"请检查应用是否仍已安装。可以右击图标取消常驻，再重新拖入。");
-                Shell_NotifyIconW(NIM_MODIFY,&data);
-            }
+            else if (auto target=model_.pins[i].target;!target.Launch(s.hwnd))
+                NotifyBalloon(board_.hwnd,L"未能打开常驻应用",L"请检查应用是否仍已安装。可以右击图标取消常驻，再重新拖入。");
         }
         break;
     case Action::Rail:

@@ -10,15 +10,12 @@
 #include <shlobj.h>
 #include <algorithm>
 #include <cstdio>
+#include <fcntl.h>
+#include <io.h>
 #include <utility>
 
 namespace lume {
 namespace {
-constexpr UINT filesChanged=WM_APP+4, filesReady=WM_APP+5, tray=WM_APP+6;
-constexpr UINT barChanged=WM_APP+8,trayInvalidated=WM_APP+16;
-constexpr UINT barShown=WM_APP+18;
-constexpr UINT windowIconsReady=WM_APP+25;
-constexpr UINT statusChanged=WM_APP+29;
 // 首帧后的 1.2、3.6、9 秒。给系统外壳和其他桌面工具留出交接时间，不常驻轮询。
 constexpr UINT startupSideDelays[]{1200,2400,5400};
 constexpr UINT startupScanDelays[]{400,1200,3000};
@@ -214,7 +211,7 @@ void App::AddTrayIcon() {
     data.uID=1;
     data.uFlags=NIF_ICON|NIF_TIP|NIF_MESSAGE;
     data.hIcon=logo_;
-    data.uCallbackMessage=tray;
+    data.uCallbackMessage=trayCallback;
     wcscpy_s(data.szTip,model_.shortcut ? L"Lume · 桌面分区  (Ctrl + Alt + D)" : L"Lume · 桌面分区");
     Shell_NotifyIconW(NIM_ADD,&data);
 }
@@ -261,15 +258,20 @@ void App::SyncDesktop() {
     }
 }
 
-void App::NotifyProblem(const wchar_t* message) {
+void App::NotifyBalloon(HWND board,const wchar_t* title,const wchar_t* message,DWORD infoFlags,UINT extraFlags) {
+    if (!board || !title || !message) return;
     NOTIFYICONDATAW data{sizeof(data)};
-    data.hWnd=board_.hwnd;
+    data.hWnd=board;
     data.uID=1;
-    data.uFlags=NIF_INFO;
-    data.dwInfoFlags=NIIF_WARNING;
-    wcscpy_s(data.szInfoTitle,preparing_==Preparing::Ready?L"微光桌面":L"微光 · 部分功能未启用");
+    data.uFlags=NIF_INFO|extraFlags;
+    data.dwInfoFlags=infoFlags;
+    wcsncpy_s(data.szInfoTitle,title,_TRUNCATE);
     wcsncpy_s(data.szInfo,message,_TRUNCATE);
     Shell_NotifyIconW(NIM_MODIFY,&data);
+}
+
+void App::NotifyProblem(const wchar_t* message) {
+    NotifyBalloon(board_.hwnd,preparing_==Preparing::Ready?L"微光桌面":L"微光 · 部分功能未启用",message);
     if (preparing_!=Preparing::Ready && launch_==Startup::Normal) launch_=Startup::Settings;
 }
 
@@ -1155,16 +1157,7 @@ void App::Changed(bool layout) {
 void App::Save() {
     if (!dirty_) return;
     if (model_.Save(settings_)) dirty_=false;
-    else if (!closing_) {
-        NOTIFYICONDATAW data{sizeof(data)};
-        data.hWnd=board_.hwnd;
-        data.uID=1;
-        data.uFlags=NIF_INFO;
-        data.dwInfoFlags=NIIF_WARNING;
-        wcscpy_s(data.szInfoTitle,L"未能保存桌面设置");
-        wcscpy_s(data.szInfo,L"请检查本地应用数据目录是否可写。");
-        Shell_NotifyIconW(NIM_MODIFY,&data);
-    }
+    else if (!closing_) NotifyBalloon(board_.hwnd,L"未能保存桌面设置",L"请检查本地应用数据目录是否可写。");
 }
 
 void App::ScheduleTray() {
@@ -1487,11 +1480,30 @@ void App::Benchmark(bool status) {
     UpdateWindow(board_.hwnd);
     for (auto& [id,s]:zones_) UpdateWindow(s->hwnd);
     if (!readyMs_) readyMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-    wchar_t path[MAX_PATH]{};
-    if (!GetTempPathW(MAX_PATH,path)) return;
-    std::wstring file=path+std::wstring(status?L"Lume-status-":L"Lume-profile-")+std::to_wstring(GetCurrentProcessId())+L".json";
-    FILE* output{};
-    if (!_wfopen_s(&output,file.c_str(),L"wb") && output) {
+    const DWORD needed=GetTempPathW(0,nullptr);
+    if (!needed) return;
+    std::wstring tempDir(needed,L'\0');
+    const DWORD written=GetTempPathW(needed,tempDir.data());
+    if (!written || written>=needed) return;
+    tempDir.resize(written);
+    if (!tempDir.empty() && tempDir.back()!=L'\\' && tempDir.back()!=L'/') tempDir.push_back(L'\\');
+    std::wstring file=tempDir+(status?L"Lume-status-":L"Lume-profile-")+std::to_wstring(GetCurrentProcessId())+L".json";
+    HANDLE handle=CreateFileW(file.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if (handle==INVALID_HANDLE_VALUE) return;
+    BY_HANDLE_FILE_INFORMATION fileInfo{};
+    LARGE_INTEGER zero{};
+    if (!GetFileInformationByHandle(handle,&fileInfo) ||
+        (fileInfo.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)) ||
+        !SetFilePointerEx(handle,zero,nullptr,FILE_BEGIN) || !SetEndOfFile(handle)) {
+        CloseHandle(handle);
+        return;
+    }
+    const int fd=_open_osfhandle(reinterpret_cast<intptr_t>(handle),_O_WRONLY|_O_BINARY);
+    if (fd==-1) {CloseHandle(handle); return;}
+    FILE* output=_fdopen(fd,"wb");
+    if (!output) {_close(fd); return;}
+    if (output) {
         MONITORINFO monitor{sizeof(monitor)};
         GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&monitor);
         RECT dock{};
@@ -1610,8 +1622,14 @@ LRESULT CALLBACK App::Procedure(HWND hwnd,UINT message,WPARAM w,LPARAM l) {
         s->hwnd=hwnd;
         SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(s));
     }
-    if (s && !s->app->closing_) return s->app->Dispatch(*s,message,w,l);
-    return DefWindowProcW(hwnd,message,w,l);
+    const LRESULT result=(s && !s->app->closing_)
+        ? s->app->Dispatch(*s,message,w,l)
+        : DefWindowProcW(hwnd,message,w,l);
+    if (message==WM_NCDESTROY) {
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);
+        if (s && s->hwnd==hwnd) s->hwnd=nullptr;
+    }
+    return result;
 }
 
 LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
@@ -2019,7 +2037,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         break;
     case pinIconsReady: PinIconsReady();return 0;
     case windowIconsReady: QueueRefresh();return 0;
-    case WM_APP+14:
+    case glassReady:
         if (!glassWorker_.joinable()) return 0;
         glassWorker_.join();
         if (palette_.transparent) {
@@ -2055,10 +2073,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         struct Reset {bool& busy;~Reset(){busy=false;}} reset{agentBusy_};
         if (auto task=std::exchange(agentEndTask_,{})) {
             if (task->Identity().Live()) {
-                menuOpen_=true;
+                ModalScope modal{*this};
                 menu::EndTask(board_.hwnd,*task);
-                menuOpen_=false;
-                FlushDeferred();
             }
         } else if (std::exchange(agentInstall_,false)) {
             OpenSettings(SettingsView::Page::Updates);
@@ -2129,8 +2145,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             else SetTimer(board_.hwnd,ShellRefresh,100,nullptr);
         }
         return 0;
-    case WM_APP+11: if (input_.finished) AcceptZoneName(); return 0;
-    case WM_APP+13: DownloadsReady(); return 0;
+    case nameDone: if (input_.finished) AcceptZoneName(); return 0;
+    case downloadsReady: DownloadsReady(); return 0;
     case spaceChanged: SetTimer(board_.hwnd,DesktopChanged,24,nullptr); return 0;
     case filesChanged:
         // 持续复制文件时以第一条通知为准，后续变化合并到同一批，不无限推迟。
@@ -2176,7 +2192,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (scanAgain_) {scanAgain_=false;ScanFiles();}
         return 0;
     }
-    case tray:
+    case trayCallback:
         if (preparing_!=Preparing::Ready) {launch_=Startup::Settings;return 0;}
         if (l==NIN_BALLOONUSERCLICK && updates_.Status().phase==UpdatePhase::Available)
             OpenSettings(SettingsView::Page::Updates);

@@ -52,7 +52,7 @@ struct SettingsView {
         focus=static_cast<int>(target);
         scroll=wheel=0;
     }
-    void Arrange(const Model&,int w,int h,int dpi=96);
+    void Arrange(const Model&,int w,int h,int dpi=96,FontCache* fonts=nullptr);
     int Hit(POINT client) const;
     bool Scroll(int amount);
     Box Scrollbar() const;
@@ -63,6 +63,8 @@ private:
     std::optional<bool> lastAutoStart_;
     bool lastAutoStartError_{};
     int logoSize_{};
+    std::wstring agentLineCommand_;
+    int agentLineSpan_{},agentLineDpi_{};
     std::unique_ptr<HICON__,decltype(&DestroyIcon)> logo_{nullptr,DestroyIcon};
 };
 } // namespace lume

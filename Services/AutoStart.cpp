@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <cstring>
+#include <cwchar>
 #include <string>
 
 namespace lume {
@@ -30,8 +31,13 @@ std::optional<bool> Read(HKEY key,const std::wstring& command) {
     const auto result=RegQueryValueExW(key,valueName,nullptr,&type,reinterpret_cast<BYTE*>(text),&size);
     if (result==ERROR_FILE_NOT_FOUND) return false;
     // 同名值可能属于另一份便携版，也可能夹带额外参数。核对原始类型、长度与终止符。
+    // 路径部分按 Windows 文件系统规则忽略大小写，命令参数（" --quiet"）仍严格区分大小写。
+    constexpr size_t suffixLen=8; // " --quiet"
     if (result!=ERROR_SUCCESS || type!=REG_SZ || size!=(command.size()+1)*sizeof(wchar_t) ||
-        std::memcmp(text,command.c_str(),size)!=0) return {};
+        text[command.size()]!=L'\0' || command.size()<=suffixLen) return {};
+    const auto pathLen=static_cast<int>(command.size()-suffixLen);
+    if (CompareStringOrdinal(text,pathLen,command.c_str(),pathLen,TRUE)!=CSTR_EQUAL) return {};
+    if (std::wmemcmp(text+pathLen,command.c_str()+pathLen,suffixLen)!=0) return {};
     return true;
 }
 } // namespace

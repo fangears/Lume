@@ -338,8 +338,11 @@ LRESULT CALLBACK MissionControl::Session::Screen::Procedure(HWND window,UINT msg
         s=static_cast<Screen*>(reinterpret_cast<CREATESTRUCTW*>(l)->lpCreateParams);
         SetWindowLongPtrW(window,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(s));
     }
-    if (s && s->session.ready) return s->Dispatch(window,msg,w,l);
-    return DefWindowProcW(window,msg,w,l);
+    const LRESULT result=(s && s->session.ready)
+        ? s->Dispatch(window,msg,w,l)
+        : DefWindowProcW(window,msg,w,l);
+    if (msg==WM_NCDESTROY) SetWindowLongPtrW(window,GWLP_USERDATA,0);
+    return result;
 }
 
 LRESULT MissionControl::Session::Screen::Dispatch(HWND h,UINT msg,WPARAM w,LPARAM l) {

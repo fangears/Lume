@@ -69,6 +69,20 @@ void check() {
     require(RegSetValueExW(key,L"Other",0,REG_DWORD,reinterpret_cast<BYTE*>(&unrelated),sizeof(unrelated))==ERROR_SUCCESS);
     require(AutoStart::Set(false) && AutoStart::Set(false) && AutoStart::Enabled()==false);
     require(RegQueryValueExW(key,name,nullptr,nullptr,nullptr,nullptr)==ERROR_FILE_NOT_FOUND);
+    // 仅路径大小写不同仍属于本程序；参数大小写不同则视为外部项。
+    {
+        auto swapped=command;
+        const size_t suffixPos=swapped.size()-8;
+        for (size_t i=0;i<suffixPos;++i) {
+            if (swapped[i]>=L'A' && swapped[i]<=L'Z') swapped[i]=static_cast<wchar_t>(swapped[i]-L'A'+L'a');
+            else if (swapped[i]>=L'a' && swapped[i]<=L'z') swapped[i]=static_cast<wchar_t>(swapped[i]-L'a'+L'A');
+        }
+        const auto data=swapped+L'\0';
+        require(RegSetValueExW(key,name,0,REG_SZ,reinterpret_cast<const BYTE*>(data.data()),
+                               static_cast<DWORD>(data.size()*sizeof(wchar_t)))==ERROR_SUCCESS);
+        require(AutoStart::Enabled()==true);
+        require(AutoStart::Set(false) && AutoStart::Enabled()==false);
+    }
     auto conflict=[&](DWORD type,const std::wstring& data,std::source_location at=std::source_location::current()) {
         // 末尾放非空哨兵，以免系统补上长度之外恰好存在的字符串终止符。
         const auto buffer=data+L'x';
@@ -79,6 +93,9 @@ void check() {
         require(!AutoStart::Set(true) && !AutoStart::Set(false) && matches(type,data),at);
     };
     conflict(REG_SZ,std::wstring(L"\"C:\\其他位置\\Lume.exe\" --quiet")+L'\0');
+    auto wrongCaseFlag=command;
+    wrongCaseFlag[wrongCaseFlag.size()-5]=L'Q';
+    conflict(REG_SZ,wrongCaseFlag+L'\0');
     conflict(REG_SZ,command+L" --settings"+L'\0');
     conflict(REG_EXPAND_SZ,command+L'\0');
     conflict(REG_BINARY,command+L'\0');
