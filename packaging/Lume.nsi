@@ -11,17 +11,23 @@ CRCCheck force
 
 !ifdef TEST_ROOT
   !define TITLE "微光桌面安装验证"
+  !define DISPLAY_NAME "微光桌面安装验证 (Lume)"
   !define HOME "${TEST_ROOT}\Installed"
-  !define LINK "${TEST_ROOT}\Programs\微光桌面安装验证.lnk"
+  !define LINK "${TEST_ROOT}\Programs\微光桌面安装验证 (Lume).lnk"
+  !define LEGACY_LINK "${TEST_ROOT}\Programs\微光桌面安装验证.lnk"
   !define KEY "Software\Lume.PackageTest.${TEST_ID}"
   !define RUNKEY "Software\Lume.PackageTest.Startup.${TEST_ID}"
+  !define APPPATHKEY "Software\Lume.PackageTest.AppPaths.${TEST_ID}\Lume.exe"
   !define LOCK "Local\Lume.PackageTest.${TEST_ID}"
 !else
   !define TITLE "微光桌面"
+  !define DISPLAY_NAME "微光桌面 (Lume)"
   !define HOME "$LOCALAPPDATA\Programs\Lume"
-  !define LINK "$SMPROGRAMS\微光桌面.lnk"
+  !define LINK "$SMPROGRAMS\微光桌面 (Lume).lnk"
+  !define LEGACY_LINK "$SMPROGRAMS\微光桌面.lnk"
   !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\fangears.Lume"
   !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
+  !define APPPATHKEY "Software\Microsoft\Windows\CurrentVersion\App Paths\Lume.exe"
   !define LOCK "Local\fangears.Lume.Setup"
 !endif
 !define OWNER "fangears.Lume.1"
@@ -46,9 +52,11 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 fangears"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TITLE "${TITLE}已安装"
-!define MUI_FINISHPAGE_TEXT "从开始菜单打开“${TITLE}”即可使用。$\r$\n$\r$\n需要卸载时，请在系统设置的应用列表中找到“${TITLE}”。"
+!define MUI_FINISHPAGE_TEXT "从开始菜单搜索“微光桌面”或“Lume”即可打开。$\r$\n$\r$\n需要卸载时，请在系统设置的应用列表中找到“${DISPLAY_NAME}”。"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\Lume.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "立即启动${TITLE}"
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "将移除${TITLE}、开始菜单快捷方式和本安装的登录启动项。个人设置会保留。请先退出微光，再继续卸载。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "将移除${TITLE}、开始菜单快捷方式和本安装的登录启动项。个人设置会保留。若微光正在运行，卸载时将自动退出并恢复系统桌面。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
@@ -59,6 +67,8 @@ Var OldSize
 Var InstalledSize
 Var MadeLink
 Var MadeDir
+Var MigratedLegacyLink
+Var WroteAppPath
 
 !macro Fail CODE TEXT
     MessageBox MB_ICONSTOP|MB_OK "${TEXT}" /SD IDOK
@@ -176,24 +186,78 @@ FunctionEnd
     ${EndIf}
 !macroend
 
-!macro CheckWritable
-    ; 不关闭正在运行的实例，也不在重启时安排删除。静默更新时短暂重试以避开杀毒软件瞬时占用。
+; 仅通知与当前安装路径完全一致的运行中微光实例优雅退出，不影响其他目录的便携版副本。
+!macro DefineCloseRunning PREFIX
+Function ${PREFIX}CloseRunning
+closeLoop:
+    System::Call 'user32::FindWindowW(w "Lume.Desktop.Board.1", p 0) p.r0'
+    StrCmp $0 0 closeDone
+    System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r1) i.r2'
+    StrCmp $1 0 closeDone
+    ; PROCESS_QUERY_LIMITED_INFORMATION (0x1000) | SYNCHRONIZE (0x100000) = 0x101000
+    System::Call 'kernel32::OpenProcess(i 0x101000, i 0, i r1) p.r3'
+    StrCmp $3 0 closeDone
+    System::Alloc 1024
+    Pop $4
+    StrCmp $4 0 closeHandle
+    StrCpy $5 512
+    System::Call 'kernel32::QueryFullProcessImageNameW(p r3, i 0, p r4, *i r5 r5) i.r6'
+    StrCpy $7 ""
+    ${If} $6 != 0
+        System::Call 'kernel32::lstrcpynW(w .r7, p r4, i 512)'
+    ${EndIf}
+    System::Free $4
+    StrCmp $7 "$INSTDIR\Lume.exe" 0 closeHandle
+    IfSilent closeSend
+    MessageBox MB_ICONINFORMATION|MB_OKCANCEL|MB_DEFBUTTON1 "检测到微光桌面正在运行。点击“确定”将自动退出微光并恢复系统桌面，然后继续操作。" /SD IDOK IDOK closeSend
+    System::Call 'kernel32::CloseHandle(p r3)'
+    SetErrorLevel 16
+    Abort
+closeSend:
+    ; 发送 WM_APP+2 (0x8002, lume::quit)，由微光自行恢复任务栏与桌面图标并保存设置后退出。
+    System::Call 'user32::PostMessageW(p r0, i 0x8002, p 0, p 0)'
+    System::Call 'kernel32::WaitForSingleObject(p r3, i 8000) i.r6'
+    System::Call 'kernel32::CloseHandle(p r3)'
+    ${If} $6 != 0
+        IfSilent closeDone
+        MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "微光桌面尚未完全退出。请稍候点击“重试”，或手动退出微光后再重试。" /SD IDCANCEL IDRETRY closeLoop
+        SetErrorLevel 13
+        Abort
+    ${EndIf}
+    Goto closeDone
+closeHandle:
+    System::Call 'kernel32::CloseHandle(p r3)'
+closeDone:
+FunctionEnd
+!macroend
+!insertmacro DefineCloseRunning ""
+!insertmacro DefineCloseRunning "un."
+
+!macro CheckWritable PREFIX
+    ; 先优雅退出同路径运行中的微光实例，再重试探测可写性以避开保护进程收尾与杀毒软件瞬时占用。
     ${If} ${FileExists} "$INSTDIR\Lume.exe"
-        StrCpy $R9 1
+    ${Do}
+        Call ${PREFIX}CloseRunning
+        StrCpy $R9 20
         IfSilent 0 +2
-        StrCpy $R9 15
+        StrCpy $R9 60
         ${Do}
             System::Call 'kernel32::CreateFileW(w "$INSTDIR\Lume.exe", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p.r0'
             ${If} $0 != -1
                 System::Call 'kernel32::CloseHandle(p r0)'
-                ${ExitDo}
+                Goto writableOk_${PREFIX}
             ${EndIf}
             IntOp $R9 $R9 - 1
             ${If} $R9 <= 0
-                Goto busy
+                ${ExitDo}
             ${EndIf}
             Sleep 100
         ${Loop}
+        IfSilent busy
+        MessageBox MB_ICONEXCLAMATION|MB_RETRYCANCEL "微光程序文件当前仍被占用，暂时无法写入或移除。点击“重试”再次尝试，或点击“取消”中止。" /SD IDCANCEL IDRETRY +2
+        Goto busy
+    ${Loop}
+writableOk_${PREFIX}:
     ${EndIf}
 !macroend
 
@@ -218,12 +282,26 @@ Section "安装"
         ReadRegStr $R4 HKCU "${KEY}" "File.Notice"
         ReadRegStr $R5 HKCU "${KEY}" "File.Shortcut"
     ${EndIf}
+    StrCpy $MadeLink 0
+    StrCpy $MigratedLegacyLink 0
+    StrCpy $WroteAppPath 0
     !insertmacro CheckFile "$INSTDIR\Lume.exe" "Lume"
     !insertmacro CheckFile "$INSTDIR\Uninstall.exe" "Uninstall"
     !insertmacro CheckFile "$INSTDIR\LICENSE" "License"
     !insertmacro CheckFile "$INSTDIR\NOTICE" "Notice"
     !insertmacro CheckFile "${LINK}" "Shortcut"
-    !insertmacro CheckWritable
+    ; 旧版本升级时，若存在由微光创建的纯中文快捷方式且尚未生成双语快捷方式，核对摘要后平滑迁移。
+    ${If} $OldVersion != ""
+    ${AndIfNot} ${FileExists} "${LINK}"
+    ${AndIf} ${FileExists} "${LEGACY_LINK}"
+        StrCpy $0 "${LEGACY_LINK}"
+        Call Digest
+        StrCmp $0 "" busy
+        ${If} $0 == $R5
+            StrCpy $MigratedLegacyLink 1
+        ${EndIf}
+    ${EndIf}
+    !insertmacro CheckWritable ""
 
     ; 先完整写入同一卷的暂存目录，更新失败时可将原文件原位还原。
     ClearErrors
@@ -264,15 +342,19 @@ Section "安装"
     !insertmacro MoveFile "LICENSE"
     !insertmacro MoveFile "NOTICE"
     !insertmacro MoveFile "Uninstall.exe"
+    ${If} $MigratedLegacyLink == 1
+        Rename "${LEGACY_LINK}" "$Stage\old-LegacyShortcut.lnk"
+        IfErrors rollback
+    ${EndIf}
     ${IfNot} ${FileExists} "${LINK}"
-        CreateShortcut "${LINK}" "$INSTDIR\Lume.exe" "" "$INSTDIR\Lume.exe" 0 SW_SHOWNORMAL "" "${TITLE}"
+        CreateShortcut "${LINK}" "$INSTDIR\Lume.exe" "" "$INSTDIR\Lume.exe" 0 SW_SHOWNORMAL "" "Lume · ${TITLE}"
         IfErrors rollback
         StrCpy $MadeLink 1
     ${EndIf}
 
     ClearErrors
     WriteRegStr HKCU "${KEY}" "Owner" "${OWNER}"
-    WriteRegStr HKCU "${KEY}" "DisplayName" "${TITLE}"
+    WriteRegStr HKCU "${KEY}" "DisplayName" "${DISPLAY_NAME}"
     WriteRegStr HKCU "${KEY}" "Publisher" "fangears"
     WriteRegStr HKCU "${KEY}" "InstallLocation" "$INSTDIR"
     WriteRegStr HKCU "${KEY}" "DisplayIcon" '"$INSTDIR\Lume.exe",0'
@@ -283,6 +365,19 @@ Section "安装"
     WriteRegDWORD HKCU "${KEY}" "EstimatedSize" $InstalledSize
     WriteRegStr HKCU "${KEY}" "DisplayVersion" "${VERSION}"
     IfErrors registerFailed
+    ; 登记当前用户级 App Paths\Lume.exe，支持开始菜单与 Win+R 直接以 Lume 检索启动，不覆盖其他副本。
+    ClearErrors
+    ReadRegStr $0 HKCU "${APPPATHKEY}" ""
+    ClearErrors
+    ${If} $0 == ""
+    ${OrIf} $0 == "$INSTDIR\Lume.exe"
+        WriteRegStr HKCU "${APPPATHKEY}" "" "$INSTDIR\Lume.exe"
+        WriteRegStr HKCU "${APPPATHKEY}" "Path" "$INSTDIR"
+        IfErrors registerFailed
+        ${If} $0 == ""
+            StrCpy $WroteAppPath 1
+        ${EndIf}
+    ${EndIf}
     !insertmacro Remember "$INSTDIR\Lume.exe" "Lume"
     !insertmacro Remember "$INSTDIR\Uninstall.exe" "Uninstall"
     !insertmacro Remember "$INSTDIR\LICENSE" "License"
@@ -293,11 +388,15 @@ Section "安装"
     Delete "$Stage\old-LICENSE"
     Delete "$Stage\old-NOTICE"
     Delete "$Stage\old-Uninstall.exe"
+    Delete "$Stage\old-LegacyShortcut.lnk"
     RMDir "$Stage"
     SetErrorLevel 0
     Goto done
 
 registerFailed:
+    ${If} $WroteAppPath == 1
+        DeleteRegKey HKCU "${APPPATHKEY}"
+    ${EndIf}
     ${If} $OldVersion == ""
         DeleteRegKey HKCU "${KEY}"
     ${Else}
@@ -312,6 +411,10 @@ registerFailed:
 rollback:
     StrCmp $MadeLink 1 0 +2
     Delete "${LINK}"
+    ${If} $MigratedLegacyLink == 1
+    ${AndIf} ${FileExists} "$Stage\old-LegacyShortcut.lnk"
+        Rename "$Stage\old-LegacyShortcut.lnk" "${LEGACY_LINK}"
+    ${EndIf}
     !insertmacro UndoMove "Uninstall.exe"
     !insertmacro UndoMove "NOTICE"
     !insertmacro UndoMove "LICENSE"
@@ -326,6 +429,7 @@ cleanup:
     Delete "$Stage\old-LICENSE"
     Delete "$Stage\old-NOTICE"
     Delete "$Stage\old-Uninstall.exe"
+    Delete "$Stage\old-LegacyShortcut.lnk"
     RMDir "$Stage"
     ${If} $MadeDir == 1
         RMDir "$INSTDIR"
@@ -390,9 +494,16 @@ close:
 done:
 FunctionEnd
 
+Function un.RemoveAppPath
+    ReadRegStr $0 HKCU "${APPPATHKEY}" ""
+    StrCmp $0 "$INSTDIR\Lume.exe" 0 done
+    DeleteRegKey HKCU "${APPPATHKEY}"
+done:
+FunctionEnd
+
 Section "Uninstall"
     SetOutPath "$TEMP"
-    !insertmacro CheckWritable
+    !insertmacro CheckWritable "un."
     ClearErrors
     GetTempFileName $Stage "$INSTDIR"
     IfErrors busy
@@ -413,8 +524,19 @@ Section "Uninstall"
             Delete "${LINK}"
             IfErrors unrollback
         ${EndIf}
+    ${ElseIf} ${FileExists} "${LEGACY_LINK}"
+        StrCpy $0 "${LEGACY_LINK}"
+        Call un.Digest
+        StrCmp $0 "" unrollback
+        ReadRegStr $1 HKCU "${KEY}" "File.Shortcut"
+        ${If} $0 == $1
+            ClearErrors
+            Delete "${LEGACY_LINK}"
+            IfErrors unrollback
+        ${EndIf}
     ${EndIf}
     Call un.RemoveAutoStart
+    Call un.RemoveAppPath
     DeleteRegKey HKCU "${KEY}"
     Delete "$Stage\Lume.exe"
     Delete "$Stage\LICENSE"

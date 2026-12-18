@@ -571,7 +571,9 @@ bool ShellVisibility::EnsureGuard() {
 void ShellVisibility::StopGuard() {
     if (guard_) {
         SetEvent(stop_);
-        WaitForSingleObject(guard_, 500);
+        // 正常退出路径下保护进程通常百毫秒内完成恢复；放宽等待上限，
+        // 避免更新替换主程序时保护进程仍短暂持有可执行文件镜像锁。
+        WaitForSingleObject(guard_, 3000);
         CloseHandle(guard_);
         CloseHandle(stop_);
         guard_ = stop_ = nullptr;

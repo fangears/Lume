@@ -8,8 +8,11 @@ function Test-LumePackage {
     $scratch = Join-Path $case 'Temp'
     $key = "HKCU:\Software\Lume.PackageTest.$id"
     $runKey = "HKCU:\Software\Lume.PackageTest.Startup.$id"
+    $appPathRoot = "HKCU:\Software\Lume.PackageTest.AppPaths.$id"
+    $appPathKey = "$appPathRoot\Lume.exe"
     $runName = 'fangears.Lume'
-    $link = Join-Path $programs '微光桌面安装验证.lnk'
+    $link = Join-Path $programs '微光桌面安装验证 (Lume).lnk'
+    $legacyLink = Join-Path $programs '微光桌面安装验证.lnk'
     $exe = Join-Path $location 'Lume.exe'
     $command = '"' + $exe + '" --quiet'
     $uninstall = Join-Path $location 'Uninstall.exe'
@@ -65,7 +68,10 @@ function Test-LumePackage {
     }
     function Confirm-LumeInstall([string]$Expected, [string]$Image) {
         $entry = Get-ItemProperty -LiteralPath $key
-        Assert-LumeTest ($entry.InstallLocation -eq $location -and $entry.DisplayVersion -eq $Expected) '登记版本或目录不匹配。'
+        Assert-LumeTest ($entry.InstallLocation -eq $location -and $entry.DisplayVersion -eq $Expected -and
+            $entry.DisplayName -eq '微光桌面安装验证 (Lume)') '登记版本、显示名或目录不匹配。'
+        $appPath = Get-ItemProperty -LiteralPath $appPathKey
+        Assert-LumeTest ($appPath.'(default)' -eq $exe -and $appPath.Path -eq $location) 'App Paths 登记不匹配。'
         Assert-LumeTest ($entry.UninstallString -eq ('"' + $uninstall + '"') -and
             $entry.QuietUninstallString -eq ('"' + $uninstall + '" /S')) '卸载命令不匹配。'
         Assert-LumeTest ($entry.Publisher -eq 'fangears' -and (Test-Path -LiteralPath $uninstall)) '发布者或卸载程序缺失。'
@@ -97,7 +103,7 @@ function Test-LumePackage {
         }
     }
     Assert-LumeTest (!(Test-Path -LiteralPath $case) -and !(Test-Path -LiteralPath $key) -and
-        !(Test-Path -LiteralPath $runKey)) '验证标识已存在。'
+        !(Test-Path -LiteralPath $runKey) -and !(Test-Path -LiteralPath $appPathRoot)) '验证标识已存在。'
     try {
         foreach ($path in $location, $programs, $scratch) { [void][IO.Directory]::CreateDirectory($path) }
         $env:TEMP = $scratch
@@ -146,6 +152,11 @@ function Test-LumePackage {
         Invoke-LumeTestSetup $update
         Confirm-LumeInstall $version $portable
         Assert-LumeTest ((Get-ItemPropertyValue -LiteralPath $runKey -Name $runName) -ceq $command) '升级改变了登录启动项。'
+        # 模拟旧版纯中文快捷方式升级平滑迁移为双语快捷方式，避免开始菜单重复图标。
+        Move-Item -LiteralPath $link -Destination $legacyLink -Force
+        Invoke-LumeTestSetup $update
+        Confirm-LumeInstall $version $portable
+        Assert-LumeTest (!(Test-Path -LiteralPath $legacyLink) -and (Test-Path -LiteralPath $link)) '升级未迁移旧版快捷方式。'
         Invoke-LumeTestSetup $first -Reject
         Confirm-LumeInstall $version $portable
         Invoke-LumeTestSetup $update
@@ -169,7 +180,7 @@ function Test-LumePackage {
         Invoke-LumeTestSetup $uninstall
         $remaining = Get-ItemProperty -LiteralPath $runKey
         Assert-LumeTest (!$remaining.PSObject.Properties[$runName] -and $remaining.Other -ceq $id) '卸载没有准确清理本安装的启动项。'
-        foreach ($removed in $exe, $uninstall, $link, $key, (Join-Path $location 'LICENSE')) {
+        foreach ($removed in $exe, $uninstall, $link, $key, $appPathKey, (Join-Path $location 'LICENSE')) {
             Assert-LumeTest (!(Test-Path -LiteralPath $removed)) "卸载后仍有 $removed。"
         }
         Assert-LumeTest ([IO.File]::ReadAllText($keep) -eq $id) '卸载删除了个人文件。'
@@ -200,6 +211,7 @@ function Test-LumePackage {
         $env:TEMP, $env:TMP = $savedTemp, $savedTmp
         if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Force }
         if (Test-Path -LiteralPath $runKey) { Remove-Item -LiteralPath $runKey -Force }
+        if (Test-Path -LiteralPath $appPathRoot) { Remove-Item -LiteralPath $appPathRoot -Recurse -Force }
         if (Test-Path -LiteralPath $case) {
             $resolved = (Resolve-Path -LiteralPath $case).ProviderPath
             if ((Split-Path -Parent $resolved) -ne $parent -or (Split-Path -Leaf $resolved) -ne "verify-$id") {

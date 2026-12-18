@@ -303,6 +303,22 @@ bool PendingInstall::Commit() {
 }
 
 namespace {
+bool waitImageReleased(const std::wstring& path,DWORD timeoutMs) {
+    // 等待主程序及其外壳保护子进程（同镜像）彻底退出并释放文件句柄，
+    // 同时避开杀毒软件的瞬时扫描锁定。
+    const auto deadline=GetTickCount64()+timeoutMs;
+    for (;;) {
+        Handle probe(CreateFileW(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,
+                                 nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr),CloseHandle);
+        if (probe && probe.get()!=INVALID_HANDLE_VALUE) return true;
+        if (probe.get()==INVALID_HANDLE_VALUE) probe.release();
+        const auto err=GetLastError();
+        if (err!=ERROR_SHARING_VIOLATION && err!=ERROR_ACCESS_DENIED) return false;
+        if (GetTickCount64()>=deadline) return false;
+        Sleep(100);
+    }
+}
+
 bool startedBy(DWORD pid) {
     const auto handle=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
     if (handle==INVALID_HANDLE_VALUE) return false;
@@ -338,6 +354,7 @@ int perform(Plan& plan) {
     }
     DWORD code{};
     if (InterlockedCompareExchange(&plan.state,0,0)!=2 || !GetExitCodeProcess(parent.get(),&code) || code) return 6;
+    if (installed) waitImageReleased(original,5000);
     if (digest(original)!=before || !regular(dir,true)) return 7;
     bool success=false,replaced=false;
     Handle verified(nullptr,CloseHandle);
@@ -356,7 +373,7 @@ int perform(Plan& plan) {
             }
         } else {
             // 同卷原位替换，文件锁或权限不足时原文件仍在。只重试短暂占用。
-            for (int i=0;i<20;++i) {
+            for (int i=0;i<35;++i) {
                 if (MoveFileExW(target.c_str(),original.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
                     replaced=true;
                     verified=openRead(original);
@@ -365,7 +382,7 @@ int perform(Plan& plan) {
                 }
                 const auto error=GetLastError();
                 if (error!=ERROR_SHARING_VIOLATION && error!=ERROR_ACCESS_DENIED) break;
-                Sleep(75);
+                Sleep(100);
                 if (digest(original)!=before || digest(target)!=hash) break;
             }
         }

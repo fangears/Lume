@@ -149,7 +149,8 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) 
     watch(EVENT_OBJECT_CLOAKED,EVENT_OBJECT_UNCLOAKED);
     watch(EVENT_OBJECT_NAMECHANGE,EVENT_OBJECT_NAMECHANGE);
     updates_.Initialize(board_.hwnd,settings_,model_.autoUpdate);
-    if (startup==Startup::UpdateFailed) updates_.Fail(L"更新未完成，已恢复原版本。请检查文件是否被占用。");
+    if (startup==Startup::UpdateFailed)
+        updates_.Fail(L"更新未完成，已恢复原版本。若程序文件被安全软件或残留进程占用，请稍后重试。");
     if (model_.autoUpdate && !profile) SetTimer(board_.hwnd,FirstUpdate,30000,nullptr);
     MSG msg{};
     while (clock_.Next(msg)) {
@@ -2156,7 +2157,17 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         }
         return 0;
     case quit:
+        closing_=true;
         if (menuOpen_) EndMenu();
+        if (auto h=input_.dialog.load()) {
+            input_.canceled=true;
+            PostMessageW(h,WM_CLOSE,0,0);
+        }
+        if (updatePrompt_) {
+            const auto ownerWnd=settingsWindow_?settingsWindow_:board_.hwnd;
+            const auto modal=GetLastActivePopup(ownerWnd);
+            if (modal && modal!=ownerWnd) PostMessageW(modal,WM_CLOSE,0,0);
+        }
         PostQuitMessage(0);
         return 0;
     case diagnose: Benchmark(true); return 0;
