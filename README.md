@@ -2,7 +2,7 @@
 
 面向 `Windows 10/11`（微软桌面操作系统）64 位版的原生桌面工具。用主屏程序坞打开应用，在每块屏幕的侧栏切换窗口，按分区整理桌面文件并保留原路径。
 
-**当前源码 0.18.2**　[智能体操作指南](docs/desktop-agent.md) · [底部状态区、侧栏滚动和窗口还原](docs/desktop-0.17.md) · [标签页预览、文件菜单和四指手势](docs/desktop-0.16.md) · [分屏与启动设置](docs/desktop-0.15.md) · [桌面恢复](docs/desktop-0.13.md) · [English guide](README.en.md)
+**当前源码 0.19.0**　[智能体操作指南](docs/desktop-agent.md) · [底部状态区、侧栏滚动和窗口还原](docs/desktop-0.17.md) · [标签页预览、文件菜单和四指手势](docs/desktop-0.16.md) · [分屏与启动设置](docs/desktop-0.15.md) · [桌面恢复](docs/desktop-0.13.md) · [English guide](README.en.md)
 
 **让智能体操作微光**　在「设置 → [智能体](docs/agent-0.18.png)」点「复制提示词」，粘贴给能在本机执行命令的可信智能体，再写下需求。例如“把程序坞悬停放大调成 150%，把桌面上名称含‘周报’的文档归入‘本周交付’分区，按修改时间倒序。先预览，等我确认。”提示词包含当前程序路径和本机帮助命令。微光支持按范围读取、预览与应用计划，也能直接操作窗口、侧栏和托盘。详见[使用示例与授权范围](docs/desktop-agent.md)。
 
@@ -24,15 +24,15 @@
 
 全新配置默认启用程序坞、顶部状态栏与当前账户的登录启动，桌面分区和台前调度默认关闭，已有配置保留原开关。首次启动提供初始化向导，也可随时在「[启动与更新](docs/startup-0.15.png)」打开初始化向导或恢复默认设置。Windows 10 兼容性仍需实机核对。
 
-**[0.18.2 快捷版 · 下载即用](https://github.com/fangears/Lume/releases/download/v0.18.2/Lume-0.18.2-Portable-x64.exe)**　·　[安装版](https://github.com/fangears/Lume/releases/download/v0.18.2/Lume-0.18.2-Setup-x64.exe)　·　[文件校验清单](https://github.com/fangears/Lume/releases/download/v0.18.2/SHA256SUMS.txt)　·　[版本记录](https://github.com/fangears/Lume/releases)
+**[0.19.0 快捷版 · 下载即用](https://github.com/fangears/Lume/releases/download/v0.19.0/Lume-0.19.0-Portable-x64.exe)**　·　[安装版](https://github.com/fangears/Lume/releases/download/v0.19.0/Lume-0.19.0-Setup-x64.exe)　·　[文件校验清单](https://github.com/fangears/Lume/releases/download/v0.19.0/SHA256SUMS.txt)　·　[版本记录](https://github.com/fangears/Lume/releases)
 
 ![微光桌面十秒演示，拖动图标到程序坞常驻，点侧栏预览连续切换窗口，从顶栏打开控制中心和日历](docs/motion.gif)
 
 [下载原视频（每秒 60 帧）](https://github.com/fangears/Lume/raw/refs/heads/main/docs/motion.mp4) · [桌面分区](docs/preview.png) · [控制中心](docs/control.png) · [日历](docs/calendar.png) · [下载叠放](docs/downloads.png)
 
-## 0.18.2 安装与首次启动
+## 0.19.0 安装与首次启动
 
-[0.18.2](https://github.com/fangears/Lume/releases/tag/v0.18.2) 适用于 Windows 11 `x64`（64 位处理器架构）。快捷版双击即可运行。安装版为当前用户添加开始菜单快捷方式和卸载入口。两版功能相同。
+[0.19.0](https://github.com/fangears/Lume/releases/tag/v0.19.0) 适用于 Windows 11 `x64`（64 位处理器架构）。快捷版双击即可运行。安装版为当前用户添加开始菜单快捷方式和卸载入口。两版功能相同。
 
 **从 0.11.0 或更早版本升级**　这次需要手动更新。请先退出微光桌面。使用快捷版时，用新下载的程序替换原文件。使用安装版时，直接运行新版安装包。两种方式均保留个人设置。
 
@@ -42,7 +42,7 @@
 把校验清单和下载的程序放在同一文件夹。在该文件夹打开 `PowerShell`（命令行工具），运行下面两行，核对同名文件的 `SHA-256`（安全散列算法）校验值。忽略字母大小写，若数值不一致，请勿运行程序。
 
 ```powershell
-Get-FileHash -Path .\Lume-0.18.2-*-x64.exe -Algorithm SHA256 | Format-List Path, Hash
+Get-FileHash -Path .\Lume-0.19.0-*-x64.exe -Algorithm SHA256 | Format-List Path, Hash
 Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 
@@ -50,7 +50,7 @@ Get-Content -LiteralPath .\SHA256SUMS.txt
 
 **首次运行默认启用程序坞并隐藏系统任务栏（桌面分区与台前调度默认关闭）。** 首次启动会自动打开初始化向导，也可右击顶栏空白处选择「设置…」打开[独立设置](docs/dock-0.18.1.png)，或在「启动与更新」中随时重新运行初始化向导 / 恢复默认设置（命令行支持 `--setup`、`--reset-defaults`）。在「程序坞与顶栏」页关闭「隐藏系统任务栏」即可恢复任务栏。要退出微光，请点时钟左侧的控制中心图标，选择底部的「退出微光并恢复系统桌面」。
 
-## 0.18.2 快速上手
+## 0.19.0 快速上手
 
 - **程序坞**　主屏默认汇总各屏幕和虚拟桌面的应用，每扇窗口都可单独切换。悬停查看同一应用的窗口，按住上档键右击图标可切换「常驻程序坞」和「取消常驻」。拖动图标时分隔线始终可见，拖到左侧出现绿色加号后松手即可常驻，拖回右侧取消常驻。
 - **台前调度**　在设置的「台前调度」页打开同名开关，在同一块屏幕上打开两个不同的应用。点侧栏预览切换应用，同屏的其他应用会自动收起。侧栏只预览本屏的后台应用，收起后将指针停在边缘细条上即可展开。在「显示器」下为每块屏幕选择「自动」「左侧」或「右侧」。想让副屏的最大化窗口覆盖侧栏，只需关闭副屏的「预留空间」。
