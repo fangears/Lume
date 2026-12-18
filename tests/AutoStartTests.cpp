@@ -38,7 +38,7 @@ void check() {
     require(LoadStartupSettings(fresh,path,true)==StartupSettings::Loaded && !fs::exists(path));
     require(AutoStart::Enabled()==false);
     require(LoadStartupSettings(fresh,path)==StartupSettings::Created && AutoStart::Enabled()==true);
-    require(fresh.showZones && fresh.autoZones && fresh.stageMode && fresh.showMenuBar && fresh.showDock);
+    require(!fresh.showZones && fresh.autoZones && !fresh.stageMode && fresh.showMenuBar && fresh.showDock && fresh.hideTaskbar);
     require(AutoStart::Set(false));
     Model again;
     require(LoadStartupSettings(again,path)==StartupSettings::Loaded && AutoStart::Enabled()==false);

@@ -4,7 +4,7 @@
 namespace lume::agent {
 // 命令行帮助与实际执行共用白名单。每个操作只接受声明的字段。
 enum class Verb {
-    Settings, CloseSettings, Board, Locate, CloseBoard, ZonePage,
+    Settings, Setup, ResetSettings, CloseSettings, Board, Locate, CloseBoard, ZonePage,
     Rail, RailPage, Retry, Mission, EndMission, Desktop, RevealDesktop,
     Activate, Minimize, Recover, Group, Separate, Close, CloseAll, EndTask,
     Launch, NewWindow, PrivateWindow, RevealApp, DockMove, LaunchPin, OpenPin, NewPin, PrivatePin, RevealPin, DockPage,
@@ -24,6 +24,8 @@ struct Spec {
 };
 inline constexpr Spec actions[]{
     {Verb::Settings,L"settings.open",L"打开设置。页面为 dock、stage、zones、mission、agent 或 updates。",L"page"},
+    {Verb::Setup,L"settings.setup",L"打开初始化向导。"},
+    {Verb::ResetSettings,L"settings.reset",L"打开重置微光设置的本机确认框，scope 为 defaults（恢复默认开关与外观）或 all（完全初始化）。",L"scope"},
     {Verb::CloseSettings,L"settings.close",L"关闭设置窗口。"},
     {Verb::Board,L"zones.open",L"打开桌面分区管理。"},
     {Verb::Locate,L"zones.locate",L"展开并定位指定分区。",L"zone"},

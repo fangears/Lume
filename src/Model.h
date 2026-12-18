@@ -114,6 +114,7 @@ enum class StageSide { Auto,Left,Right };
 enum class ReservationState { Normal,Checking,Collapsed,Unavailable };
 enum class ZoneStyle { Frosted,Light,Dark };
 enum class DockStyle { Transparent,Frosted,Opaque };
+enum class ResetMode { Defaults,Full };
 inline constexpr std::array dockZoomLevels{125,150,175,200};
 inline constexpr int defaultDockZoom=175;
 
@@ -121,14 +122,14 @@ struct Model {
     int width = 1280, height = 780;
     int dockBottom{};
     int barHeight{28};
-    bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{true};
+    bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{false};
     bool showDock{true},showMenuBar{true},autoZones{true};
     bool HideNativeTaskbar() const {return showDock && hideTaskbar;}
     bool StatusAtDock() const {return !showMenuBar && HideNativeTaskbar();}
     bool HasStatus() const {return showMenuBar || StatusAtDock();}
     int DockWidth() const;
     int PanelHeight() const {return StatusAtDock()?std::min(height,(dockBottom?dockBottom:height)-65):height;}
-    bool overlay{}, systemHidden{}, stageMode{true};
+    bool overlay{}, systemHidden{}, stageMode{false};
     bool dockScreens{true},dockDesktops{true},dockMagnify{true};
     DockStyle dockStyle{DockStyle::Frosted};
     int dockZoom{defaultDockZoom}; // 指针在图标中心时的目标大小，按原始尺寸的百分比保存
@@ -231,6 +232,7 @@ struct Model {
     Layout ZoneView(Zone& zone, Box rect) const;
     std::vector<Layout> Zones(bool boundsOnly=false);
 
+    void ResetDefaults(ResetMode mode=ResetMode::Defaults);
     bool Load(const std::wstring& path);
     bool Save(const std::wstring& path) const;
 

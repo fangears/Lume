@@ -109,7 +109,7 @@ struct AgentCard {
 
 void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) {
     // 下载进度只影响绘制。避免重建相同的控件，也不打断用户按住的取消按钮。
-    if (page==Page::Updates && width==w && height==h && rows.size()>=navCount && rows[int(page)].checked &&
+    if (!setupMode && page==Page::Updates && width==w && height==h && rows.size()>=navCount && rows[int(page)].checked &&
         lastPhase_==UpdatePhase::Downloading && update.phase==lastPhase_ &&
         lastAutoStart_==autoStart && lastAutoStartError_==autoStartError) {
         for (auto& r:rows) if (r.option==Option::AutoUpdate) r.checked=update.automatic;
@@ -120,6 +120,39 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) 
     lastAutoStartError_=autoStartError;
     width=std::max(w,1);
     height=std::max(h,1);
+    rows.clear();
+    groups.clear();
+    if (setupMode) {
+        sidebar=0;
+        const int margin=width>=640?36:20;
+        const int span=std::max(1,std::min(560,width-2*margin));
+        const int left=(width-span)/2;
+        const int top=height<480?20:32;
+        hero={left,top,span,height>=520?106:82};
+        int y=hero.bottom()+18+groupTitleHeight;
+        groups.push_back({{left,y,span,0},L"常用模块"});
+        auto add=[&](Option kind,std::wstring name,std::wstring detail,bool on,bool enabled=true) {
+            const int size=height<520?52:58;
+            rows.push_back({{left,y,span,size},kind,0,std::move(name),std::move(detail),on,enabled});
+            y+=size;
+            groups.back().area.h+=size;
+        };
+        add(Option::Dock,L"显示底部程序坞",L"默认启用。关闭后恢复系统任务栏。",m.showDock);
+        add(Option::SystemBar,L"隐藏系统任务栏",L"退出微光或关闭程序坞后自动恢复。",m.HideNativeTaskbar(),m.showDock);
+        add(Option::Zones,L"显示桌面分区",L"默认关闭。按类型整理桌面图标，不移动原文件。",m.showZones);
+        add(Option::Stage,L"开启台前调度",L"默认关闭。在屏幕侧栏按应用分组切换窗口。",m.stageMode);
+        y+=18;
+        const int buttonGap=12,buttonH=38,half=(span-buttonGap)/2;
+        rows.push_back({{left,y,half,buttonH},Option::EnterSettings,0,L"进入详细设置"});
+        rows.push_back({{left+half+buttonGap,y,span-half-buttonGap,buttonH},Option::FinishSetup,0,L"完成并开始使用"});
+        y+=buttonH;
+        limit=std::max(0,y+22-height);
+        scroll=std::clamp(scroll,0,limit);
+        if (focus>=int(rows.size()) || focus<0 || !rows[focus].enabled) focus=int(rows.size())-1;
+        pressed=hot=-1;
+        thumbOffset=-1;
+        return;
+    }
     sidebar=width>=762?196:width>=610?160:62;
     const int margin=width>=762?30:18;
     const int span=std::max(1,std::min(660,width-sidebar-2*margin));
@@ -129,20 +162,18 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) 
     if (page==Page::Mission && hero.h) hero.h=std::clamp(height-486,76,126);
     if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
     // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
-    if (page==Page::Zones) hero.h=height>=590?92:height>=552?68:56;
+    if (page==Page::Zones) hero.h=height>=620?92:height>=540?62:54;
     const bool shortDock=page==Page::Dock && height<648;
     if (page==Page::Dock && hero.h) hero.h=std::clamp(height-(shortDock?537:565),52,96);
-    const bool compact=page==Page::Dock || page==Page::Mission;
+    const bool compact=page==Page::Dock || page==Page::Mission || (page==Page::Zones && height<620);
     const int gap=height>=420 && !compact?22:14;
     const int padding=compact || page==Page::Updates || page==Page::Agent?12:
-                      height>=420 && (page!=Page::Zones || height>=590)?26:12;
+                      height>=420 && (page!=Page::Zones || height>=620)?26:12;
     if (page==Page::Updates) {
         const bool note=!update.detail.empty() && update.phase!=UpdatePhase::Downloading;
         const int options=2*(gap+groupTitleHeight+detailRowHeight)+plainRowHeight+padding;
-        hero.h=std::clamp(height-top-options,note?196:160,286);
+        hero.h=std::clamp(height-top-options,note?196:160,256);
     }
-    rows.clear();
-    groups.clear();
     // 常规和最小窗口保留首项的原位置，优先压缩各项间距。极矮屏再向上让出空间。
     const int navTop=std::clamp(height-55-pageCount*36,70,92);
     const int navStep=std::clamp((height-navTop-55)/pageCount,29,45);
@@ -273,6 +304,7 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) 
         group(L"整理文件");
         row(Option::Manage,L"管理桌面分区",{},false);
         row(Option::NewZone,L"新建分区",{},false,m.zones.size()<64);
+        row(Option::ArrangeZones,L"重置分区大小与排列",{},false);
     } else if (page==Page::Agent) {
         const int lineSpan=span-60;
         if (agentLineCommand_!=agent.command || agentLineSpan_!=lineSpan || agentLineDpi_!=dpi) {
@@ -307,6 +339,10 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) 
         group(L"更新选项");
         row(Option::AutoUpdate,L"自动检查更新",L"每 24 小时检查一次，由你决定何时更新。",update.automatic,enabled);
         row(Option::ReleaseNotes,L"版本说明",{},false,enabled);
+        group(L"初始化与重置");
+        row(Option::OpenSetup,L"打开初始化向导",L"重新选择程序坞、桌面分区和台前调度组合。",false,enabled);
+        row(Option::ResetDefaults,L"恢复默认设置",L"默认开启程序坞，关闭桌面分区和台前调度；保留常驻应用与归类。",false,enabled);
+        row(Option::ResetAll,L"完全初始化微光",L"清除全部个人配置并回到初始状态，不改动桌面文件。",false,enabled);
     }
     limit=std::max(0,y+padding-height);
     scroll=std::clamp(scroll,0,limit);
@@ -317,9 +353,10 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) 
 
 int SettingsView::Hit(POINT client) const {
     if (client.x<0 || client.y<0 || client.x>=width || client.y>=height) return -1;
+    const int fixed=NavRows();
     for (int i=0;i<static_cast<int>(rows.size());++i) {
         const auto& r=rows[i];
-        if (r.enabled && r.area.contains(client.x,client.y+(i<navCount?0:scroll))) return i;
+        if (r.enabled && r.area.contains(client.x,client.y+(i<fixed?0:scroll))) return i;
     }
     return -1;
 }
@@ -343,7 +380,7 @@ bool SettingsView::Focus(int next) {
         if (!rows[k].enabled) continue;
         focus=k;
         keyboard=true;
-        if (k>=navCount) {
+        if (k>=NavRows()) {
             const auto r=rows[k].area;
             if (r.y<scroll+12) Scroll(r.y-scroll-12);
             else if (r.bottom()>scroll+height-12) Scroll(r.bottom()-scroll-height+12);
@@ -726,26 +763,38 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
     {
         Pencil p(dc,dpi,labels);
         p.g.Clear(Gdiplus::Color(dark?0xff1f2024:0xfff6f6f8));
-        p.fill({-1,-1,sidebar+1,height+2},0,dark?0xff2a2c32:0xffe9edf5,dark?0xff26272c:0xffeff0f3);
-        p.line(sidebar,0,sidebar,height,separator);
-        if (!compact) {
-            p.text({66,24,sidebar-70,23},L"微光桌面",16,ink,true);
-            p.text({66,46,sidebar-70,17},LUME_VERSION_TEXT,12,muted);
+        if (setupMode) {
+            const Box banner=shifted(hero);
+            if (banner.bottom()>0) {
+                p.fill(banner,15,0xff1b63c9,0xff11a89d);
+                p.edge(banner,15,0x40ffffff);
+                const int textX=banner.x+(logo?78:24);
+                p.text({textX,banner.y+(banner.h>=96?18:11),banner.right()-textX-22,30},L"欢迎使用微光桌面",banner.h>=96?22:19,0xffffffff,true);
+                p.captions.push_back({{textX,banner.y+(banner.h>=96?52:42),banner.right()-textX-22,banner.h-(banner.h>=96?60:48)},
+                    L"默认仅启用底部程序坞。你可以按需开关常用模块，之后随时可在设置中调整。",13,0xebffffff,false,false,DT_LEFT,true});
+            }
+        } else {
+            p.fill({-1,-1,sidebar+1,height+2},0,dark?0xff2a2c32:0xffe9edf5,dark?0xff26272c:0xffeff0f3);
+            p.line(sidebar,0,sidebar,height,separator);
+            if (!compact) {
+                p.text({66,24,sidebar-70,23},L"微光桌面",16,ink,true);
+                p.text({66,46,sidebar-70,17},LUME_VERSION_TEXT,12,muted);
+            }
+            const auto nav=static_cast<int>(page);
+            p.text({hero.x,hero.y-56-scroll,hero.w,44},names[nav],23,ink,true);
+            if (page!=Page::Updates && hero.bottom()>scroll) p.banner(shifted(hero),*this,m,palette.art,dpi);
         }
-        const auto nav=static_cast<int>(page);
-        p.text({hero.x,hero.y-56-scroll,hero.w,44},names[nav],23,ink,true);
-        if (page!=Page::Updates && hero.bottom()>scroll) p.banner(shifted(hero),*this,m,palette.art,dpi);
         for (const auto& group:groups) {
             const Box r=shifted(group.area);
             if (r.bottom()<-30 || r.y>height+28) continue;
             p.text({r.x+2,r.y-28,r.w-6,25},group.title,13,muted,true);
-            if (page==Page::Mission && &group==&groups.front()) {
+            if (!setupMode && page==Page::Mission && &group==&groups.front()) {
                 const auto help=recording<0?(r.w>=458?L"点按快捷键后按下新组合。按退格键清除，按退出键取消。":
                                                      L"点按快捷键修改，退格清除，退出键取消。"):
                                     !keyError.empty()?keyError.c_str():L"按下组合键，或按退格键清除、退出键取消。";
                 p.text({r.x+3,r.bottom()+7,r.w-6,22},help,12,keyError.empty()?muted:dark?0xffffbf63:0xffa45106);
             }
-            if (page==Page::Stage && &group==&groups.back() && !m.stageDisplays.empty()) {
+            if (!setupMode && page==Page::Stage && &group==&groups.back() && !m.stageDisplays.empty()) {
                 const DisplayRow line(r);
                 p.text({line.selector.x,r.y-28,line.selector.w,25},L"侧栏位置",13,muted,true,false,true);
                 p.text({line.space.x,r.y-28,line.space.w,25},L"预留空间",13,muted,true,false,true);
@@ -755,25 +804,33 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
             }
             p.fill({r.x,r.y+1,r.w,r.h},13,0x09000000);
             p.fill(r,13,dark?0xff2b2c30:0xffffffff);
-            if (page==Page::Agent) {
+            if (!setupMode && page==Page::Agent) {
                 if (&group==&groups.front()) p.agentCard(r,*this,dark,ink);
                 else p.agentInfo(r,dark,ink,muted,separator);
-            } else if (page==Page::Updates) {
+            } else if (!setupMode && page==Page::Updates) {
                 if (&group==&groups.front()) p.updateCard(r,update,dark,ink,muted);
-                else if (&group==&groups.back()) {
+                else if (groups.size()>2 && &group==&groups[2]) {
                     const auto checked=update.checked.empty()?L"尚未检查":L"上次检查  "+update.checked;
                     p.captions.push_back({{r.x+80,r.y-28,r.w-82,25},checked,12,muted,false,false,DT_RIGHT});
                 }
             }
             p.edge(r,13,dark?0xff38393d:0xffe1e2e6);
         }
+        const int fixed=NavRows();
         for (int i=0;i<static_cast<int>(rows.size());++i) {
             const auto& row=rows[i];
-            const bool side=i<navCount,over=hot==i && row.enabled,down=over && i==pressed;
+            const bool side=i<fixed,over=hot==i && row.enabled,down=over && i==pressed;
             const auto r=side?row.area:shifted(row.area);
             if (r.y>=height || r.bottom()<=0) continue;
             const int y=r.y+r.h/2;
-            if (row.option==Option::Project) {
+            if (row.option==Option::FinishSetup || row.option==Option::EnterSettings) {
+                const bool primary=row.option==Option::FinishSetup;
+                p.fill({r.x,r.y+1,r.w,r.h},9,0x14000000);
+                p.fill(r,9,primary?blue:(dark?0xff36383f:0xffffffff));
+                if (!primary) p.edge(r,9,dark?0xff4d505a:0xffd8dce4);
+                if (over) p.fill(r,9,down?0x30000000:primary?0x20ffffff:0x14007aff);
+                p.text(r,row.name,14,primary?0xffffffff:ink,true,false,true);
+            } else if (row.option==Option::Project) {
                 p.fill(r,9,dark?0xff35373d:0xcfffffff);
                 p.edge(r,9,dark?0x21ffffff:0x140d1729);
                 if (over) p.fill(r,9,down?0x30ffab18:0x18ffb52c);
@@ -804,7 +861,7 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 const int inset=copied?23:10;
                 p.text({r.x+inset,r.y,26,r.h},copied?L"\uE73E":L"\uE8C8",15,color,false,true,true);
                 p.text({r.x+inset+30,r.y,r.w-inset-34,r.h},name,14,color,true);
-            } else if (page==Page::Updates && i==navCount) {
+            } else if (!setupMode && page==Page::Updates && i==navCount) {
                 const bool cancel=row.option==Option::CancelUpdate;
                 if (row.enabled) {
                     p.fill({r.x,r.y+1,r.w,r.h},9,0x15000000);
@@ -892,13 +949,17 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     p.text({textX,y-(row.detail.empty()?12:21),span,23},row.name,14,row.enabled?ink:faint);
                     const auto detail=failed?(dark?0xffffbf63:0xffa45106):(row.enabled?muted:faint);
                     p.text({textX,y+1,span,19},row.detail,12,detail);
-                } else if (i>navCount && rows[i-1].area.bottom()==row.area.y)
+                } else if (i>fixed && rows[i-1].area.bottom()==row.area.y)
                     p.line(r.x+16,r.y,r.right()-16,r.y,separator);
                 if (over) p.fill({r.x+3,r.y+3,r.w-6,r.h-6},10,down?0x221181ff:0x0f1181ff);
-                const bool action=row.option==Option::Manage || row.option==Option::NewZone || row.option==Option::TryMission || row.option==Option::ReleaseNotes;
+                const bool action=row.option==Option::Manage || row.option==Option::NewZone ||
+                    row.option==Option::ArrangeZones || row.option==Option::TryMission ||
+                    row.option==Option::ReleaseNotes || row.option==Option::OpenSetup ||
+                    row.option==Option::ResetDefaults || row.option==Option::ResetAll;
                 if (!display && row.option!=Option::Magnify) {
                     const int span=r.w-(action?55:86);
-                    p.text({r.x+17,y-(row.detail.empty()?12:22),span,24},row.name,14,row.enabled?ink:faint);
+                    const DWORD titleInk=!row.enabled?faint:row.option==Option::ResetAll?(dark?0xffff7d75:0xffc62828):ink;
+                    p.text({r.x+17,y-(row.detail.empty()?12:22),span,24},row.name,14,titleInk);
                     const auto detail=startup && (!autoStart || autoStartError)?(dark?0xffffbf63:0xffa45106):row.enabled?muted:faint;
                     p.text({r.x+17,y+1,span,19},row.detail,12,detail);
                 }
@@ -924,7 +985,8 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                     p.dot(center,y,9,row.enabled?0xffffffff:dark?0xffa9abb3:0xffeaecef);
                 }
             }
-            if (i==focus && keyboard && (page==Page::Updates || page==Page::Agent) && i==navCount)
+            if (i==focus && keyboard && ((!setupMode && (page==Page::Updates || page==Page::Agent) && i==navCount) ||
+                                         row.option==Option::FinishSetup || row.option==Option::EnterSettings))
                 p.edge({r.x-3,r.y-3,r.w+6,r.h+6},12,blue,2.f);
             else if (i==focus && keyboard)
                 p.edge({r.x+2,r.y+2,r.w-4,r.h-4},9,side && row.checked?0xffcdeaff:blue,2.f);
@@ -952,7 +1014,13 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
         logo_.reset(static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(1),
                                                    IMAGE_ICON,logoSize_,logoSize_,LR_DEFAULTCOLOR)));
     }
-    if (logo) DrawIconEx(dc,px(compact?11:17),px(23),logo_?logo_.get():logo,px(40),px(40),0,nullptr,DI_NORMAL);
+    if (logo) {
+        if (setupMode) {
+            const Box banner=shifted(hero);
+            if (banner.bottom()>0 && banner.y<height)
+                DrawIconEx(dc,px(banner.x+22),px(banner.y+(banner.h-40)/2),logo_?logo_.get():logo,px(40),px(40),0,nullptr,DI_NORMAL);
+        } else DrawIconEx(dc,px(compact?11:17),px(23),logo_?logo_.get():logo,px(40),px(40),0,nullptr,DI_NORMAL);
+    }
     RestoreDC(dc,state);
 }
 } // namespace lume

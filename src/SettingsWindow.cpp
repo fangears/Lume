@@ -63,7 +63,7 @@ void App::SettingsForeground() {
     else if (zonesFront_) Render(false);
 }
 
-void App::OpenSettings(std::optional<SettingsView::Page> page) {
+void App::OpenSettings(std::optional<SettingsView::Page> page,bool setup) {
     if (closing_ || drag_.source) return;
     mission_.Close();
     TrayPanel(false);
@@ -97,8 +97,14 @@ void App::OpenSettings(std::optional<SettingsView::Page> page) {
         }
         titleTheme(settingsWindow_,palette_.dark);
     }
-    if (page) {
+    if (setup) {
+        preferences_->EnterSetup();
+        preferences_->keyboard=false;
+    } else if (page) {
         preferences_->Navigate(*page);
+        preferences_->keyboard=false;
+    } else if (preferences_->setupMode) {
+        preferences_->Navigate(SettingsView::Page::Dock);
         preferences_->keyboard=false;
     }
     readAutoStart(*preferences_);
@@ -216,6 +222,70 @@ void App::ConfirmUpdate(bool requireConfirmation) {
     RefreshUpdate();
 }
 
+void App::ResetSettings(ResetMode mode,bool openSetup) {
+    if (closing_ || drag_.source) return;
+    const bool beforeDock=model_.showDock,beforeMenu=model_.showMenuBar,beforeStage=model_.stageMode;
+    const auto beforeStyle=model_.zoneStyle;
+    const bool beforeGestures=model_.missionGestures;
+    const auto beforeKeys=model_.missionKeys;
+    model_.ResetDefaults(mode);
+    if (!model_.showZones) active_=false;
+    if (!model_.genieEffect) genie_.Stop();
+    dockPreview_.Hide();
+    dock_.motion.Clear();
+    desktopTap_={};
+    for (int i=0;i<int(missionHotkeys_.size());++i)
+        if (model_.missionKeys[i]!=beforeKeys[i] || (model_.missionKeys[i].key && !missionHotkeys_[i]))
+            BindMissionKey(i,model_.missionKeys[i]);
+    if (model_.missionGestures!=beforeGestures) {
+        if (model_.missionGestures) touchpad_.Start(board_.hwnd,touchpadEvent);
+        else touchpad_.Stop();
+    }
+    updates_.Automatic(model_.autoUpdate);
+    if (!model_.autoUpdate) KillTimer(board_.hwnd,FirstUpdate);
+    if (model_.stageMode!=beforeStage) SyncStageEnabled(model_.stageMode);
+    if (model_.showDock!=beforeDock) SyncBarRunning(true);
+    if (model_.showMenuBar!=beforeMenu) SyncBarRunning(false);
+    if (model_.zoneStyle!=beforeStyle) SyncZoneStyle();
+    if (model_.showDock) LoadPinIcons();
+    SyncTabs(model_.windows);
+    ApplyShell();
+    RefreshGlass();
+    RefreshWindows();
+    AutoRails();
+    dirty_=true;
+    Save();
+    if (openSetup) OpenSettings(std::nullopt,true);
+    else RefreshSettings();
+}
+
+void App::ConfirmReset(ResetMode mode) {
+    if (updatePrompt_ || closing_) return;
+    const bool full=mode==ResetMode::Full;
+    const wchar_t* title=full?L"完全初始化微光桌面？":L"恢复微光默认设置？";
+    const wchar_t* description=full?
+        L"将清除所有个人偏好、程序坞常驻应用和自定义分区规则，并恢复为默认配置（默认启用程序坞，关闭桌面分区和台前调度）。":
+        L"将恢复为默认开关与外观（默认启用程序坞，关闭桌面分区和台前调度）。程序坞常驻应用和桌面分区归类会保留。";
+    TASKDIALOG_BUTTON buttons[]={{IDYES,full?L"完全初始化":L"恢复默认设置"},{IDCANCEL,L"取消"}};
+    TASKDIALOGCONFIG prompt{sizeof(prompt)};
+    prompt.hwndParent=settingsWindow_?settingsWindow_:board_.hwnd;
+    prompt.dwFlags=TDF_ALLOW_DIALOG_CANCELLATION|TDF_POSITION_RELATIVE_TO_WINDOW|TDF_USE_HICON_MAIN;
+    prompt.hMainIcon=logo_;
+    prompt.pszWindowTitle=L"初始化设置";
+    prompt.pszMainInstruction=title;
+    prompt.pszContent=description;
+    prompt.pszFooter=L"仅重置微光自身配置，不会删除或移动桌面上的任何真实文件。";
+    prompt.cButtons=unsigned(std::size(buttons));
+    prompt.pButtons=buttons;
+    prompt.nDefaultButton=IDCANCEL;
+    int result{};
+    updatePrompt_=true;
+    const auto hr=TaskDialogIndirect(&prompt,&result,nullptr,nullptr);
+    updatePrompt_=false;
+    FlushDeferred();
+    if (SUCCEEDED(hr) && result==IDYES && !closing_) ResetSettings(mode,full);
+}
+
 void App::ApplySetting(SettingsView::Row row) {
     if (!row.enabled || !preferences_ || closing_ || drag_.source || menuOpen_) return;
     using Opt=SettingsView::Option;
@@ -325,6 +395,12 @@ void App::ApplySetting(SettingsView::Row row) {
     case Opt::Counts: m.zoneCounts=!m.zoneCounts;Changed();return;
     case Opt::Manage: DestroyWindow(settingsWindow_);Board(true);return;
     case Opt::NewZone: ZoneName();return;
+    case Opt::ArrangeZones: m.Arrange();Changed();return;
+    case Opt::OpenSetup: v.EnterSetup();RefreshSettings();return;
+    case Opt::FinishSetup: DestroyWindow(settingsWindow_);return;
+    case Opt::EnterSettings: v.Navigate(SettingsView::Page::Dock);RefreshSettings();return;
+    case Opt::ResetDefaults: ConfirmReset(ResetMode::Defaults);return;
+    case Opt::ResetAll: ConfirmReset(ResetMode::Full);return;
     case Opt::AutoStart: {
         if (!v.autoStart) return;
         const bool desired=!*v.autoStart;
@@ -523,7 +599,7 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
             return 0;
         }
         if (msg==WM_SYSKEYDOWN) break;
-        if (w=='C' && v.page==SettingsView::Page::Agent && (GetKeyState(VK_CONTROL)&0x8000) &&
+        if (w=='C' && !v.setupMode && v.page==SettingsView::Page::Agent && (GetKeyState(VK_CONTROL)&0x8000) &&
             !(GetKeyState(VK_MENU)&0x8000)) {
             constexpr int copy=SettingsView::navCount;
             if (!(l&(1LL<<30)) && int(v.rows.size())>copy && v.rows[copy].option==SettingsView::Option::CopyAgentPrompt) {
@@ -545,7 +621,8 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
                 if (next>=0 && next<int(v.rows.size()) && v.rows[next].option==option &&
                     (option!=Opt::Position || v.rows[next].index==v.rows[v.focus].index) && v.Focus(next))
                     ApplySetting(v.rows[next]);
-            } else v.Focus(w==VK_LEFT?static_cast<int>(v.page):SettingsView::navCount);
+            } else if (!v.setupMode) v.Focus(w==VK_LEFT?static_cast<int>(v.page):SettingsView::navCount);
+            else v.Focus(v.focus+(w==VK_RIGHT?1:-1));
             break;
         }
         case VK_HOME: v.Scroll(-v.limit);break;

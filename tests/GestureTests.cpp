@@ -116,6 +116,7 @@ int App::Run(bool,bool,Clock::time_point,Startup) {
     rail_.hwnd=host.h;
     const auto screen=MonitorFromWindow(before.h,MONITOR_DEFAULTTONEAREST);
     rail_.band.screen=screen;
+    model_.stageMode=true;
     model_.displays={screen};
     WindowItem w{before.h,GetCurrentProcessId(),L"同名",L"浏览器",L"chrome.exe"};
     w.monitor=screen;

@@ -29,6 +29,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     App::Startup startup=App::Startup::Normal;
     if (option==L"--settings") startup=App::Startup::Settings;
     if (option==L"--updates") startup=App::Startup::Updates;
+    if (option==L"--setup") startup=App::Startup::Setup;
+    const bool requestReset=option==L"--reset-defaults";
     for (const std::wstring_view prefix:{update::successOption,update::failureOption}) {
         if (!option.starts_with(prefix)) continue;
         if (!update::CleanAfterRestart(option.substr(prefix.size()))) return 4;
@@ -80,7 +82,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     }
     HANDLE lock = CreateMutexW(nullptr,FALSE,desktopLock);
     if (!lock) return 1;
-    if (GetLastError()==ERROR_ALREADY_EXISTS || requestRail || requestSpace || option==L"--quit" || option==L"--status") {
+    if (GetLastError()==ERROR_ALREADY_EXISTS || requestRail || requestSpace || requestReset || option==L"--quit" || option==L"--status") {
         HWND wnd = FindWindowW(mainClass,nullptr);
         if (wnd && option!=L"--quiet") {
             DWORD pid{};
@@ -92,18 +94,33 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
             const bool sameImage=!self.empty() && !other.empty() &&
                 CompareStringOrdinal(self.c_str(),-1,other.c_str(),-1,TRUE)==CSTR_EQUAL;
             if (sameImage) {
-                if (option!=L"--status" && !requestSpace) AllowSetForegroundWindow(pid);
+                if (option!=L"--status" && !requestSpace && !requestReset) AllowSetForegroundWindow(pid);
                 if (requestSpace) {
                     const bool sent=!!PostMessageW(wnd,setReserve,display,reserve);
                     CloseHandle(lock);
                     return sent?0:5;
                 }
+                if (requestReset) {
+                    const bool sent=!!PostMessageW(wnd,resetDefaults,0,0);
+                    CloseHandle(lock);
+                    return sent?0:5;
+                }
+                const WPARAM settingsParam=startup==App::Startup::Setup?2:(startup!=App::Startup::Settings?1:0);
                 PostMessageW(wnd,option==L"--quit" ? quit : requestRail ? openRail : requestSettings?openSettings:
-                             option==L"--status"?diagnose:openBoard,requestSettings?startup!=App::Startup::Settings:display,0);
+                             option==L"--status"?diagnose:openBoard,requestSettings?settingsParam:display,0);
             } else {
                 CloseHandle(lock);
-                return requestSpace?5:0;
+                return (requestSpace || requestReset)?5:0;
             }
+        } else if (requestReset) {
+            Model model;
+            const auto path=DesktopSettingsPath(true);
+            if (path.empty()) {CloseHandle(lock);return 4;}
+            if (GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES) model.Load(path);
+            model.ResetDefaults(ResetMode::Defaults);
+            const bool saved=model.Save(path);
+            CloseHandle(lock);
+            return saved?0:4;
         }
         CloseHandle(lock);
         return requestSpace?5:0;

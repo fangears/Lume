@@ -66,7 +66,7 @@ class App {
     friend struct PanelTest;
 #endif
 public:
-    enum class Startup { Normal,Settings,Updates,UpdateFailed };
+    enum class Startup { Normal,Settings,Updates,UpdateFailed,Setup };
     int Run(bool quiet,bool profile,Clock::time_point started,Startup startup=Startup::Normal);
     ~App();
     static void NotifyBalloon(HWND board,const wchar_t* title,const wchar_t* message,
@@ -210,6 +210,7 @@ private:
     bool watchingFiles_{},scanAgain_{},inLayout_{},closing_{},switchingSpace_{};
     bool agentBusy_{};
     bool agentInstall_{};
+    std::optional<ResetMode> agentReset_;
     bool agentZonesPending_{};
     void FinishAgentZones();
     std::optional<WindowItem> agentEndTask_;
@@ -444,9 +445,11 @@ private:
     void Calendar(bool show);
     void MoveMonth(int step);
     void Control(bool show);
-    void OpenSettings(std::optional<SettingsView::Page> page=std::nullopt);
+    void OpenSettings(std::optional<SettingsView::Page> page=std::nullopt,bool setup=false);
     void SettingsForeground();
     void RefreshSettings();
+    void ResetSettings(ResetMode mode,bool openSetup=false);
+    void ConfirmReset(ResetMode mode);
     void RefreshUpdate();
     void UpdateChanged();
     void ConfirmUpdate(bool requireConfirmation=false);

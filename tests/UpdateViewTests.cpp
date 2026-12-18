@@ -35,14 +35,17 @@ void layouts() {
         view.update.detail=phase==Failed?L"暂时无法完成操作，请稍后重试。":L"";
         for (int w:{480,609,610,761,762,824,1280}) for (int h:{370,419,420,519,520,540,610,900}) {
             view.Arrange(m,w,h);
-            expect(view.rows.size()==action+4 && view.rows[int(Page::Updates)].checked);
-            expect(view.groups.size()==3 && view.groups.front().area==view.hero);
-            expect(view.hero.bottom()<view.groups[1].area.y && view.groups[1].area.bottom()<view.groups.back().area.y);
+            expect(view.rows.size()==action+7 && view.rows[int(Page::Updates)].checked);
+            expect(view.groups.size()==4 && view.groups.front().area==view.hero);
+            expect(view.hero.bottom()<view.groups[1].area.y && view.groups[1].area.bottom()<view.groups[2].area.y &&
+                   view.groups[2].area.bottom()<view.groups[3].area.y);
             expect(view.rows[action].option==primary && view.rows[action+1].option==Option::AutoStart);
             expect(view.rows[action+1].checked==dark);
             expect(view.rows[action+2].option==Option::AutoUpdate && view.rows[action+2].checked==view.update.automatic);
             expect(view.rows[action+3].option==Option::ReleaseNotes);
-            if (h>=540) expect(!view.limit);
+            expect(view.rows[action+4].option==Option::OpenSetup && view.rows[action+5].option==Option::ResetDefaults &&
+                   view.rows[action+6].option==Option::ResetAll);
+            if (h>=900) expect(!view.limit);
             for (int i=0;i<int(view.rows.size());++i) {
                 const auto& row=view.rows[i];
                 const auto b=row.area;
@@ -109,6 +112,28 @@ void stateChanges() {
         expect(view.rows[int(page)].checked && view.Focus(action));
         expect(view.focus==action && view.rows[view.focus].option!=Option::Navigate);
     }
+    // 初始化向导页在不同尺寸和缩放下均可完整命中和键盘导航。
+    view.EnterSetup();
+    expect(view.setupMode && view.NavRows()==0);
+    for (int w:{480,610,824,1280}) for (int h:{370,520,610,900}) {
+        view.Arrange(m,w,h);
+        expect(view.sidebar==0 && view.groups.size()==1 && view.rows.size()==6);
+        expect(view.rows[0].option==Option::Dock && view.rows[0].checked==m.showDock);
+        expect(view.rows[1].option==Option::SystemBar && view.rows[1].checked==m.HideNativeTaskbar());
+        expect(view.rows[2].option==Option::Zones && view.rows[2].checked==m.showZones);
+        expect(view.rows[3].option==Option::Stage && view.rows[3].checked==m.stageMode);
+        expect(view.rows[4].option==Option::EnterSettings && view.rows[5].option==Option::FinishSetup);
+        if (h>=610) expect(!view.limit);
+        for (int i=0;i<int(view.rows.size());++i) {
+            expect(view.Focus(i) && view.focus==i);
+            const auto b=view.rows[i].area;
+            const int y=b.y-view.scroll;
+            expect(b.x>=0 && b.right()<=w && y>=0 && y+b.h<=h);
+            expect(view.Hit({b.x+b.w/2,y+b.h/2})==i);
+        }
+    }
+    view.Navigate(Page::Dock);
+    expect(!view.setupMode && view.NavRows()==action);
 }
 }
 void TestUpdateView() {

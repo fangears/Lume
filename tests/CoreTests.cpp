@@ -187,6 +187,8 @@ void ZoneSettings() {
     TestZoneSnap();
     namespace fs=std::filesystem;
     Model model;
+    CHECK(model.showDock && model.showMenuBar && model.hideTaskbar && model.autoZones);
+    CHECK(!model.showZones && !model.stageMode);
     CHECK(model.missionKeys==defaultMissionKeys && model.genieEffect && model.missionMotion);
     CHECK(model.missionPinned && model.missionGestures && model.tabPreviews);
     MissionKey temp{};
@@ -279,6 +281,27 @@ void ZoneSettings() {
         [](const Button& b){return b.action==Action::NewZone;}));
     CHECK(model.RemoveZone(id) && std::ranges::any_of(model.Board().buttons,
         [](const Button& b){return b.action==Action::NewZone;}));
+    // 验证统一默认值恢复与完全初始化。
+    Model resetTest;
+    resetTest.files={{L"C:\\Desktop\\a.txt",L"a.txt",L"文档",{}}};
+    resetTest.showDock=false;
+    resetTest.showZones=true;
+    resetTest.stageMode=true;
+    resetTest.dockStyle=DockStyle::Opaque;
+    resetTest.zoneStyle=ZoneStyle::Dark;
+    resetTest.dockZoom=200;
+    CHECK(resetTest.AddPin({L"C:\\Demo\\app.exe",{},L"示例"}));
+    const int customId=resetTest.AddZone(L"自建");
+    CHECK(customId>=firstCustom && resetTest.Assign(resetTest.files[0].path,customId));
+    resetTest.ResetDefaults(ResetMode::Defaults);
+    CHECK(resetTest.showDock && resetTest.showMenuBar && resetTest.hideTaskbar && resetTest.autoZones);
+    CHECK(!resetTest.showZones && !resetTest.stageMode);
+    CHECK(resetTest.dockStyle==DockStyle::Frosted && resetTest.zoneStyle==ZoneStyle::Frosted &&
+          resetTest.dockZoom==defaultDockZoom && resetTest.PinnedCount()==1 &&
+          resetTest.zones.contains(customId) && resetTest.assigned.size()==1);
+    resetTest.ResetDefaults(ResetMode::Full);
+    CHECK(resetTest.showDock && !resetTest.showZones && !resetTest.stageMode &&
+          resetTest.PinnedCount()==0 && !resetTest.zones.contains(customId) && resetTest.assigned.empty());
 }
 
 void MotionTests() {

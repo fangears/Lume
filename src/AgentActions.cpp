@@ -183,6 +183,18 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
         accepted=IsWindowVisible(app.settingsWindow_)!=FALSE;
         break;
     }
+    case Verb::Setup:
+        app.OpenSettings(std::nullopt,true);
+        accepted=IsWindowVisible(app.settingsWindow_)!=FALSE;
+        break;
+    case Verb::ResetSettings: {
+        const auto scope=String(plan,L"scope");
+        if (scope!=L"defaults" && scope!=L"all") throw Invalid{L"重置范围只支持 defaults 或 all。"};
+        app.agentReset_=scope==L"all"?ResetMode::Full:ResetMode::Defaults;
+        accepted=PostMessageW(app.board_.hwnd,agentConfirm,0,0)!=FALSE;
+        if (!accepted) app.agentReset_.reset();
+        break;
+    }
     case Verb::CloseSettings:if (app.settingsWindow_) accepted=DestroyWindow(app.settingsWindow_)!=FALSE;break;
     case Verb::Board:app.Board(true);break;
     case Verb::CloseBoard:app.Board(false);break;
@@ -353,7 +365,7 @@ desktop::Result AgentRuntime::Execute(const JsonObject& plan) {
     output.SetNamedValue(L"operation",Text(L"action"));
     output.SetNamedValue(L"action",Text(spec.action));
     output.SetNamedValue(L"accepted",Boolean(true));
-    if (verb==Verb::EndTask || verb==Verb::InstallUpdate) output.SetNamedValue(L"pending",Boolean(true));
+    if (verb==Verb::EndTask || verb==Verb::InstallUpdate || verb==Verb::ResetSettings) output.SetNamedValue(L"pending",Boolean(true));
     return {0,winrt::to_string(output.Stringify())};
 }
 } // namespace lume

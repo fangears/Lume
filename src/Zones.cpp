@@ -353,6 +353,24 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
     return result;
 }
 
+void Model::ResetDefaults(ResetMode mode) {
+    for (const auto& option:preferences) this->*option.value=option.defaultValue;
+    for (const auto& flag:layoutFlags) this->*flag.value=flag.defaultValue;
+    zoneStyle=ZoneStyle::Frosted;
+    dockStyle=DockStyle::Frosted;
+    dockZoom=defaultDockZoom;
+    missionKeys=defaultMissionKeys;
+    if (mode==ResetMode::Full) {
+        ResetZones();
+        useFullWidth.clear();
+        stageSides.clear();
+        pins.clear();
+        firstDock=0;
+    }
+    UpdatePrimaryDock();
+    Classify();
+}
+
 // 保留原有格式，旧版本可忽略新增的常驻记录。不保存窗口标题或启动参数。
 bool Model::Save(const std::wstring& path) const {
     if (path.empty()) return false;
@@ -370,9 +388,12 @@ bool Model::Save(const std::wstring& path) const {
     if (!format(L"ZoneMode\t%ls\r\n",autoZones?L"Automatic":L"Manual")) return false;
     // 新布局中 80 也是用户可以主动指定的普通纵坐标。
     if (!append(L"ZoneTop\tAdaptive\r\n")) return false;
-    // 新选项默认开启，只写用户关闭的项目，旧版仍可读取原有分区和常驻应用。
-    for (const auto& option:preferences)
-        if (!(this->*option.value) && !format(L"Off\t%ls\r\n",option.name)) return false;
+    // 仅写出与默认值不同的开关项，兼容旧版布局读取。
+    for (const auto& option:preferences) {
+        const bool current=this->*option.value;
+        if (current!=option.defaultValue && !format(current?L"On\t%ls\r\n":L"Off\t%ls\r\n",option.name))
+            return false;
+    }
     for (size_t i=0;i<missionKeys.size();++i) {
         const auto& key=missionKeys[i];
         if (key!=defaultMissionKeys[i] &&
@@ -439,7 +460,7 @@ bool Model::Load(const std::wstring& path) {
     stageMode=stage==1;
     bool modeSaved=false,adaptiveTop=false;
     autoZones=false;
-    for (const auto& option:preferences) this->*option.value=true;
+    for (const auto& option:preferences) this->*option.value=option.defaultValue;
     zoneStyle=ZoneStyle::Frosted;
     dockStyle=DockStyle::Frosted;
     dockZoom=defaultDockZoom;
@@ -459,9 +480,10 @@ bool Model::Load(const std::wstring& path) {
         start[wcscspn(start,L"\r\n")]=0;
         int id{},folded{},descending{};
         Box b;
-        if (!wcscmp(text,L"Off")) {
+        if (!wcscmp(text,L"Off") || !wcscmp(text,L"On")) {
+            const bool enabled=text[1]==L'n';
             for (const auto& option:preferences)
-                if (!wcscmp(start,option.name)) {this->*option.value=false;break;}
+                if (!wcscmp(start,option.name)) {this->*option.value=enabled;break;}
         } else if (!wcscmp(text,L"MissionAll") || !wcscmp(text,L"MissionCurrent")) {
             missionKeys[!wcscmp(text,L"MissionCurrent")].Parse(start);
         } else if (!wcscmp(text,L"ZoneMode")) {

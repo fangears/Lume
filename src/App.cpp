@@ -70,7 +70,7 @@ bool App::Create(Surface& s,LPCWSTR name,LPCWSTR title) {
     return s.hwnd!=nullptr;
 }
 
-int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup startup) {
+int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) {
     started_=started;
     profile_=profile;
     owner=this;
@@ -120,6 +120,8 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     // 启动只挂载桌面层，管理面板由用户显式召唤，不能覆盖已有应用或抢走焦点。
     preparing_=Preparing::Area;
     launch_=startup;
+    if (preferences==StartupSettings::Created && !quiet && !profile && launch_==Startup::Normal)
+        launch_=Startup::Setup;
     if (preferences==StartupSettings::AutoStartFailed)
         NotifyProblem(L"未能登记登录启动项。请在“启动与更新”中检查。");
     else if (preferences==StartupSettings::ReadFailed || preferences==StartupSettings::SaveFailed)
@@ -359,7 +361,9 @@ void App::CheckStartup() {
     renderMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
     if (model_.showDock) UpdateWindow(dock_.hwnd);
     firstPaint_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-    if (launch_!=Startup::Normal) PostMessageW(board_.hwnd,openSettings,launch_!=Startup::Settings,0);
+    if (launch_!=Startup::Normal)
+        PostMessageW(board_.hwnd,openSettings,
+                     launch_==Startup::Setup?2:(launch_!=Startup::Settings?1:0),0);
     if (model_.desktopReady || !watchingFiles_) Benchmark();
 }
 
@@ -2079,6 +2083,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         } else if (std::exchange(agentInstall_,false)) {
             OpenSettings(SettingsView::Page::Updates);
             ConfirmUpdate(true);
+        } else if (auto resetMode=std::exchange(agentReset_,{})) {
+            ConfirmReset(*resetMode);
         }
         return 0;
     }
@@ -2086,7 +2092,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (&s!=&board_ || !IsDesktopPlan(l)) break;
         const bool busy=closing_ || preparing_!=Preparing::Ready || drag_.source || menuOpen_ ||
                         input_.worker.joinable() || updatePrompt_ || inLayout_ || agentBusy_ ||
-                        agentEndTask_ || agentInstall_ || (preferences_ && preferences_->recording>=0) ||
+                        agentEndTask_ || agentInstall_ || agentReset_ || (preferences_ && preferences_->recording>=0) ||
                         (mission_.Active() && PlanMutatesDesktop(l));
         const bool files=!busy && PlanNeedsDesktop(l);
         if (files && !scanFailed_ && (!model_.desktopReady || desktopDirty_) && !worker_.joinable()) ScanFiles();
@@ -2117,11 +2123,19 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (model_.showZones) Board(true); else OpenSettings(); return 0;
     case UpdateService::changed: if (s.view==View::Board) UpdateChanged(); return 0;
     case openSettings:
-        if (preparing_!=Preparing::Ready) {launch_=w?Startup::Updates:Startup::Settings;return 0;}
+        if (preparing_!=Preparing::Ready) {
+            launch_=w==2?Startup::Setup:w?Startup::Updates:Startup::Settings;
+            return 0;
+        }
         if (!menuOpen_ && !drag_.source) {
-            if (w) OpenSettings(SettingsView::Page::Updates);
+            if (w==2) OpenSettings(std::nullopt,true);
+            else if (w) OpenSettings(SettingsView::Page::Updates);
             else OpenSettings();
         }
+        return 0;
+    case resetDefaults:
+        if (preparing_==Preparing::Ready && !menuOpen_ && !drag_.source && !updatePrompt_)
+            ResetSettings(ResetMode::Defaults);
         return 0;
     case setReserve:
         if (w && w<=model_.stageDisplays.size() && (l==0 || l==1) &&

@@ -75,6 +75,7 @@ void CheckPage(const Layout& page,int height) {
 
 void CheckGroupedPages(HMONITOR a,HMONITOR b) {
     Model m;
+    m.stageMode=true;
     m.displays={a,b};
     m.stageDisplays={{a,12,L"主屏"},{b,13,L"副屏"}};
     std::vector<WindowItem> apps{
@@ -171,6 +172,7 @@ void CheckIndependentWindows(HMONITOR a,HMONITOR b) {
 
 void CheckSnapGroups(HMONITOR a,HMONITOR b) {
     Model m;
+    m.stageMode=true;
     m.displays={a,b};
     auto left=Window(1,a,L"edit.exe"),right=Window(2,a,L"chat.exe");
     auto ordinary=Window(3,a,L"EDIT.exe"),sibling=Window(4,a,L"edit.exe");

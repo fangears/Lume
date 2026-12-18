@@ -22,7 +22,7 @@
 
 回到桌面后，点顶栏左端的微光图标打开设置。顶栏已关闭时，可从控制中心进入设置。设置窗口也可从程序坞和台前调度切换。更新后会逐屏复核侧栏预留。[两组分屏和两个单窗的侧栏示例](docs/stage-cards-0.16.png) · [预留失败时重试](docs/reserve-0.13.1.png)
 
-0.18.2 全新配置默认开启各模块和当前账户的登录启动，已有配置保留原开关。可在「[启动与更新](docs/startup-0.15.png)」调整登录启动。Windows 10 兼容性仍需实机核对。
+全新配置默认启用程序坞、顶部状态栏与当前账户的登录启动，桌面分区和台前调度默认关闭，已有配置保留原开关。首次启动提供初始化向导，也可随时在「[启动与更新](docs/startup-0.15.png)」打开初始化向导或恢复默认设置。Windows 10 兼容性仍需实机核对。
 
 **[0.18.2 快捷版 · 下载即用](https://github.com/fangears/Lume/releases/download/v0.18.2/Lume-0.18.2-Portable-x64.exe)**　·　[安装版](https://github.com/fangears/Lume/releases/download/v0.18.2/Lume-0.18.2-Setup-x64.exe)　·　[文件校验清单](https://github.com/fangears/Lume/releases/download/v0.18.2/SHA256SUMS.txt)　·　[版本记录](https://github.com/fangears/Lume/releases)
 
@@ -48,7 +48,7 @@ Get-Content -LiteralPath .\SHA256SUMS.txt
 
 </details>
 
-**首次运行默认隐藏系统任务栏。** 右击顶栏空白处，选择「设置…」打开[独立设置](docs/dock-0.18.1.png)。在「程序坞与顶栏」页关闭「隐藏系统任务栏」即可恢复任务栏。要退出微光，请点时钟左侧的控制中心图标，选择底部的「退出微光并恢复系统桌面」。
+**首次运行默认启用程序坞并隐藏系统任务栏（桌面分区与台前调度默认关闭）。** 首次启动会自动打开初始化向导，也可右击顶栏空白处选择「设置…」打开[独立设置](docs/dock-0.18.1.png)，或在「启动与更新」中随时重新运行初始化向导 / 恢复默认设置（命令行支持 `--setup`、`--reset-defaults`）。在「程序坞与顶栏」页关闭「隐藏系统任务栏」即可恢复任务栏。要退出微光，请点时钟左侧的控制中心图标，选择底部的「退出微光并恢复系统桌面」。
 
 ## 0.18.2 快速上手
 

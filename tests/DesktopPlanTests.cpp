@@ -30,7 +30,7 @@ Model sample() {
 
 void manual(const std::wstring& settings) {
     Model empty;
-    check(empty.showZones && empty.autoZones && empty.stageMode && empty.showDock && empty.showMenuBar);
+    check(!empty.showZones && empty.autoZones && !empty.stageMode && empty.showDock && empty.showMenuBar);
     check(empty.HideNativeTaskbar() && empty.dockMagnify && empty.dockScreens && empty.dockDesktops &&
           empty.parkOnDesktop && empty.stageAnimations && empty.zoneCounts && empty.genieEffect &&
           empty.missionMotion && empty.autoUpdate && empty.missionKeys[0].key && empty.missionKeys[1].key);
