@@ -33,11 +33,12 @@ const Handle handles[]{
 };
 void resizeHandles() {
     Model m;
+    const auto zm=m.ZoneMetrics();
     const int id=m.AddZone(L"项目");
     auto& z=m.zones.at(id);
     m.files.push_back({L"1.txt",L"文件",L"文档"});
     expect(m.Assign(m.files.front().path,id));
-    for (int width:{224,321,472}) {
+    for (int width:{zm.minW,321,472}) {
         z.placement={40,160,width,146};
         const auto layout=find(m.Zones(),id);
         const int w=layout.bounds.w,h=layout.bounds.h;
@@ -57,12 +58,13 @@ void resizeHandles() {
             const auto& b=at(x<0?inset:x>0?w-1-inset:w/2,y<0?inset:y>0?h-1-inset:h/2);
             expect(b.action==Action::Resize && b.index==code && ZoneResizeCursor(code)==cursor);
         }
-        expect(at(28,25).action==Action::Move && at(w-35,45).action==Action::Move);
-        expect(at(w-13,10).action==Action::Fold && at(w-66,15).action==Action::Menu);
-        expect(at(16,51).action==Action::File && at(16,51).index==0);
+        expect(at(28,zm.header/2).action==Action::Move && at(w-20,zm.header-2).action==Action::Move);
+        expect(at(w-8-zm.buttonSize/2,zm.header/2).action==Action::Fold &&
+               at(w-10-zm.buttonSize-zm.buttonSize/2,zm.header/2).action==Action::Menu);
+        expect(at(16,zm.header+2).action==Action::File && at(16,zm.header+2).index==0);
         z.folded=true;
         const auto folded=find(m.Zones(),id);
-        const auto title=folded.Hit(4,25);
+        const auto title=folded.Hit(4,zm.header/2);
         expect(folded.buttons.size()==3 && title>=0 && folded.buttons[title].action==Action::Move);
         z.folded=false;
     }
@@ -70,6 +72,8 @@ void resizeHandles() {
 void resizeDirections(bool overlay) {
     Model m;
     m.width=1600;m.height=1000;m.overlay=overlay;
+    const auto zm=m.ZoneMetrics();
+    const int minH=zm.header+zm.row+zm.foot;
     const int id=m.AddZone(L"项目");
     auto& z=m.zones.at(id);
     const Box start{420,320,400,300};
@@ -80,7 +84,7 @@ void resizeDirections(bool overlay) {
         // 横向拖动竖边时，鼠标上下漂移不改变高度。拖上、下边时同理。
         expect(drag.Preview(x?0:300,y?0:-400)==start);
         const auto small=drag.Preview(-x*4000,-y*4000);
-        expect(small.w==(x?224:start.w) && small.h==(y?146:start.h));
+        expect(small.w==(x?zm.minW:start.w) && small.h==(y?minH:start.h));
         const auto large=drag.Preview(x*4000,y*4000);
         expect(large.x==(x<0?area.x:start.x) && large.right()==(x>0?area.right():start.right()));
         expect(large.y==(y<0?area.y:start.y) && large.bottom()==(y>0?area.bottom():start.bottom()));
@@ -159,10 +163,11 @@ void edges() {
     expect(source.placement==start);
     expect(!drag.Finish(m,true) && source.placement==start);
 
+    const auto zm=m.ZoneMetrics();
     other.placement={600,100,380,320};
     auto resize=begin(m,id,true);
     expect(resize.Preview(220,115)==Box{60,100,526,320});
-    expect(resize.Preview(-500,-500)==Box{60,100,224,146});
+    expect(resize.Preview(-500,-500)==Box{60,100,zm.minW,zm.header+zm.row+zm.foot});
     expect(resize.Preview(5000,5000)==Box{60,100,1528,826});
     expect(resize.Preview(0,0)==start && !resize.Finish(m,false));
     other.placement={60,520,420,200};
@@ -185,17 +190,19 @@ void edges() {
 void folded() {
     Model m;
     m.autoZones=true;
+    const int hdr=m.ZoneMetrics().header;
     const int id=m.AddZone(L"叠放");
     auto& source=m.zones.at(id);
     source.placement={70,120,300,354};
     m.zones.at(1).placement={500,320,300,300};
     source.folded=m.zones.at(1).folded=true;
     auto drag=begin(m,id);
-    expect(drag.Preview(435,269)==Box{500,384,300,50});
-    expect(drag.Finish(m,false) && source.placement==Box{500,384,300,354});
+    const int below=320+hdr+zoneGap;
+    expect(drag.Preview(435,below-120+5)==Box{500,below,300,hdr});
+    expect(drag.Finish(m,false) && source.placement==Box{500,below,300,354});
     auto lower=begin(m,id);
     const auto visible=lower.Preview(0,5000);
-    expect(visible.bottom()==m.height-74 && visible.h==50);
+    expect(visible.bottom()==m.height-74 && visible.h==hdr);
     expect(lower.Finish(m,false) && find(m.Zones(),id).bounds==visible);
     source.folded=false;
     const auto open=find(m.Zones(),id).bounds;
@@ -212,7 +219,7 @@ void automaticColumns(bool right) {
         m.files.push_back({std::to_wstring(i),L"示例",std::wstring(categories[i<18?1:2]),{}});
     m.Classify();
     const int id=m.AddZone(L"项目");
-    const Box start=m.zones.at(id).placement={550,710,472,146};
+    const Box start=m.zones.at(id).placement={550,710,m.ZoneMetrics().maxW,146};
     const auto before=m.Zones(true);
     const Box first=find(before,1).bounds,second=find(before,2).bounds;
     expect(first.x==second.x && first.bottom()+zoneGap==second.y);
@@ -345,7 +352,7 @@ void manageStack() {
     m.zones.at(first).placement={480,zoneGap,320,146};
     m.zones.at(second).placement={480,zoneGap+146+zoneGap,320,146};
     m.zones.at(second).folded=true;
-    m.zones.at(last).placement={480,m.zones.at(second).placement.y+50+zoneGap,320,146};
+    m.zones.at(last).placement={480,m.zones.at(second).placement.y+m.ZoneMetrics().header+zoneGap,320,146};
     m.zones.at(separate).placement={80,150,320,146};
     const auto before=m.Zones();
     m.overlay=true;
@@ -369,21 +376,24 @@ void limitedSpace() {
     m.autoZones=true;
     m.width=998;
     const int id=m.AddZone(L"项目");
-    m.zones.at(id).placement={100,428,472,146};
     const auto neighbor=find(m.Zones(true),1).bounds;
+    const int tightW=neighbor.x-24;
+    m.zones.at(id).placement={100,428,tightW,146};
     auto drag=begin(m,id);
     // 只剩 12 个逻辑像素的空间，优先保住分区大小与可见范围。
     const auto left=drag.Preview(-82,neighbor.y+4-428);
-    expect(left==Box{12,zoneGap,472,146} && left.right()+12==neighbor.x);
+    expect(left==Box{12,zoneGap,tightW,146} && left.right()+12==neighbor.x);
     expect(drag.Finish(m,false));
     const auto settled=m.Zones();
     expect(find(settled,id).bounds==left && find(settled,1).bounds==neighbor);
 
     m.width=240;
     m.height=280;
-    m.zones.at(id).placement.y=0;
+    const auto zm=m.ZoneMetrics();
+    const int minH=zm.header+zm.row+zm.foot;
+    m.zones.at(id).placement={12,0,216,minH};
     auto resize=begin(m,id,true);
-    expect(resize.Preview(200,-200)==Box{12,12,216,146});
+    expect(resize.Preview(200,-200)==Box{12,12,216,minH});
     expect(!resize.Finish(m,false));
 }
 }

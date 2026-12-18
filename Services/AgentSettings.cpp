@@ -10,6 +10,7 @@ namespace {
 constexpr std::wstring_view sides[]{L"auto",L"left",L"right"};
 constexpr std::wstring_view backgrounds[]{L"transparent",L"frosted",L"opaque"};
 constexpr std::wstring_view styles[]{L"frosted",L"light",L"dark"};
+constexpr std::wstring_view densities[]{L"auto",L"standard",L"compact"};
 constexpr std::wstring_view reservations[]{L"normal",L"checking",L"collapsed",L"unavailable"};
 constexpr const wchar_t* bindings[]{L"missionKeyAll",L"missionKeyCurrent"};
 struct KeyName {UINT key;const wchar_t* name;};
@@ -96,6 +97,7 @@ JsonObject Settings(const Model& model,std::optional<bool> autoStart) {
     out.SetNamedValue(L"autoStart",autoStart?Boolean(*autoStart):JsonValue::CreateNullValue());
     out.SetNamedValue(L"dockStyle",Text(backgrounds[size_t(model.dockStyle)]));
     out.SetNamedValue(L"zoneStyle",Text(styles[size_t(model.zoneStyle)]));
+    out.SetNamedValue(L"zoneDensity",Text(densities[size_t(model.zoneDensity)]));
     out.SetNamedValue(L"dockZoom",Number(model.dockZoom));
     for (int i=0;i<2;++i) out.SetNamedValue(bindings[i],Text(encodedKey(model.missionKeys[i])));
     return out;
@@ -113,6 +115,7 @@ void PatchSettings(Model& model,const JsonObject& patch,std::optional<bool>& aut
             autoStart=field.Value().GetBoolean();
         } else if (name==L"dockStyle") model.dockStyle=DockStyle(choice(field.Value().GetString(),backgrounds));
         else if (name==L"zoneStyle") model.zoneStyle=ZoneStyle(choice(field.Value().GetString(),styles));
+        else if (name==L"zoneDensity") model.zoneDensity=ZoneDensity(choice(field.Value().GetString(),densities));
         else if (name==L"dockZoom") {
             const auto zoom=Integer(field.Value().GetNumber(),125,200);
             if (std::ranges::find(dockZoomLevels,zoom)==dockZoomLevels.end()) throw Invalid{L"放大倍率只支持 125、150、175、200。"};

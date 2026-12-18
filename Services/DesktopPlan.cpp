@@ -11,8 +11,10 @@ using namespace winrt::Windows::Data::Json;
 namespace {
 constexpr std::wstring_view sorts[]{L"default",L"name",L"type",L"modified",L"created",L"size"};
 constexpr std::wstring_view styles[]{L"frosted",L"light",L"dark"};
+constexpr std::wstring_view densities[]{L"auto",L"standard",L"compact"};
 static_assert(std::size(sorts)==size_t(ZoneSort::Size)+1);
 static_assert(std::size(styles)==size_t(ZoneStyle::Dark)+1);
+static_assert(std::size(densities)==size_t(ZoneDensity::Compact)+1);
 
 void fields(const JsonObject& object,std::initializer_list<std::wstring_view> allowed) {
     for (const auto& pair:object)
@@ -34,7 +36,7 @@ int category(const DesktopItem& file) {
 std::wstring ZoneRevision(const Model& m) {
     std::wstring data;
     auto add=[&](auto n) {data+=std::to_wstring(n);data+=L'\t';};
-    add(m.autoZones);add(m.showZones);add(m.zoneCounts);add(int(m.zoneStyle));
+    add(m.autoZones);add(m.showZones);add(m.zoneCounts);add(int(m.zoneStyle));add(int(m.zoneDensity));
     for (const auto& [id,z]:m.zones) {
         add(id);add(z.folded);add(z.merged);add(int(z.order.key));add(z.order.descending);
         add(z.placement.x);add(z.placement.y);add(z.placement.w);add(z.placement.h);
@@ -90,6 +92,7 @@ std::wstring snapshot(const Model& m,const Operation* legacy=nullptr) {
     response.SetNamedValue(L"autoZones",boolean(m.autoZones));
     response.SetNamedValue(L"zoneCounts",boolean(m.zoneCounts));
     response.SetNamedValue(L"zoneStyle",text(styles[size_t(m.zoneStyle)]));
+    response.SetNamedValue(L"zoneDensity",text(densities[size_t(m.zoneDensity)]));
     struct Target {int id{},position{};};
     std::vector<Target> targets(m.files.size());
     JsonArray zones,inactive;
@@ -237,7 +240,7 @@ std::vector<Edit> prepare(Model& m,const JsonArray& entries) {
 }
 
 void patch(Model& m,const JsonObject& plan) {
-    fields(plan,{L"showZones",L"autoZones",L"zoneStyle",L"zoneCounts",L"foldAll",L"arrange",L"zones",L"unassign"});
+    fields(plan,{L"showZones",L"autoZones",L"zoneStyle",L"zoneDensity",L"zoneCounts",L"foldAll",L"arrange",L"zones",L"unassign"});
     if (plan.HasKey(L"showZones")) m.showZones=plan.GetNamedBoolean(L"showZones");
     if (plan.HasKey(L"autoZones")) m.autoZones=plan.GetNamedBoolean(L"autoZones");
     if (plan.HasKey(L"zoneCounts")) m.zoneCounts=plan.GetNamedBoolean(L"zoneCounts");
@@ -245,6 +248,11 @@ void patch(Model& m,const JsonObject& plan) {
         const auto style=std::ranges::find(styles,plan.GetNamedString(L"zoneStyle"));
         if (style==std::end(styles)) throw Invalid{L"分区外观无效。"};
         m.zoneStyle=ZoneStyle(style-styles);
+    }
+    if (plan.HasKey(L"zoneDensity")) {
+        const auto density=std::ranges::find(densities,plan.GetNamedString(L"zoneDensity"));
+        if (density==std::end(densities)) throw Invalid{L"分区尺寸密度无效。"};
+        m.zoneDensity=ZoneDensity(density-densities);
     }
     std::vector<Edit> edits;
     if (plan.HasKey(L"zones")) edits=prepare(m,plan.GetNamedArray(L"zones"));
@@ -370,6 +378,7 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
             current.autoZones=next.autoZones;
             current.zoneCounts=next.zoneCounts;
             current.zoneStyle=next.zoneStyle;
+            current.zoneDensity=next.zoneDensity;
             current.zones.swap(next.zones);
             current.assigned.swap(next.assigned);
         }

@@ -82,12 +82,12 @@ void Layouts() {
                         if (layout.viewport.contains(b.box.x,b.box.y+b.box.h/2)) seen.insert(b.index);
                     }
                     if (layout.offset==layout.maxOffset) break;
-                    z.offset+=82;
+                    z.offset+=m.ZoneMetrics().row;
                 }
                 z.folded=true;
                 auto folded=m.ZoneView(z,layout.bounds);
                 Validate(m,folded);
-                CHECK(folded.collapsed && folded.bounds.h==50 && folded.buttons.size()==3);
+                CHECK(folded.collapsed && folded.bounds.h==m.ZoneMetrics().header && folded.buttons.size()==3);
                 CHECK(z.Browse(-1) && z.browse==folded.count-1);
                 CHECK(z.Browse(1) && z.browse==0);
                 CHECK(z.Browse(-1));
@@ -158,7 +158,8 @@ void AdjacentZones() {
         m.Classify();
         auto& custom=m.zones.at(m.AddZone(L"项目"));
         auto& folders=m.zones.at(1);
-        custom.placement={right?508:1580,zoneGap,472,146};
+        const int colW=m.ZoneMetrics().maxW;
+        custom.placement={right?30+colW+6:m.width-30-colW-6-colW,zoneGap,colW,146};
         folders.offset=93;
         folders.browse=3;
         const auto before=m.Zones(true);
@@ -172,7 +173,7 @@ void AdjacentZones() {
         const auto a=after[0].bounds,b=after[1].bounds,c=after[2].bounds;
         CHECK(a==custom.placement && b.y==a.y && b.x==c.x && c.y==b.bottom()+zoneGap);
         CHECK((right?a.x-b.right():b.x-a.right())==zoneGap);
-        custom.placement.y=m.height-62;
+        custom.placement.y=m.height-12-m.ZoneMetrics().header;
         custom.folded=true;
         CHECK(m.Zones(true).front().bounds.bottom()==m.height-12);
         CHECK(m.Zones().front().bounds.bottom()==m.height-12);
@@ -180,10 +181,73 @@ void AdjacentZones() {
         CHECK(m.Zones().front().bounds.bottom()==m.height-12);
     }
 }
+void ResponsiveZones() {
+    auto overlap=[](Box a,Box b) {
+        return a.x<b.right() && b.x<a.right() && a.y<b.bottom() && b.y<a.bottom();
+    };
+    auto populate=[](Model& m) {
+        m.autoZones=true;
+        m.showZones=true;
+        constexpr int counts[]{11,20,7,11,7};
+        int seq=0;
+        for (int c=0;c<5;++c) for (int k=0;k<counts[c];++k)
+            m.files.push_back({std::to_wstring(seq++),L"项目",std::wstring(categories[c+1]),{}});
+        m.Classify();
+    };
+    // 高缩放笔记本（1080p@175% / 2.5K@225%）且开启左侧台前调度：5 个分区全部容纳在安全区内且互不重叠。
+    {
+        Model m;
+        m.width=1097;m.height=589;m.dockBottom=657;
+        m.stageMode=true;m.stageInsetLeft=186;
+        m.stageDisplays={{nullptr,101,L"主屏"}};
+        populate(m);
+        CHECK(m.ZoneMetrics().compact);
+        const auto layouts=m.Zones();
+        CHECK(layouts.size()==5);
+        for (size_t i=0;i<layouts.size();++i) {
+            const auto b=layouts[i].bounds;
+            CHECK(b.x>=186+zoneGap && b.right()<=m.width && b.y>=zoneGap && b.bottom()<=m.height);
+            CHECK(b.w<=308 && b.h<=m.height/2);
+            for (size_t j=i+1;j<layouts.size();++j) CHECK(!overlap(b,layouts[j].bounds));
+        }
+    }
+    // 1080p@150%（1280x664）右侧台前调度同样避让右侧安全区。
+    {
+        Model m;
+        m.width=1280;m.height=664;m.dockBottom=732;
+        m.stageMode=true;m.stageInsetRight=186;
+        m.stageDisplays={{nullptr,102,L"主屏"}};
+        CHECK(m.SetStagePosition(0,StageSide::Right));
+        populate(m);
+        const auto layouts=m.Zones();
+        CHECK(layouts.size()==5);
+        for (size_t i=0;i<layouts.size();++i) {
+            const auto b=layouts[i].bounds;
+            CHECK(b.x>=12 && b.right()<=m.width-186-zoneGap && b.y>=zoneGap && b.bottom()<=m.height);
+            CHECK(b.w<=308);
+            for (size_t j=i+1;j<layouts.size();++j) CHECK(!overlap(b,layouts[j].bounds));
+        }
+    }
+    // 大屏（1920x1024）自动采用标准密度，单分区宽度不超过 348。
+    {
+        Model m;
+        m.width=1920;m.height=1024;m.dockBottom=1092;
+        populate(m);
+        CHECK(!m.ZoneMetrics().compact);
+        const auto layouts=m.Zones();
+        CHECK(layouts.size()==5);
+        for (const auto& l:layouts) CHECK(l.bounds.w<=348);
+        m.zoneDensity=ZoneDensity::Compact;
+        CHECK(m.ZoneMetrics().compact);
+        m.zoneDensity=ZoneDensity::Standard;
+        CHECK(!m.ZoneMetrics().compact);
+    }
+}
 void TestZoneSort();
 void ZoneSettings() {
     TestZoneSort();
     AdjacentZones();
+    ResponsiveZones();
     TestZoneSnap();
     namespace fs=std::filesystem;
     Model model;

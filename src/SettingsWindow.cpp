@@ -392,6 +392,11 @@ void App::ApplySetting(SettingsView::Row row) {
         break;
     case Opt::Zones: Fire(bar_,{{},Action::ZoneVisibility});return;
     case Opt::Appearance: SetZoneStyle(static_cast<ZoneStyle>(row.index));return;
+    case Opt::ZoneDensity:
+        if (m.zoneDensity==static_cast<ZoneDensity>(row.index)) return;
+        m.zoneDensity=static_cast<ZoneDensity>(row.index);
+        Changed();
+        return;
     case Opt::Counts: m.zoneCounts=!m.zoneCounts;Changed();return;
     case Opt::Manage: DestroyWindow(settingsWindow_);Board(true);return;
     case Opt::NewZone: ZoneName();return;
@@ -616,7 +621,8 @@ LRESULT App::SettingsMessage(HWND h,UINT msg,WPARAM w,LPARAM l) {
         case VK_LEFT:case VK_RIGHT: {
             using Opt=SettingsView::Option;
             const auto option=v.focus>=0?v.rows[v.focus].option:Opt::Navigate;
-            if (option==Opt::Position || option==Opt::Appearance || option==Opt::DockZoom || option==Opt::DockBackground) {
+            if (option==Opt::Position || option==Opt::Appearance || option==Opt::ZoneDensity ||
+                option==Opt::DockZoom || option==Opt::DockBackground) {
                 const auto next=v.focus+(w==VK_RIGHT?1:-1);
                 if (next>=0 && next<int(v.rows.size()) && v.rows[next].option==option &&
                     (option!=Opt::Position || v.rows[next].index==v.rows[v.focus].index) && v.Focus(next))

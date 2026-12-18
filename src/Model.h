@@ -113,15 +113,22 @@ struct DockDrop {
 enum class StageSide { Auto,Left,Right };
 enum class ReservationState { Normal,Checking,Collapsed,Unavailable };
 enum class ZoneStyle { Frosted,Light,Dark };
+enum class ZoneDensity { Auto,Standard,Compact };
 enum class DockStyle { Transparent,Frosted,Opaque };
 enum class ResetMode { Defaults,Full };
 inline constexpr std::array dockZoomLevels{125,150,175,200};
 inline constexpr int defaultDockZoom=175;
 
+struct ZoneMetric {
+    int header,row,foot,cellW,minW,maxW,iconSize,titleSize,buttonSize,labelY;
+    bool compact;
+};
+
 struct Model {
     int width = 1280, height = 780;
     int dockBottom{};
     int barHeight{28};
+    int stageInsetLeft{}, stageInsetRight{};
     bool desktopReady{}, shortcut{}, hideTaskbar{true}, showZones{false};
     bool showDock{true},showMenuBar{true},autoZones{true};
     bool HideNativeTaskbar() const {return showDock && hideTaskbar;}
@@ -140,6 +147,8 @@ struct Model {
     std::array<MissionKey,2> missionKeys=defaultMissionKeys;
     bool autoUpdate{true};
     ZoneStyle zoneStyle{ZoneStyle::Frosted};
+    ZoneDensity zoneDensity{ZoneDensity::Auto};
+    ZoneMetric ZoneMetrics() const;
     SYSTEMTIME calendarDate{};
     BatteryState battery;
     SystemStatus status;

@@ -483,11 +483,18 @@ void App::SyncSurfaceBounds() {
     GetMonitorInfoW(MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),&monitor);
     work_=monitor.rcWork;
     // 外部应用遵循系统工作区。预览、菜单和程序坞按未预留侧栏时的宽度定位。
+    model_.stageInsetLeft=model_.stageInsetRight=0;
     const auto primary=model_.displays.empty()?nullptr:model_.displays.front();
     const auto side=bars_.Side(primary);
     if (!IsRectEmpty(&side)) {
-        if (bars_.Right(primary)) work_.right=side.right;
-        else work_.left=side.left;
+        const int sideW=MulDiv(side.right-side.left,96,dpi_);
+        if (bars_.Right(primary)) {
+            work_.right=side.right;
+            if (model_.stageMode && model_.ReserveStage(0)) model_.stageInsetRight=sideW;
+        } else {
+            work_.left=side.left;
+            if (model_.stageMode && model_.ReserveStage(0)) model_.stageInsetLeft=sideW;
+        }
     }
     menuBounds_=bars_.Top();
     dockBounds_=bars_.Bottom();
@@ -1138,7 +1145,7 @@ void App::Scroll(Surface& s,int step) {
         const auto it=model_.zones.find(s.layout.zone);
         if (it==model_.zones.end()) return;
         Zone& z=it->second;
-        z.offset+=step*82;
+        z.offset+=step*model_.ZoneMetrics().row;
         Position(s,model_.ZoneView(z,s.layout.bounds));
     } else if (s.view==View::Rail) {
         s.strip.offset=std::clamp(s.strip.offset+step,0,s.layout.maxOffset);

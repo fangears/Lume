@@ -69,7 +69,7 @@ void discovery() {
     const auto help=parsed(Help());
     auto fields=help.GetNamedObject(L"settings");
     const auto state=Settings(Model{},false);
-    check(state.Size()==fields.Size() && fields.Size()==24);
+    check(state.Size()==fields.Size() && fields.Size()==25);
     for (const auto& entry:state) check(fields.HasKey(entry.Key()));
     check(help.GetNamedObject(L"actions").Size()==std::size(actions));
     for (const auto& entry:actions) check(help.GetNamedObject(L"actions").HasKey(entry.action));

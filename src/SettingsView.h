@@ -15,7 +15,7 @@ struct SettingsView {
     enum class Option {
         Navigate, Project, Dock, MenuBar, AutoZones, Screens, Desktops, DockBackground, DockZoom, Magnify, SystemBar, TabPreviews,
         Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
-        Zones, Appearance, Counts, Manage, NewZone, ArrangeZones, Genie, MissionKey, MissionPinned, MissionGestures, MissionMotion, TryMission,
+        Zones, Appearance, ZoneDensity, Counts, Manage, NewZone, ArrangeZones, Genie, MissionKey, MissionPinned, MissionGestures, MissionMotion, TryMission,
         CopyAgentPrompt, AutoStart, AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes,
         OpenSetup, ResetDefaults, ResetAll, FinishSetup, EnterSettings
     };

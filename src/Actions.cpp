@@ -234,7 +234,8 @@ void App::FileName(Surface& surface,const Button& b) {
     const auto owner=surface.hwnd;
     const int dpi=surface.Scale(dpi_);
     const auto& r=b.box;
-    auto label=Box{r.x+4,r.y+45,r.w-8,33}.pixels(dpi);
+    const auto zm=model_.ZoneMetrics();
+    auto label=Box{r.x+3,r.y+zm.labelY,r.w-6,std::max(28,r.h-zm.labelY)}.pixels(dpi);
     POINT origin{};
     if (!ClientToScreen(owner,&origin)) return;
     OffsetRect(&label,origin.x,origin.y);
@@ -668,6 +669,12 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
     case C::PositionLeft: SetStageSide(arg,StageSide::Left);break;
     case C::PositionRight: SetStageSide(arg,StageSide::Right);break;
     case C::ZoneAppearance: SetZoneStyle(static_cast<ZoneStyle>(arg));break;
+    case C::ZoneDensity:
+        if (model_.zoneDensity!=static_cast<ZoneDensity>(arg)) {
+            model_.zoneDensity=static_cast<ZoneDensity>(arg);
+            Changed();
+        }
+        break;
     case C::ZoneSettings: OpenSettings(SettingsView::Page::Zones);break;
     case C::SortBy:case C::SortDirection: {
         const auto target=model_.zones.find(zone);

@@ -357,7 +357,7 @@ struct PanelTest {
         Model saved;
         verify(saved.Load(app.settings_) && saved.zones.at(firstCustom).title==L"最新分区");
         // 空间不足且重新使用旧编号时，后面的分区可能遮住刚创建的分区。
-        m.width=392;m.height=320;
+        m.width=320;m.height=240;
         app.work_={0,0,m.width,m.height};
         verify(m.AddZone(L"保留的分区")==firstCustom+1 && m.RemoveZone(firstCustom));
         app.RenderZones();

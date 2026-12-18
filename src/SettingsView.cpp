@@ -162,13 +162,14 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) 
     if (page==Page::Mission && hero.h) hero.h=std::clamp(height-486,76,126);
     if (page==Page::Stage && hero.h) hero.h=height>=590?104:84;
     // 小窗口也保留外观预览。优先缩短示意图，再让下方的管理入口滚动。
-    if (page==Page::Zones) hero.h=height>=620?92:height>=540?62:54;
+    if (page==Page::Zones) hero.h=height>=650?92:height>=590?64:height>=540?46:42;
     const bool shortDock=page==Page::Dock && height<648;
+    const bool shortZones=page==Page::Zones && height<620;
     if (page==Page::Dock && hero.h) hero.h=std::clamp(height-(shortDock?537:565),52,96);
-    const bool compact=page==Page::Dock || page==Page::Mission || (page==Page::Zones && height<620);
-    const int gap=height>=420 && !compact?22:14;
+    const bool compact=page==Page::Dock || page==Page::Mission || shortZones;
+    const int gap=height>=420 && !compact?22:shortZones?10:14;
     const int padding=compact || page==Page::Updates || page==Page::Agent?12:
-                      height>=420 && (page!=Page::Zones || height>=620)?26:12;
+                      height>=420 && (page!=Page::Zones || height>=650)?26:12;
     if (page==Page::Updates) {
         const bool note=!update.detail.empty() && update.phase!=UpdatePhase::Downloading;
         const int options=2*(gap+groupTitleHeight+detailRowHeight)+plainRowHeight+padding;
@@ -187,7 +188,7 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) 
         groups.push_back({{left,y,span,0},std::move(title)});
     };
     auto row=[&](Option kind,std::wstring name,std::wstring detail,bool on,bool enabled=true,int index=0) {
-        const int size=shortDock?(detail.empty()?36:50):
+        const int size=(shortDock || shortZones)?(detail.empty()?34:48):
             compact?(detail.empty()?40:54):(detail.empty()?plainRowHeight:detailRowHeight);
         rows.push_back({{left,y,span,size},kind,index,std::move(name),std::move(detail),on,enabled});
         y+=size;
@@ -291,15 +292,24 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) 
         group(L"桌面显示");
         row(Option::Zones,L"显示桌面分区",L"按自己的习惯分组，文件保留在原位置。",m.showZones);
         row(Option::AutoZones,L"将未分配的文件按类型分区",{},m.autoZones,m.showZones);
+        const int rowH=shortZones?44:appearanceHeight;
         const int step=std::clamp((span-110)/3,72,108);
-        Box segment{left+span-16-3*step,y+(appearanceHeight-36)/2,step,36};
+        Box segment{left+span-16-3*step,y+(rowH-34)/2,step,34};
         for (auto style:{ZoneStyle::Frosted,ZoneStyle::Light,ZoneStyle::Dark}) {
             const auto label=style==ZoneStyle::Frosted?L"毛玻璃":style==ZoneStyle::Light?L"普通浅色":L"普通深色";
             rows.push_back({segment,Option::Appearance,int(style),label,{},m.zoneStyle==style});
             segment.x+=step;
         }
-        y+=appearanceHeight;
-        groups.back().area.h+=appearanceHeight;
+        y+=rowH;
+        groups.back().area.h+=rowH;
+        segment={left+span-16-3*step,y+(rowH-34)/2,step,34};
+        for (auto density:{ZoneDensity::Auto,ZoneDensity::Standard,ZoneDensity::Compact}) {
+            const auto label=density==ZoneDensity::Auto?L"自动":density==ZoneDensity::Standard?L"标准":L"紧凑";
+            rows.push_back({segment,Option::ZoneDensity,int(density),label,{},m.zoneDensity==density});
+            segment.x+=step;
+        }
+        y+=rowH;
+        groups.back().area.h+=rowH;
         row(Option::Counts,L"在分区标题旁显示项目数量",{},m.zoneCounts,m.showZones);
         group(L"整理文件");
         row(Option::Manage,L"管理桌面分区",{},false);
@@ -889,17 +899,20 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 if (over) p.fill({r.x,y-15,r.w,30},8,down?0x221181ff:0x0f1181ff);
                 p.text(r,row.name,13,blue,true,false,true);
             } else if (row.option==Option::Position || row.option==Option::Appearance ||
-                       row.option==Option::DockBackground || row.option==Option::DockZoom) {
+                       row.option==Option::ZoneDensity || row.option==Option::DockBackground ||
+                       row.option==Option::DockZoom) {
                 const bool appearance=row.option==Option::Appearance;
+                const bool density=row.option==Option::ZoneDensity;
                 const bool background=row.option==Option::DockBackground;
                 const bool zoom=row.option==Option::DockZoom;
                 const bool first=zoom?row.index==dockZoomLevels.front():
                                  row.option==Option::Position?row.side==StageSide::Auto:row.index==0;
-                if (appearance && row.index==int(ZoneStyle::Frosted)) {
+                const int zoneRowH=(page==Page::Zones && height<620)?44:appearanceHeight;
+                if ((appearance || density) && first) {
                     const auto group=groups.front().area;
-                    for (const int dy:{-appearanceHeight/2,appearanceHeight/2})
-                        p.line(group.x+16,y+dy,group.right()-16,y+dy,separator);
-                    p.text({group.x+17,y-12,r.x-group.x-24,24},L"分区外观",14,ink);
+                    p.line(group.x+16,y-zoneRowH/2,group.right()-16,y-zoneRowH/2,separator);
+                    if (density) p.line(group.x+16,y+zoneRowH/2,group.right()-16,y+zoneRowH/2,separator);
+                    p.text({group.x+17,y-12,r.x-group.x-24,24},appearance?L"分区外观":L"分区密度",14,ink);
                 }
                 if ((background || zoom) && first) {
                     const auto group=groups.back().area;

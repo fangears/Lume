@@ -8,10 +8,10 @@
 
 namespace lume {
 namespace {
-constexpr int header=50, row=82, foot=14, gap=zoneGap;
+constexpr int gap=zoneGap;
 constexpr std::wstring_view sortKeys[]{L"Default",L"Name",L"Type",L"Modified",L"Created",L"Size"};
 static_assert(std::size(sortKeys)==size_t(ZoneSort::Size)+1);
-int columns(int width) { return std::max(1,(width-20)/88); }
+int columns(int width,int cellW) { return std::max(1,(width-20)/cellW); }
 
 int zoneTop(const Model& m) {
     // 仅在用户打开管理工具栏时临时让位，普通桌面不预留工具栏高度。
@@ -193,70 +193,82 @@ void Model::Arrange() {
     for (auto& [id,zone]:zones) zone.placement={};
 }
 
+ZoneMetric Model::ZoneMetrics() const {
+    const bool compact=zoneDensity==ZoneDensity::Compact ||
+        (zoneDensity==ZoneDensity::Auto && (width<1360 || height<760));
+    if (compact) return {38,66,10,68,176,308,28,13,28,36,true};
+    return {44,74,12,78,196,348,32,14,30,41,false};
+}
+
 Box Model::ClampZone(Box rect,bool folded) const {
+    const auto zm=ZoneMetrics();
     const int w=std::max(1,width-24);
     const int top=zoneTop(*this);
     const int h=std::max(1,height-top-(!showDock || dockBottom>height?12:74));
-    rect.w=std::clamp(rect.w,std::min(w,224),w);
-    rect.h=std::clamp(rect.h,std::min(h,header+row+foot),h);
+    rect.w=std::clamp(rect.w,std::min(w,zm.minW),w);
+    rect.h=std::clamp(rect.h,std::min(h,zm.header+zm.row+zm.foot),h);
     rect.x=std::clamp(rect.x,12,12+w-rect.w);
     // 叠放时只需让标题留在工作区内。保留完整高度，展开时重新约束位置。
-    rect.y=std::clamp(rect.y,top,top+h-(folded?std::min(h,header):rect.h));
+    rect.y=std::clamp(rect.y,top,top+h-(folded?std::min(h,zm.header):rect.h));
     return rect;
 }
 
 Layout Model::ZoneView(Zone& zone,Box rect) const {
+    const auto zm=ZoneMetrics();
     Layout out;
     const int id=out.zone=zone.id;
     out.bounds=rect;
     out.count=static_cast<int>(zone.files.size());
     out.collapsed=zone.folded;
-    if (out.collapsed) out.bounds.h=header;
+    if (out.collapsed) out.bounds.h=zm.header;
     const int w=rect.w,h=rect.h;
-    out.buttons.reserve(zone.folded?3:11+std::min(out.count,columns(w)*(h/row+2)));
+    const int cols=columns(w,zm.cellW);
+    out.buttons.reserve(zone.folded?3:11+std::min(out.count,cols*(h/zm.row+2)));
     // 标题按钮先命中，边框和圆角次之，标题其余区域都能拖动。叠放仍可单击展开。
-    out.buttons.push_back({{w-42,8,34,34},Action::Fold,id,zone.folded?L"展开分区":L"折叠分区"});
-    out.buttons.push_back({{w-78,8,34,34},Action::Menu,id,L"分区操作"});
+    const int btn=zm.buttonSize,btnY=(zm.header-btn)/2;
+    out.buttons.push_back({{w-btn-8,btnY,btn,btn},Action::Fold,id,zone.folded?L"展开分区":L"折叠分区"});
+    out.buttons.push_back({{w-2*btn-10,btnY,btn,btn},Action::Menu,id,L"分区操作"});
     if (!zone.folded) {
         constexpr int edge=7,corner=16;
         auto resize=[&](int hit,Box area) {
             out.buttons.push_back({area,Action::Resize,hit,L"拖动调整大小"});
         };
         // 侧边位于文件视口之外，四角加宽以覆盖圆角内侧，右下仍对应原有抓手。
-        resize(HTBOTTOMRIGHT,{w-corner,h-foot,corner,foot});
-        resize(HTBOTTOMLEFT,{0,h-foot,corner,foot});
+        resize(HTBOTTOMRIGHT,{w-corner,h-zm.foot,corner,zm.foot});
+        resize(HTBOTTOMLEFT,{0,h-zm.foot,corner,zm.foot});
         resize(HTTOPLEFT,{0,0,corner,corner});
         resize(HTTOPRIGHT,{w-corner,0,corner,corner});
-        resize(HTLEFT,{0,corner,edge,h-corner-foot});
-        resize(HTRIGHT,{w-edge,corner,edge,h-corner-foot});
+        resize(HTLEFT,{0,corner,edge,h-corner-zm.foot});
+        resize(HTRIGHT,{w-edge,corner,edge,h-corner-zm.foot});
         resize(HTTOP,{corner,0,w-2*corner,edge});
         resize(HTBOTTOM,{corner,h-edge,w-2*corner,edge});
     }
-    out.buttons.push_back({{0,0,w,header},Action::Move,id,
+    out.buttons.push_back({{0,0,w,zm.header},Action::Move,id,
         zone.folded?L"滚动浏览叠放，单击展开":L"拖动标题移动分区，双击折叠"});
     if (zone.folded) return out;
-    out.viewport={10,header,w-20,h-header-foot};
-    const int cols=out.columns=columns(w);
+    out.viewport={10,zm.header,w-20,h-zm.header-zm.foot};
+    out.columns=cols;
     const int cell=out.viewport.w/cols;
     const int left=(w-cols*cell)/2;
     const int rows=(out.count+cols-1)/cols;
     if (zone.browse>=0 && zone.browse<out.count) {
-        zone.offset=(zone.browse/cols)*row;
+        zone.offset=(zone.browse/cols)*zm.row;
         zone.browse=-1;
     }
-    out.maxOffset=std::max(0,rows*row-out.viewport.h);
+    out.maxOffset=std::max(0,rows*zm.row-out.viewport.h);
     out.offset=zone.offset=std::clamp(zone.offset,0,out.maxOffset);
-    const int first=(zone.offset/row)*cols;
-    const int end=std::min(out.count,((zone.offset+out.viewport.h+row-1)/row)*cols);
+    const int first=(zone.offset/zm.row)*cols;
+    const int end=std::min(out.count,((zone.offset+out.viewport.h+zm.row-1)/zm.row)*cols);
     for (int n=first;n<end;++n) {
         int i=zone.files[n];
-        Box b{left+n%cols*cell,header+(n/cols)*row-zone.offset,cell-1,row-1};
+        Box b{left+n%cols*cell,zm.header+(n/cols)*zm.row-zone.offset,cell-1,zm.row-1};
         out.buttons.push_back({b,Action::File,i,files[i].name});
     }
     return out;
 }
 
 std::vector<Layout> Model::Zones(bool boundsOnly) {
+    const auto zm=ZoneMetrics();
     std::vector<Layout> result;
     // 自动分区靠预览列的对面排列，已经拖动过的分区保留原坐标。
     const bool mirror=!stageMode || !StageOnRight(0);
@@ -272,7 +284,7 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
             layout.zone=zone.id;
             layout.bounds=rect;
             layout.collapsed=zone.folded;
-            if (zone.folded) layout.bounds.h=header;
+            if (zone.folded) layout.bounds.h=zm.header;
         } else result.push_back(ZoneView(zone,rect));
         return result.back().bounds;
     };
@@ -290,19 +302,42 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
     if (overlay && result.size()>1) makeRoomForToolbar(*this,result);
     if (automatic.empty()) return result;
     for (const auto& l:result) occupy(l.bounds);
-    const int left=ZoneSideInset(width),top=zoneTop(*this);
+    const int sideInset=ZoneSideInset(width),top=zoneTop(*this);
     const int bottom=height-(!showDock || dockBottom>height?16:76);
     const int available=std::max(1,bottom-top);
-    const int maxWidth=width-left*2;
-    const int n=static_cast<int>(automatic.size());
-    const int lanes=std::max(1,std::min({n,(maxWidth+gap)/(224+gap),
-        (n+std::max(1,(available+gap)/(header+row+foot+gap))-1)/std::max(1,(available+gap)/(header+row+foot+gap))}));
-    const int w=std::min(472,(maxWidth+gap)/lanes-gap);
-    const int cols=columns(w);
+    // 开启台前调度并预留侧栏时，自动排布避让侧栏安全区，避免分区与预览卡片重叠。
+    const int safeLeft=std::max(sideInset,stageMode && stageInsetLeft?stageInsetLeft+gap:0);
+    const int safeRight=width-std::max(sideInset,stageMode && stageInsetRight?stageInsetRight+gap:0);
+    int left=mirror?width-safeRight:safeLeft;
+    int limit=mirror?width-safeLeft:safeRight;
+    if (limit-left<zm.minW) {
+        left=sideInset;
+        limit=width-sideInset;
+    }
+    const int usableW=std::max(1,limit-left);
+    const int minW=std::min(usableW,zm.minW);
+    const int wBudget=std::clamp(usableW*30/100,minW,zm.maxW);
+    const int maxRowsByHeight=available<520?2:available<800?3:4;
+    const int halfAvailable=std::max(zm.header+zm.foot+zm.row,(available-gap)/2);
+    const int maxAutoH=std::min({available,halfAvailable,zm.header+zm.foot+maxRowsByHeight*zm.row});
+    auto estimateHeight=[&](const Zone& z,int cols) {
+        if (z.folded) return zm.header;
+        const int rows=std::clamp((static_cast<int>(z.files.size())+cols-1)/cols,1,maxRowsByHeight);
+        return std::min(maxAutoH,zm.header+zm.foot+rows*zm.row);
+    };
+    const int probeCols=columns(wBudget,zm.cellW);
+    int totalHeight=0;
+    for (const auto* zone:automatic) totalHeight+=estimateHeight(*zone,probeCols)+gap;
+    const int neededLanes=std::max(1,(totalHeight+available-1)/available);
+    const int maxLanes=std::max(1,(usableW+gap)/(minW+gap));
+    const int lanes=std::clamp(neededLanes,1,std::min<int>(static_cast<int>(automatic.size()),maxLanes));
+    const int w=std::clamp(std::min(wBudget,(usableW+gap)/lanes-gap),minW,wBudget);
+    const int cols=columns(w,zm.cellW);
+    const int edgeLimit=std::max(limit,left+minW);
     std::vector<int> xs{left};
     xs.reserve(zones.size()+1);
     auto addColumn=[&](int x) {
-        if (x+224>width-12) return;
+        if (x+minW>edgeLimit) return;
         const auto pos=std::ranges::lower_bound(xs,x);
         if (pos==xs.end() || *pos!=x) xs.insert(pos,x);
     };
@@ -315,20 +350,19 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
     for (auto b:used) beside(b);
     int stride=0;
     for (auto* zone:automatic) {
-        const int rows=std::clamp((static_cast<int>(zone->files.size())+cols-1)/cols,1,5);
-        const int pref=std::min(available,header+foot+rows*row);
-        const int minimum=zone->folded?header:header+foot+row;
+        const int pref=estimateHeight(*zone,cols);
+        const int minimum=zone->folded?zm.header:std::min(available,zm.header+zm.foot+zm.row);
         Box best{};
         int bestScore=-1;
         // 同一列的每段空白只需考察最上端。按纵坐标顺次扫过占用区，
         // 找到首个满尺寸位置就停止，不重复枚举行列组合和重叠测试。
         for (auto x:xs) {
-            const int span=std::min(w,width-x-12);
-            if (span<224 || bestScore>=span*pref) break;
+            const int span=std::min(w,edgeLimit-x);
+            if (span<minW || bestScore>=span*pref) break;
             int y=top;
             auto consider=[&](int end) {
                 if (end-y<minimum) return;
-                const int h=zone->folded?header:std::min(pref,end-y);
+                const int h=zone->folded?zm.header:std::min(pref,end-y);
                 const int score=(zone->folded?pref:h)*span;
                 if (score>bestScore) {best={x,y,span,h};bestScore=score;}
             };
@@ -341,9 +375,9 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
             if (bestScore<span*pref) consider(bottom);
         }
         if (bestScore<0) {
-            // 极窄屏或大量分区时错开标题，仍能拖出或从菜单定位。
-            best=ClampZone({left+stride,top+stride,w,std::min(pref,header+foot+row*2)});
-            stride+=36;
+            // 极窄屏或大量分区时错开标题，优先限制在安全区与单行高度内，仍能拖出或从菜单定位。
+            best=ClampZone({left+stride,top+stride,w,std::min(pref,zm.header+zm.foot+zm.row)});
+            stride+=32;
         }
         auto mirrored=best;
         if (mirror) mirrored.x=width-best.right();
@@ -357,6 +391,7 @@ void Model::ResetDefaults(ResetMode mode) {
     for (const auto& option:preferences) this->*option.value=option.defaultValue;
     for (const auto& flag:layoutFlags) this->*flag.value=flag.defaultValue;
     zoneStyle=ZoneStyle::Frosted;
+    zoneDensity=ZoneDensity::Auto;
     dockStyle=DockStyle::Frosted;
     dockZoom=defaultDockZoom;
     missionKeys=defaultMissionKeys;
@@ -401,6 +436,8 @@ bool Model::Save(const std::wstring& path) const {
     }
     if (zoneStyle!=ZoneStyle::Frosted &&
         !format(L"ZoneStyle\t%ls\r\n",zoneStyle==ZoneStyle::Light?L"Light":L"Dark")) return false;
+    if (zoneDensity!=ZoneDensity::Auto &&
+        !format(L"ZoneDensity\t%ls\r\n",zoneDensity==ZoneDensity::Compact?L"Compact":L"Standard")) return false;
     if (dockStyle!=DockStyle::Frosted &&
         !format(L"DockStyle\t%ls\r\n",dockStyle==DockStyle::Transparent?L"Transparent":L"Opaque")) return false;
     if (dockZoom!=defaultDockZoom && !format(L"DockZoom\t%d\r\n",dockZoom)) return false;
@@ -462,6 +499,7 @@ bool Model::Load(const std::wstring& path) {
     autoZones=false;
     for (const auto& option:preferences) this->*option.value=option.defaultValue;
     zoneStyle=ZoneStyle::Frosted;
+    zoneDensity=ZoneDensity::Auto;
     dockStyle=DockStyle::Frosted;
     dockZoom=defaultDockZoom;
     missionKeys=defaultMissionKeys;
@@ -496,6 +534,9 @@ bool Model::Load(const std::wstring& path) {
         } else if (!wcscmp(text,L"ZoneStyle")) {
             if (!wcscmp(start,L"Light")) zoneStyle=ZoneStyle::Light;
             else if (!wcscmp(start,L"Dark")) zoneStyle=ZoneStyle::Dark;
+        } else if (!wcscmp(text,L"ZoneDensity")) {
+            if (!wcscmp(start,L"Compact")) zoneDensity=ZoneDensity::Compact;
+            else if (!wcscmp(start,L"Standard")) zoneDensity=ZoneDensity::Standard;
         } else if (!wcscmp(text,L"DockStyle")) {
             if (!wcscmp(start,L"Transparent")) dockStyle=DockStyle::Transparent;
             else if (!wcscmp(start,L"Opaque")) dockStyle=DockStyle::Opaque;

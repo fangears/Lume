@@ -250,45 +250,55 @@ void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointe
     const int browse=it->second.browse;
     const bool preview=l.collapsed && browse>=0 && browse<fileCount &&
         size_t(it->second.files[browse])<m.files.size();
+    const auto zm=m.ZoneMetrics();
+    const int header=zm.header;
+    const int chipSize=zm.compact?22:26,chipY=(header-chipSize)/2,textX=14+chipSize+10;
+    const int buttonsSpan=2*zm.buttonSize+20;
     if (l.collapsed && fileCount) {
-        if (preview) c.icon(m.files[it->second.files[browse]].icon.get(),12,9,32);
-        else for (int i=std::min(2,fileCount-1);i>=0;--i) {
-            const int idx=it->second.files[i];
-            if (size_t(idx)<m.files.size()) c.icon(m.files[idx].icon.get(),13+i*3,13-i*2,26);
+        const int prevSize=zm.compact?26:30;
+        if (preview) c.icon(m.files[it->second.files[browse]].icon.get(),12,(header-prevSize)/2,prevSize);
+        else {
+            const int stackSize=zm.compact?20:24;
+            for (int i=std::min(2,fileCount-1);i>=0;--i) {
+                const int idx=it->second.files[i];
+                if (size_t(idx)<m.files.size()) c.icon(m.files[idx].icon.get(),13+i*3,(header-stackSize)/2+2-i*2,stackSize);
+            }
         }
     } else {
-        c.rect({14,11,28,28},mix(chip,accents[tone],dark?19:23),9,0,material.frosted?195:255);
-        c.glyph({14,11,28,28},marks[tone],16,accent);
+        c.rect({14,chipY,chipSize,chipSize},mix(chip,accents[tone],dark?19:23),zm.compact?7:8,0,material.frosted?195:255);
+        c.glyph({14,chipY,chipSize,chipSize},marks[tone],zm.compact?13:15,accent);
     }
     if (preview) {
-        c.label({52,4,w-135,22},m.files[it->second.files[browse]].name,13,ink,true);
-        c.label({52,25,w-135,20},std::to_wstring(browse+1)+L" / "+std::to_wstring(fileCount)+L"  ·  "+title,11,color);
+        c.label({textX,2,w-textX-buttonsSpan,header/2},m.files[it->second.files[browse]].name,zm.compact?12:13,ink,true);
+        c.label({textX,header/2,w-textX-buttonsSpan,header-header/2-2},std::to_wstring(browse+1)+L" / "+std::to_wstring(fileCount)+L"  ·  "+title,11,color);
     } else {
-        const int countWidth=!m.zoneCounts?0:l.count>999?48:l.count>99?38:29;
-        const int length=std::min(w-139-countWidth,std::max(48,static_cast<int>(title.size())*16+4));
-        c.label({52,0,length,50},title,15,ink,true);
+        const int countWidth=!m.zoneCounts?0:l.count>999?44:l.count>99?35:26;
+        const int maxTitle=std::max(28,w-textX-buttonsSpan-countWidth-6);
+        const int length=std::min(maxTitle,std::max(36,static_cast<int>(title.size())*(zm.titleSize+1)+4));
+        c.label({textX,0,length,header},title,zm.titleSize,ink,true);
         if (m.zoneCounts) {
-            c.rect({57+length,15,countWidth,20},material.frosted?highlight:mix(chip,accents[tone],16),
-                   10,0,material.frosted?34:255);
-            c.number({57+length,14,countWidth,20},std::to_wstring(l.count),12,color,true);
+            const int pillH=zm.compact?18:20,pillY=(header-pillH)/2;
+            c.rect({textX+length+5,pillY,countWidth,pillH},material.frosted?highlight:mix(chip,accents[tone],16),
+                   pillH/2,0,material.frosted?34:255);
+            c.number({textX+length+5,pillY-1,countWidth,pillH},std::to_wstring(l.count),zm.compact?11:12,color,true);
         }
     }
     for (const auto& b:l.buttons) {
         if (b.action!=Action::Fold && b.action!=Action::Menu) continue;
         const bool over=hit(l,b,pointer.hot);
-        if (over) c.rect(b.box,highlight,9,0,hit(l,b,pointer.pressed)?48:30);
+        if (over) c.rect(b.box,highlight,8,0,hit(l,b,pointer.pressed)?48:30);
         c.glyph(b.box,b.action==Action::Menu?L"\uE712":l.collapsed?L"\uE70D":L"\uE70E",
-                b.action==Action::Menu?16:12,over?ink:muted);
+                b.action==Action::Menu?(zm.compact?14:15):11,over?ink:muted);
     }
     if (l.collapsed) return;
-    c.rect({16,49,w-32,1},highlight,0,0,dark?45:39);
+    c.rect({14,header-1,w-28,1},highlight,0,0,dark?45:39);
     const auto clip=l.viewport.pixels(c.dpi);
     const int saved=SaveDC(c.dc);
     IntersectClipRect(c.dc,clip.left,clip.top,clip.right,clip.bottom);
     if (pointer.drop || !l.count) {
         const wchar_t* text=pointer.drop?L"松开以移入此分区":!m.desktopReady?L"正在读取桌面…":
                             l.zone>=firstCustom?L"将其他分区里的项目拖到这里":L"桌面暂无项目";
-        c.label(l.viewport,text,14,pointer.drop?drop:muted,true,center);
+        c.label(l.viewport,text,zm.compact?13:14,pointer.drop?drop:muted,true,center);
     } else {
         for (const auto& b:l.buttons) if (b.action==Action::File) {
             if (size_t(b.index)>=m.files.size()) continue;
@@ -300,12 +310,13 @@ void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointe
             bool selected=!m.selectedFile.empty() && file.path==m.selectedFile;
             if (over || down || selected) {
                 const Color selection=dark?RGB(68,147,255):RGB(0,93,206);
-                c.rect({r.x+1,r.y+3,r.w-2,r.h-3},down || selected?selection:highlight,12,0,
+                c.rect({r.x+1,r.y+2,r.w-2,r.h-2},down || selected?selection:highlight,10,0,
                        down || selected?(dark?95:49):28);
             }
-            int size=down?30:32;
-            c.icon(file.icon.get(),r.x+(r.w-size)/2,r.y+(down?11:9),size);
-            c.fileName({r.x+4,r.y+45,r.w-8,33},file.name,ink);
+            const int size=down?std::max(16,zm.iconSize-2):zm.iconSize;
+            const int iconY=zm.compact?5:7;
+            c.icon(file.icon.get(),r.x+(r.w-size)/2,r.y+(down?iconY+1:iconY),size);
+            c.fileName({r.x+3,r.y+zm.labelY,r.w-6,std::max(28,r.h-zm.labelY)},file.name,ink);
         }
     }
     RestoreDC(c.dc,saved);
@@ -315,7 +326,7 @@ void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointe
         c.rect({w-7,l.viewport.y+(track-thumb)*l.offset/l.maxOffset,3,thumb},highlight,2,0,100);
     }
     for (int i=0;i<3;++i) for (int j=0;j<=i;++j)
-        c.rect({w-10-j*3,h-16+i*3,2,2},highlight,1,0,85);
+        c.rect({w-9-j*3,h-13+i*3,2,2},highlight,1,0,85);
 }
 
 // 用两条反向的滑块和独立的折叠箭头，避免依赖系统图标字体的字形版本。

@@ -118,7 +118,7 @@ void patch(Model& model,const JsonObject& plan,std::optional<bool>& start) {
     if (plan.HasKey(L"pins")) PatchPins(model,plan.GetNamedArray(L"pins"));
     if (plan.HasKey(L"desktop")) {
         const auto zones=plan.GetNamedObject(L"desktop");
-        for (const auto field:{L"showZones",L"autoZones",L"zoneStyle",L"zoneCounts"})
+        for (const auto field:{L"showZones",L"autoZones",L"zoneStyle",L"zoneDensity",L"zoneCounts"})
             if (zones.HasKey(field) && settings.HasKey(field)) throw Invalid{L"同一设置不能同时出现在设置和分区中。"};
         desktop::PatchZones(model,zones);
     } else if (settings.HasKey(L"autoZones")) model.Classify();

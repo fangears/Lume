@@ -29,7 +29,7 @@ void oldTop(const std::filesystem::path& file) {
     for (int width:{800,1600}) {
         m.width=width;
         const auto top=m.Zones(true).front().bounds;
-        check(top==Box{40,width>840?zoneGap:12,312,50});
+        check(top==Box{40,width>840?zoneGap:12,312,m.ZoneMetrics().header});
         m.overlay=true;
         check(m.Zones(true).front().bounds.y==m.Board().bounds.bottom()+zoneGap);
         m.overlay=false;

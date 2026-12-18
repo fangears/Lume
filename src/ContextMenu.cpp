@@ -59,6 +59,14 @@ std::vector<Entry> zoneMenu(const Model& m,const Zone& zone,int renaming) {
     style(ZoneStyle::Light,L"普通浅色");
     style(ZoneStyle::Dark,L"普通深色");
     rows.push_back(std::move(appearance));
+    Entry density{ZoneDensity,L"分区尺寸密度"};
+    auto dense=[&](lume::ZoneDensity value,const wchar_t* title) {
+        density.children.push_back({ZoneDensity,title,int(value),m.zoneDensity==value});
+    };
+    dense(lume::ZoneDensity::Auto,L"自动（推荐）");
+    dense(lume::ZoneDensity::Standard,L"标准");
+    dense(lume::ZoneDensity::Compact,L"紧凑");
+    rows.push_back(std::move(density));
     rows.push_back({ZoneSettings,L"桌面分区设置…"});
     return rows;
 }

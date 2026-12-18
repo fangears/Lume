@@ -302,7 +302,7 @@ void TestContextMenus() {
     check(View::Dock,Action::Trash,0,0,{C::Trash});
     check(View::Dock,Action::Rail,0,0,{});
     for (auto hit:{Action::Move,Action::None,Action::Resize,Action::Menu,Action::Fold})
-        check(View::Zone,hit,0,1,{C::Add,C::Rename,C::Remove,C::SortBy,C::Fold,C::Arrange,C::ZoneAppearance,C::ZoneSettings});
+        check(View::Zone,hit,0,1,{C::Add,C::Rename,C::Remove,C::SortBy,C::Fold,C::Arrange,C::ZoneAppearance,C::ZoneDensity,C::ZoneSettings});
     for (const auto style:{ZoneStyle::Frosted,ZoneStyle::Light,ZoneStyle::Dark}) {
         model.zoneStyle=style;
         const auto rows=menu::Build(model,{View::Zone,{{},Action::Menu},1});
@@ -313,11 +313,21 @@ void TestContextMenus() {
             expectMenu(choices[i].command==C::ZoneAppearance && choices[i].index==i &&
                        choices[i].checked==(i==static_cast<int>(style)) && choices[i].enabled);
     }
+    for (const auto density:{ZoneDensity::Auto,ZoneDensity::Standard,ZoneDensity::Compact}) {
+        model.zoneDensity=density;
+        const auto rows=menu::Build(model,{View::Zone,{{},Action::Menu},1});
+        valid(rows);
+        const auto& choices=std::ranges::find(rows,C::ZoneDensity,&menu::Entry::command)->children;
+        expectMenu(choices.size()==3 && std::ranges::count(choices,true,&menu::Entry::checked)==1);
+        for (int i=0;i<3;++i)
+            expectMenu(choices[i].command==C::ZoneDensity && choices[i].index==i &&
+                       choices[i].checked==(i==static_cast<int>(density)) && choices[i].enabled);
+    }
     check(View::Zone,Action::File,0,1,{C::Open,C::Reveal,C::ZoneTo,C::Automatic,C::ZoneActions});
     check(View::Board,Action::Menu,0,0,{C::Add,C::Locate,C::Arrange,C::FoldAll,C::UnfoldAll,C::Stacks,C::OpenDesktop,C::ZoneSettings});
     {
         const int id=model.AddZone(L"自定义");
-        check(View::Zone,Action::None,0,id,{C::Add,C::Rename,C::Remove,C::SortBy,C::Fold,C::Arrange,C::ZoneAppearance,C::ZoneSettings});
+        check(View::Zone,Action::None,0,id,{C::Add,C::Rename,C::Remove,C::SortBy,C::Fold,C::Arrange,C::ZoneAppearance,C::ZoneDensity,C::ZoneSettings});
         expectMenu(model.Assign(model.files[0].path,id));
         menu::Selection query{View::Zone,{{},Action::File,0},id};
         for (const auto type:{ZoneSort::Default,ZoneSort::Name,ZoneSort::Type,ZoneSort::Modified,ZoneSort::Created,ZoneSort::Size}) {

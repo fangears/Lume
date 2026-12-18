@@ -220,6 +220,7 @@ void preferences() {
                 if (page==Page::Zones) {
                     verify(v.hero.h>0 && v.hero.bottom()<v.groups.front().area.y);
                     verify(std::ranges::count(v.rows,Opt::Appearance,&SettingsView::Row::option)==3);
+                    verify(std::ranges::count(v.rows,Opt::ZoneDensity,&SettingsView::Row::option)==3);
                 }
                 for (int i=0;i<static_cast<int>(v.rows.size());++i) {
                     const auto& row=v.rows[i];

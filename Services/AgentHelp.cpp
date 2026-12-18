@@ -35,6 +35,7 @@ Result Help() {
             "autoStart": "登录时启动，布尔值。读取为 null 表示启动项冲突或无法确认，不能覆盖。",
             "dockStyle": ["transparent","frosted","opaque"],
             "zoneStyle": ["frosted","light","dark"],
+            "zoneDensity": ["auto","standard","compact"],
             "dockZoom": [125,150,175,200],
             "missionKeyAll": "调度中心全部窗口。例 Ctrl+Alt+Up，空字符串清除。",
             "missionKeyCurrent": "调度中心当前应用。例 Ctrl+Alt+Down，不能与全部窗口重复。"
@@ -43,7 +44,7 @@ Result Help() {
         "desktop": {
             "files": "只读。每项含 path 完整路径、name 原名、category 原始类型、zone 所在分区、assignedZone 手动分区、position 排序位置、sizeBytes 文件字节数、createdUtc 和 modifiedUtc 创建及修改时间。时间以 UTC（协调世界时）表示，目录大小不含子目录内容。",
             "showZones": "显示桌面分区。", "autoZones": "按类型自动归类。",
-            "zoneStyle": ["frosted","light","dark"], "zoneCounts": "显示数量。",
+            "zoneStyle": ["frosted","light","dark"], "zoneDensity": ["auto","standard","compact"], "zoneCounts": "显示数量。",
             "arrange": "true 恢复自动排列。", "foldAll": "布尔值，统一折叠或展开。每个分区的单项设置优先。",
             "unassign": "完整路径数组。恢复自动分类，手动模式回到未分区。",
             "zones": "要修改的分区数组。按 id 定位，或用 name 复用或新建自定义分区，create 为 true 时强制新建。按 id 用 rename 改名，remove 为 true 删除自定义分区，merged 为布尔值时合并或还原自动分类。items 为从 files 选取的完整路径数组，未指定项目保留。bounds 为 [横坐标,纵坐标,宽,高] 或空数组恢复自动位置，folded 控制折叠，sort 选择 default、name、type、modified、created、size，descending 控制降序。"
