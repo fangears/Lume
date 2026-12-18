@@ -66,9 +66,18 @@ struct AudioEvents final:Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeCla
             if (auto s=signals.lock()) s->Wake(Devices|Volume);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR,DWORD) override {return S_OK;}
-    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override {return S_OK;}
-    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override {return S_OK;}
+    HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR,DWORD) override {
+        if (auto s=signals.lock()) s->Wake(Devices|Volume);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override {
+        if (auto s=signals.lock()) s->Wake(Devices|Volume);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override {
+        if (auto s=signals.lock()) s->Wake(Devices|Volume);
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR,const PROPERTYKEY) override {return S_OK;}
 };
 
@@ -99,31 +108,39 @@ struct Audio {
                                        reinterpret_cast<void**>(endpoint.GetAddressOf()))) && listener)
             endpoint->RegisterControlChangeNotify(listener.Get());
     }
-    void Read(SystemStatus& status) const {
+    bool Read(SystemStatus& status) const {
         float value{};
         BOOL mute{};
         const bool ok=endpoint && SUCCEEDED(endpoint->GetMasterVolumeLevelScalar(&value)) &&
                       SUCCEEDED(endpoint->GetMute(&mute));
         status.volume=ok?std::clamp<int>(std::lround(value*100),0,100):-1;
         status.muted=ok && mute;
+        return ok;
     }
 };
 
 struct RadioList {
     bool known{};
+    ULONGLONG lastFail{};
     std::vector<Radio> devices;
     std::vector<Radio::StateChanged_revoker> subscriptions;
-    void Load(const std::weak_ptr<Signals>& signal) {
+    void Clear() {
+        subscriptions.clear();
+        devices.clear();
         known=false;
+    }
+    void Load(const std::weak_ptr<Signals>& signal) {
+        const auto now=GetTickCount64();
+        if (!known && lastFail && now-lastFail<60000) return;
+        Clear();
         try {
             auto operation=Radio::GetRadiosAsync();
             if (operation.wait_for(std::chrono::seconds(2))!=winrt::Windows::Foundation::AsyncStatus::Completed) {
                 operation.Cancel();
+                lastFail=GetTickCount64();
                 return;
             }
             const auto all=operation.GetResults();
-            subscriptions.clear();
-            devices.clear();
             for (const auto& radio:all) {
                 if (radio.Kind()!=RadioKind::Bluetooth) continue;
                 devices.push_back(radio);
@@ -134,19 +151,25 @@ struct RadioList {
                 } catch (const winrt::hresult_error&) {} // 仍可在时钟更新时读取开关状态。
             }
             known=true;
-        } catch (const winrt::hresult_error&) {}
+            lastFail=0;
+        } catch (const winrt::hresult_error&) {
+            lastFail=GetTickCount64();
+        }
     }
     Bluetooth Read() {
         if (!known) return Bluetooth::Unknown;
-        auto result=Bluetooth::Missing;
+        bool hasOff=false,hasUnknown=false;
         try {
             for (const auto& device:devices) {
                 const auto state=device.State();
                 if (state==RadioState::On) return Bluetooth::On;
-                result=state==RadioState::Unknown?Bluetooth::Unknown:Bluetooth::Off;
+                if (state==RadioState::Unknown) hasUnknown=true;
+                else hasOff=true;
             }
-        } catch (const winrt::hresult_error&) {known=false;return Bluetooth::Unknown;}
-        return result;
+        } catch (const winrt::hresult_error&) {Clear();return Bluetooth::Unknown;}
+        if (hasOff) return Bluetooth::Off;
+        if (hasUnknown) return Bluetooth::Unknown;
+        return Bluetooth::Missing;
     }
 };
 } // namespace
@@ -181,9 +204,14 @@ struct StatusService::Worker:Signals {
             const auto flags=std::exchange(changes,0);
             lock.unlock();
             if (flags&Network) readNetwork(next);
-            // 音频服务重启后，旧枚举器可能失效且不会再收到设备变化通知。
+            // 音频服务重启或设备拔出后，旧端点可能失效；读取失败时立即重连并复读一次。
             if ((flags&Devices) || ((flags&Volume) && next.volume<0)) audio.Connect(next.volume<0);
-            if (flags&Volume) audio.Read(next);
+            if (flags&Volume) {
+                if (!audio.Read(next) && audio.devices) {
+                    audio.Connect(true);
+                    audio.Read(next);
+                }
+            }
             if (flags&Radios) {
                 // 无线设备枚举可能较慢。音量和网络先显示，不阻塞其他按钮。
                 if ((flags&Devices) || !radios.known) {
@@ -191,17 +219,19 @@ struct StatusService::Worker:Signals {
                     radios.Load(signal);
                 }
                 next.bluetooth=radios.Read();
+                if (!radios.known && !radios.lastFail) {
+                    radios.Load(signal);
+                    next.bluetooth=radios.Read();
+                }
             }
             Publish(next);
         }
     }
-    static void CALLBACK Run(PTP_CALLBACK_INSTANCE instance,void* raw) noexcept {
-        std::unique_ptr<std::shared_ptr<Worker>> owner(static_cast<std::shared_ptr<Worker>*>(raw));
-        CallbackMayRunLong(instance);
+    static void Run(std::shared_ptr<Worker> owner) noexcept {
         const auto hr=RoInitialize(RO_INIT_MULTITHREADED);
-        if (FAILED(hr)) return;
-        try {(*owner)->Watch(*owner);} catch (...) {}
-        RoUninitialize();
+        if (FAILED(hr) && hr!=RPC_E_CHANGED_MODE) return;
+        try {owner->Watch(owner);} catch (...) {}
+        if (SUCCEEDED(hr)) RoUninitialize();
     }
 };
 
@@ -215,18 +245,21 @@ bool StatusService::Start(HWND host,UINT message) {
     auto next=std::make_shared<Worker>();
     next->host=host;
     next->message=message;
-    auto input=std::make_unique<std::shared_ptr<Worker>>(next);
-    if (!TrySubmitThreadpoolCallback(Worker::Run,input.get(),nullptr)) return false;
-    input.release();
+    try {
+        thread_=std::thread(Worker::Run,next);
+    } catch (...) {
+        return false;
+    }
     worker_=std::move(next);
     return true;
 }
 void StatusService::Stop() {
-    auto old=std::move(worker_);
-    if (!old) return;
-    std::lock_guard lock(old->mutex);
-    old->stopped=true;
-    old->ready.notify_one();
+    if (auto old=std::move(worker_)) {
+        std::lock_guard lock(old->mutex);
+        old->stopped=true;
+        old->ready.notify_one();
+    }
+    if (thread_.joinable()) thread_.join();
 }
 void StatusService::Refresh(bool devices) {
     if (worker_) worker_->Wake(devices?All:Network|Radios|Volume);

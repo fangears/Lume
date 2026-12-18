@@ -148,7 +148,7 @@ Found find(IUIAutomation2* api,IUIAutomationCondition* filter,IUIAutomationCache
     for (int i=0;i<count;++i) {
         if (stopped(canceled)) return {};
         ComPtr<IUIAutomationElement> node;
-        if (FAILED(nodes->GetElement(i,&node)) || !node) return {};
+        if (FAILED(nodes->GetElement(i,&node)) || !node) continue;
         taskbar::Button button;
         if (!read(node.Get(),shell,legacy,item.handle,button)) continue;
         if (item.appId.empty() && !item.exePath.empty()) {
@@ -258,11 +258,17 @@ bool show(const WindowItem& item,const std::atomic_bool* canceled,bool localOnly
     }
     for (auto taskbar:bars) {
         if (stopped(canceled)) return false;
-        // 任务栏隐藏时，外层窗口可返回空树，直接查询该栏的合成桥仍能取得原按钮。
-        auto root=FindWindowExW(taskbar,nullptr,L"Windows.UI.Composition.DesktopWindowContentBridge",nullptr);
-        auto found=find(api.Get(),filter.Get(),cache.Get(),root?root:taskbar,shell,false,selected,canceled);
-        if (found.ambiguous) {verifiedId.clear();return false;}
-        if (root && !found.element && IsWindowVisible(taskbar) && !stopped(canceled)) {
+        // 任务栏隐藏时，外层窗口可返回空树，遍历该栏所有合成桥以兼容多桥布局。
+        Found found;
+        HWND bridge{};
+        bool anyBridge=false;
+        while ((bridge=FindWindowExW(taskbar,bridge,L"Windows.UI.Composition.DesktopWindowContentBridge",nullptr))) {
+            anyBridge=true;
+            found=find(api.Get(),filter.Get(),cache.Get(),bridge,shell,false,selected,canceled);
+            if (found.ambiguous) {verifiedId.clear();return false;}
+            if (found.element) break;
+        }
+        if (!found.element && (!anyBridge || IsWindowVisible(taskbar)) && !stopped(canceled)) {
             found=find(api.Get(),filter.Get(),cache.Get(),taskbar,shell,false,selected,canceled);
             if (found.ambiguous) {verifiedId.clear();return false;}
         }
@@ -356,7 +362,7 @@ TaskbarResult request(const WindowItem& item,const std::atomic_bool* canceled,
                       bool localOnly,bool readDocuments) noexcept {
     if (stopped(canceled) || !current(item)) return {};
     const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-    if (FAILED(hr)) return {};
+    if (FAILED(hr) && hr!=RPC_E_CHANGED_MODE) return {};
     TaskbarResult result;
     try {
         std::wstring id;
@@ -366,7 +372,7 @@ TaskbarResult request(const WindowItem& item,const std::atomic_bool* canceled,
             if (stopped(canceled) || !current(item)) result.documents.clear();
         }
     } catch (...) {}
-    CoUninitialize();
+    if (SUCCEEDED(hr)) CoUninitialize();
     return result;
 }
 }

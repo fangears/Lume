@@ -239,11 +239,31 @@ const DockTile& DockArt::Get(Action action,HICON image,int dpi) {
     return tile;
 }
 void DockArt::Retain(const Model& m) {
-    std::erase_if(tiles_,[&](const auto& entry){
+    auto findOwner=[&](HICON image) -> std::shared_ptr<HICON__> {
+        for (const auto& w:m.windows) if (w.icon==image) return w.iconOwner;
+        for (const auto& w:m.otherWindows) if (w.icon==image) return w.iconOwner;
+        for (const auto& p:m.pins) if (p.icon.get()==image) return p.icon;
+        return {};
+    };
+    auto inUse=[&](HICON image) {
+        return std::ranges::any_of(m.windows,[&](const auto& w){return w.icon==image;}) ||
+               std::ranges::any_of(m.otherWindows,[&](const auto& w){return w.icon==image;}) ||
+               std::ranges::any_of(m.pins,[&](const auto& p){return p.icon.get()==image;});
+    };
+    std::erase_if(tiles_,[&](auto& entry){
         const auto image=entry.first.second;
-        return image && std::ranges::none_of(m.windows,[&](const auto& w){return w.icon==image;}) &&
-            std::ranges::none_of(m.otherWindows,[&](const auto& w){return w.icon==image;}) &&
-            std::ranges::none_of(m.pins,[&](const auto& p){return p.icon.get()==image;});
+        if (!image) return false;
+        if (!inUse(image)) return true;
+        auto& tile=entry.second;
+        const auto current=findOwner(image);
+        if (tile.tracked) {
+            const auto locked=tile.owner.lock();
+            if (!locked || (current && locked!=current)) return true;
+        } else if (current) {
+            tile.owner=current;
+            tile.tracked=true;
+        }
+        return false;
     });
 }
 } // namespace lume

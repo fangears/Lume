@@ -114,6 +114,31 @@ struct DesktopService::Impl {
     std::unordered_map<std::wstring, CachedIcon> paths;
     std::unordered_map<int, std::weak_ptr<HICON__>> icons;
 
+    bool customRoots{};
+    HWND watchWindow_{};
+    UINT watchMessage_{};
+
+    void ResolveRoots() {
+        if (customRoots) return;
+        roots.clear();
+        rootsAvailable=true;
+        for (auto id : {FOLDERID_Desktop, FOLDERID_PublicDesktop}) {
+            PWSTR raw{};
+            const auto hr = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &raw);
+            std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> path(raw, CoTaskMemFree);
+            if (FAILED(hr) || !raw || !*raw) {rootsAvailable=false;continue;}
+            std::wstring clean(raw);
+            while (clean.size()>3 && clean.back()==L'\\') clean.pop_back();
+            if (roots.empty() || _wcsicmp(roots.front().c_str(), clean.c_str()))
+                roots.emplace_back(std::move(clean));
+        }
+    }
+
+    static std::wstring JoinPath(const std::wstring& root,const wchar_t* leaf) {
+        if (!root.empty() && root.back()==L'\\') return root+leaf;
+        return root+L"\\"+leaf;
+    }
+
     std::shared_ptr<HICON__> IconFor(const std::wstring& path, const WIN32_FIND_DATAW& file) {
         // 普通文件夹共用系统文件夹图标，避免逐个触发外壳扩展和磁盘查询。
         // 只读文件夹可通过 desktop.ini 指定图标，仍需按真实路径读取。
@@ -152,25 +177,25 @@ struct DesktopService::Impl {
 };
 
 DesktopService::DesktopService(std::vector<std::wstring> roots) : impl_(std::make_unique<Impl>()) {
+    impl_->customRoots=!roots.empty();
+    for (auto& root:roots) {
+        while (root.size()>3 && root.back()==L'\\') root.pop_back();
+    }
     impl_->roots = std::move(roots);
 }
 
-DesktopService::DesktopService() : DesktopService(std::vector<std::wstring>{}) {
-    for (auto id : {FOLDERID_Desktop, FOLDERID_PublicDesktop}) {
-        PWSTR raw{};
-        const auto hr = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, nullptr, &raw);
-        std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> path(raw, CoTaskMemFree);
-        if (FAILED(hr) || !raw || !*raw) {impl_->rootsAvailable=false;continue;}
-        if (impl_->roots.empty() || _wcsicmp(impl_->roots.front().c_str(), raw))
-            impl_->roots.emplace_back(raw);
-    }
+DesktopService::DesktopService() : impl_(std::make_unique<Impl>()) {
+    impl_->ResolveRoots();
 }
 
 DesktopService::~DesktopService() = default;
 
 void DesktopService::Watch(HWND hwnd, UINT message) {
     impl_->watchers.clear();
+    impl_->watchWindow_=hwnd;
+    impl_->watchMessage_=message;
     if (!hwnd) return;
+    if (!impl_->rootsAvailable || impl_->roots.empty()) impl_->ResolveRoots();
     for (const auto& root : impl_->roots)
         impl_->watchers.push_back(std::make_unique<DirectoryWatch>(root, hwnd, message));
 }
@@ -183,6 +208,7 @@ void DesktopService::ReleaseIcons() {
 
 std::vector<DesktopItem> DesktopService::Snapshot(bool readIcons,bool* complete) {
     if (complete) *complete=false;
+    if (!impl_->rootsAvailable || impl_->roots.empty()) impl_->ResolveRoots();
     bool ok=impl_->rootsAvailable && !impl_->roots.empty();
     auto timeValue=[](FILETIME t) {
         return (std::uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;
@@ -192,7 +218,7 @@ std::vector<DesktopItem> DesktopService::Snapshot(bool readIcons,bool* complete)
     if (readIcons) for (auto& entry : impl_->paths) entry.second.seen = false;
     for (const auto& root : impl_->roots) {
         WIN32_FIND_DATAW file{};
-        auto search = FindFirstFileExW((root + L"\\*").c_str(), FindExInfoBasic, &file,
+        auto search = FindFirstFileExW(Impl::JoinPath(root,L"*").c_str(), FindExInfoBasic, &file,
                                        FindExSearchNameMatch, nullptr, 0);
         if (search == INVALID_HANDLE_VALUE) {
             if (GetLastError()!=ERROR_FILE_NOT_FOUND) ok=false;
@@ -203,7 +229,7 @@ std::vector<DesktopItem> DesktopService::Snapshot(bool readIcons,bool* complete)
             std::wstring name = file.cFileName;
             auto category = Classify(name, file.dwFileAttributes);
             if (category.empty()) continue;
-            auto path = root + L"\\" + file.cFileName;
+            auto path = Impl::JoinPath(root, file.cFileName);
             auto icon = readIcons ? impl_->IconFor(path, file) : nullptr;
             // 目录枚举已经包含时间和文件长度，排序无需再打开任何项目或遍历子目录。
             items.push_back({std::move(path),std::move(name),std::wstring(category),std::move(icon),
@@ -269,8 +295,10 @@ std::vector<DesktopItem> DesktopService::RecentDownloads(std::wstring folder) {
         SHFILEINFOW icon{};
         SHGetFileInfoW(item.cFileName,item.dwFileAttributes,&icon,sizeof(icon),
                        SHGFI_ICON|SHGFI_LARGEICON|SHGFI_USEFILEATTRIBUTES);
-        out.push_back({folder+L"\\"+item.cFileName,item.cFileName,std::wstring(kind),
-                       std::shared_ptr<HICON__>(icon.hIcon,DestroyIcon)});
+        std::shared_ptr<HICON__> iconPtr;
+        if (icon.hIcon) iconPtr.reset(icon.hIcon,DestroyIcon);
+        out.push_back({Impl::JoinPath(folder,item.cFileName),std::move(name),std::wstring(kind),
+                       std::move(iconPtr)});
         latest.pop();
     }
     std::reverse(out.begin(),out.end());

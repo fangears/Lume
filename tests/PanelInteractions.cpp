@@ -39,7 +39,7 @@ FileMenuResult InspectFileMenu(HWND owner,const std::wstring& path,POINT) {
     filePath=path;
     return fileChoice;
 }
-std::wstring InspectFileRename(HWND,const std::wstring& path,RECT label,int dpi,const std::atomic_bool& canceled) {
+std::wstring InspectFileRename(HWND,const std::wstring& path,RECT label,int dpi,const std::atomic_bool& canceled,std::atomic<HWND>* =nullptr) {
     if (IsRectEmpty(&label) || dpi<96 || canceled) return {};
     return L"编辑后-"+path;
 }

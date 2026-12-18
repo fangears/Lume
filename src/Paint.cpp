@@ -27,6 +27,20 @@ NativeImage::NativeImage(HICON source) {
         HDC screen=GetDC(nullptr);
         const int rows=GetDIBits(screen,info.hbmColor,0,h,pixels.data(),&format,DIB_RGB_COLORS);
         ReleaseDC(nullptr,screen);
+        // 32 位图标位图常见为直通 Alpha，先统一转换为预乘 PARGB，避免抗锯齿边缘泛白和明暗误判。
+        bool straight=false;
+        for (size_t i=0;i<pixels.size();i+=4) {
+            const int a=pixels[i+3];
+            if (pixels[i]>a || pixels[i+1]>a || pixels[i+2]>a) {straight=true;break;}
+        }
+        if (straight) {
+            for (size_t i=0;i<pixels.size();i+=4) {
+                const int a=pixels[i+3];
+                pixels[i]=static_cast<unsigned char>((pixels[i]*a+127)/255);
+                pixels[i+1]=static_cast<unsigned char>((pixels[i+1]*a+127)/255);
+                pixels[i+2]=static_cast<unsigned char>((pixels[i+2]*a+127)/255);
+            }
+        }
         // 只在图标进入缓存时计算一次。深色线稿需要浅底，彩色和白色图标保持原样。
         int ink=0,dark=0,light=0;
         for (size_t i=0;i<pixels.size();i+=4) {
@@ -50,8 +64,12 @@ HFONT FontCache::Get(int height, bool bold, bool symbol, bool digits) {
         symbol?L"Segoe MDL2 Assets":digits?L"Segoe UI":L"Microsoft YaHei UI");
     return font;
 }
-FontCache::~FontCache() {
+void FontCache::ClearFonts() {
     for (const auto& entry:fonts) DeleteObject(entry.second);
+    fonts.clear();
+}
+FontCache::~FontCache() {
+    ClearFonts();
 }
 
 int Radius(View view,const Layout& layout) {

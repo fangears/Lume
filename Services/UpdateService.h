@@ -10,6 +10,7 @@ public:
     static constexpr UINT changed=WM_APP+22;
     enum class Event { None,Display,Notify,Downloaded,Restart };
     ~UpdateService();
+    void Stop();
     void Initialize(HWND board,const std::wstring& settings,bool automatic);
     const UpdateStatus& Status() const {return status_;}
     void Automatic(bool on);

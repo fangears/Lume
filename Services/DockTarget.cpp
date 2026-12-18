@@ -2,10 +2,12 @@
 #include "TaskbarMenu.h"
 
 #include <appmodel.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <wrl/client.h>
 #include <iterator>
 #include <string_view>
+#include <vector>
 
 namespace lume {
 namespace {
@@ -89,8 +91,8 @@ bool LocalFile(std::wstring path) {
 }
 
 struct Apartment {
-    // 调用线程可以是已初始化的主线程，也可以是系统线程池工作线程。
-    HRESULT status = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    // Shell 图标与激活接口需要 STA；若调用线程已以 MTA 初始化，仍可继续使用现有套间。
+    HRESULT status = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     ~Apartment() { if (SUCCEEDED(status)) CoUninitialize(); }
     explicit operator bool() const { return SUCCEEDED(status) || status == RPC_E_CHANGED_MODE; }
 };
@@ -105,13 +107,13 @@ HICON PackageIcon(const std::wstring& id) {
     BITMAP bitmap{};
     HICON result{};
     if (GetObjectW(color,sizeof(bitmap),&bitmap) == sizeof(bitmap) && bitmap.bmWidth > 0 &&
-        bitmap.bmHeight > 0 && bitmap.bmWidth <= iconSize && bitmap.bmHeight <= iconSize) {
+        bitmap.bmHeight > 0 && bitmap.bmWidth <= 256 && bitmap.bmHeight <= 256) {
         // 使用图像本身的透明度。若资源没有透明通道，也不能让未初始化的掩码遮掉像素。
-        const WORD mask[((iconSize+15)/16)*iconSize]{};
+        const std::vector<WORD> mask(static_cast<size_t>((bitmap.bmWidth+15)/16)*bitmap.bmHeight, 0);
         ICONINFO info{};
         info.fIcon = TRUE;
         info.hbmColor = color;
-        info.hbmMask = CreateBitmap(bitmap.bmWidth, bitmap.bmHeight, 1, 1, mask);
+        info.hbmMask = CreateBitmap(bitmap.bmWidth, bitmap.bmHeight, 1, 1, mask.data());
         if (info.hbmMask) {
             result = CreateIconIndirect(&info);
             DeleteObject(info.hbmMask);
@@ -193,12 +195,23 @@ bool DockTarget::Launch(HWND owner,DockTask task) const {
 bool DockTarget::CanOpenDocuments() const {
     if (!Valid()) return false;
     // 命令解释器和脚本宿主会把普通文本当作指令。不给这类程序附加文件参数。
-    const auto file=View(path).substr(path.rfind(L'\\')+1);
-    for (const auto* host:{L"cmd.exe",L"conhost.exe",L"powershell.exe",L"pwsh.exe",L"wt.exe",
-            L"WindowsTerminal.exe",L"wscript.exe",L"cscript.exe",L"mshta.exe",L"rundll32.exe",
-            L"wsl.exe",L"sh.exe",L"bash.exe",L"node.exe",L"deno.exe",L"bun.exe",L"python.exe",
-            L"pythonw.exe",L"py.exe",L"php.exe",L"ruby.exe",L"perl.exe",L"Lume.exe"})
-        if (Equal(file,host)) return false;
+    if (!appId.empty()) {
+        const auto family=View(appId).substr(0,appId.find(L'_'));
+        for (const auto* pkg:{L"Microsoft.WindowsTerminal",L"Microsoft.WindowsTerminalPreview",
+                              L"Microsoft.PowerShell",L"Microsoft.PowerShellPreview",
+                              L"PythonSoftwareFoundation.Python"}) {
+            const View prefix(pkg);
+            if (family.size()>=prefix.size() && Equal(family.substr(0,prefix.size()),prefix)) return false;
+        }
+    }
+    if (!path.empty()) {
+        const auto file=View(path).substr(path.rfind(L'\\')+1);
+        for (const auto* host:{L"cmd.exe",L"conhost.exe",L"powershell.exe",L"pwsh.exe",L"wt.exe",
+                L"WindowsTerminal.exe",L"wscript.exe",L"cscript.exe",L"mshta.exe",L"rundll32.exe",
+                L"wsl.exe",L"sh.exe",L"bash.exe",L"node.exe",L"deno.exe",L"bun.exe",L"python.exe",
+                L"pythonw.exe",L"py.exe",L"php.exe",L"ruby.exe",L"perl.exe",L"Lume.exe"})
+            if (Equal(file,host)) return false;
+    }
     return true;
 }
 
@@ -236,7 +249,19 @@ bool DockTarget::Activate(HWND owner,const wchar_t* argument,const std::wstring*
     STARTUPINFOW startup{sizeof(startup)};
     PROCESS_INFORMATION process{};
     if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr,
-                        directory.c_str(), &startup, &process)) return false;
+                        directory.c_str(), &startup, &process)) {
+        if (GetLastError()==ERROR_ELEVATION_REQUIRED && !document) {
+            SHELLEXECUTEINFOW sei{sizeof(sei)};
+            sei.hwnd=owner;
+            sei.lpVerb=L"open";
+            sei.lpFile=path.c_str();
+            sei.lpParameters=*argument?argument:nullptr;
+            sei.lpDirectory=directory.c_str();
+            sei.nShow=SW_SHOWNORMAL;
+            return ShellExecuteExW(&sei)!=FALSE;
+        }
+        return false;
+    }
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return true;

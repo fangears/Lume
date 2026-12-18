@@ -13,6 +13,6 @@ const wchar_t* RenameListedFile(const DesktopItem& item,const std::wstring& name
 // 返回改名后的完整路径。取消、未改动或失败时返回空串。
 std::wstring RenameZoneFile(HWND owner,const std::wstring& path,RECT screenLabel,int dpi);
 std::wstring RenameZoneFile(HWND owner,const std::wstring& path,RECT screenLabel,int dpi,
-                            const std::atomic_bool& canceled);
+                            const std::atomic_bool& canceled,std::atomic<HWND>* dialog=nullptr);
 
 } // namespace lume

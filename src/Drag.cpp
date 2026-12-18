@@ -107,9 +107,11 @@ void App::DragMotion(POINT p) {
     if (!drag_.moved && (action==Action::File || action==Action::Switch)) {
         // 跨窗口拖动需要前台线程拥有鼠标捕获。单击时不抢走应用焦点。
         if (action==Action::Switch && !active_) {
+            drag_.previous=GetForegroundWindow();
             SetForegroundWindow(s.hwnd);
             if (drag_.source!=&s) return;
             SetCapture(s.hwnd);
+            if (drag_.source!=&s) return;
         }
         const int index=action==Action::Switch?CardIndex(drag_.card):drag_.button.index;
         if (index<0) {EndDrag(true);return;}
@@ -193,6 +195,7 @@ void App::EndDrag(bool cancel) {
     }
     InvalidateRect(s.hwnd,nullptr,FALSE);
     const auto action=drag.button.action;
+    bool switched=false;
     if (drag.dock) {
         drag.ghost.reset();
         if (!closing_) {
@@ -219,9 +222,15 @@ void App::EndDrag(bool cancel) {
         if (action==Action::File && model_.Assign(drag.path,drag.target)) Changed();
         if (action==Action::Switch) {
             const auto index=CardIndex(drag.card);
-            if (index>=0) SwitchTo(s,index,drag.button.box,true);
+            if (index>=0) switched=SwitchTo(s,index,drag.button.box,true);
         }
     }
+    if (action==Action::Switch && !switched && !closing_ && GetForegroundWindow()==s.hwnd && drag.previous &&
+        std::ranges::any_of(model_.windows,[&](const auto& item) {
+            DWORD pid{};
+            return item.handle==drag.previous && GetWindowThreadProcessId(item.handle,&pid) &&
+                   item.processId==pid && !IsIconic(item.handle) && IsWindowVisible(item.handle);
+        })) SetForegroundWindow(drag.previous);
     FlushDeferred();
     QueueRefresh();
 }

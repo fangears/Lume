@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <memory>
+#include <thread>
 
 namespace lume {
 
@@ -30,6 +31,7 @@ public:
 private:
     struct Worker;
     std::shared_ptr<Worker> worker_;
+    std::thread thread_;
 };
 
 } // namespace lume

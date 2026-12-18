@@ -95,14 +95,17 @@ struct Editor {
     std::wstring path,folder,text,suffix,result;
     File source;
     const std::atomic_bool& canceled;
+    std::atomic<HWND>* tracker{};
     bool composing{},closing{},warning{};
     ULONGLONG expires{};
     enum class Request { None,Enter,Blur } request{};
 
-    Editor(HWND parent,const std::wstring& original,RECT area,int scale,const std::atomic_bool& cancel)
-        :owner(parent),label(area),dpi(std::clamp(scale,72,768)),path(original),canceled(cancel) {}
+    Editor(HWND parent,const std::wstring& original,RECT area,int scale,const std::atomic_bool& cancel,
+           std::atomic<HWND>* dialog=nullptr)
+        :owner(parent),label(area),dpi(std::clamp(scale,72,768)),path(original),canceled(cancel),tracker(dialog) {}
     ~Editor() {
         closing=true;
+        if (tracker) tracker->store(nullptr);
         if (host) DestroyWindow(host);
         if (font) DeleteObject(font);
         if (GetPropW(owner,sessionProperty)==this) RemovePropW(owner,sessionProperty);
@@ -305,6 +308,7 @@ void Editor::Run() {
     // 不把输入线程的窗口挂到主线程的窗口树，避免同步焦点和窗口销毁相互等待。
     if (!CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST,editorClass,L"重命名",
         WS_POPUP|WS_BORDER|WS_CLIPCHILDREN,label.left,label.top,1,1,nullptr,nullptr,instance,this)) return;
+    if (tracker) tracker->store(host);
     edit=CreateWindowExW(0,L"EDIT",text.c_str(),WS_CHILD|WS_VISIBLE|ES_CENTER|ES_AUTOHSCROLL|ES_NOHIDESEL,
         0,0,1,1,host,reinterpret_cast<HMENU>(1),instance,nullptr);
     hint=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_CENTER|SS_NOPREFIX|SS_EDITCONTROL,
@@ -368,9 +372,9 @@ const wchar_t* RenameListedFile(const DesktopItem& item,const std::wstring& name
 }
 
 std::wstring RenameZoneFile(HWND owner,const std::wstring& path,RECT screenLabel,int dpi,
-                            const std::atomic_bool& canceled) {
+                            const std::atomic_bool& canceled,std::atomic<HWND>* dialog) {
     try {
-        Editor editor(owner,path,screenLabel,dpi,canceled);
+        Editor editor(owner,path,screenLabel,dpi,canceled,dialog);
         editor.Run();
         return std::move(editor.result);
     } catch (...) {

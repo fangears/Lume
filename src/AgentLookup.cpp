@@ -12,8 +12,7 @@ void App::ClearAgentLookup() {
     KillTimer(board_.hwnd,ForgetAgentLookup);
     agentLookup_->canceled=true;
     if (agentReader_.joinable()) {
-        if (agentLookup_->ready) agentReader_.join();
-        else if (closing_) agentReader_.detach();
+        if (agentLookup_->ready || closing_) agentReader_.join();
         else {
             // 系统辅助功能可能正在等待其他程序。保留这个槽位，避免堆积后台线程。
             agentLookup_->expires=0;

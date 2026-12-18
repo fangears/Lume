@@ -102,7 +102,11 @@ struct MenuRelay {
             if (message==WM_DRAWITEM && (w || !l || reinterpret_cast<DRAWITEMSTRUCT*>(l)->CtlType!=ODT_MENU)) break;
             if (message==WM_MEASUREITEM && (w || !l || reinterpret_cast<MEASUREITEMSTRUCT*>(l)->CtlType!=ODT_MENU)) break;
             LRESULT result=(message==WM_DRAWITEM || message==WM_MEASUREITEM)?TRUE:0;
-            if (self.third && self.third->HandleMenuMsg2(message,w,l,&result)==S_OK) return result;
+            if (self.third) {
+                const auto hr=self.third->HandleMenuMsg2(message,w,l,&result);
+                if (hr==S_OK) return result;
+                if (hr==E_NOTIMPL && message!=WM_MENUCHAR && self.third->HandleMenuMsg(message,w,l)==S_OK) return result;
+            }
             if (self.second && message!=WM_MENUCHAR && self.second->HandleMenuMsg(message,w,l)==S_OK) return result;
             break;
         }
@@ -116,7 +120,8 @@ bool RenameCommand(IContextMenu* context,UINT offset) {
     wchar_t verb[128]{};
     if (context->GetCommandString(offset,GCS_VERBW,nullptr,reinterpret_cast<char*>(verb),127)==S_OK && *verb)
         return !lstrcmpiW(verb,L"rename");
-    char narrow[128]{};
+    // 预留双倍窄字符缓冲，防止有缺陷的外壳扩展向 GCS_VERBA 写入宽字符造成栈溢出。
+    char narrow[256]{};
     return context->GetCommandString(offset,GCS_VERBA,nullptr,narrow,127)==S_OK && !lstrcmpiA(narrow,"rename");
 }
 
@@ -136,8 +141,12 @@ FileMenuResult Choose(HWND owner,const std::wstring& path,const FileIdentity& or
         if (!relay.owner) return Result::Canceled;
         if (!command) return relay.shown?Result::Canceled:Result::Unavailable;
     }
-    if (command>lastCommand || command-firstCommand>=static_cast<UINT>(HRESULT_CODE(queried))) return Result::Failed;
+    if (command<firstCommand || command>lastCommand ||
+        command-firstCommand>=static_cast<UINT>(HRESULT_CODE(queried))) return Result::Failed;
     const auto offset=command-firstCommand;
+    std::wstring dir;
+    if (const auto slash=path.find_last_of(L'\\');slash!=path.npos)
+        dir=path.substr(0,slash==2 && path[1]==L':'?3:slash);
     CMINVOKECOMMANDINFOEX info{};
     info.cbSize=sizeof(info);
     info.fMask=CMIC_MASK_UNICODE|CMIC_MASK_PTINVOKE;
@@ -147,6 +156,7 @@ FileMenuResult Choose(HWND owner,const std::wstring& path,const FileIdentity& or
     info.hwnd=owner;
     info.lpVerb=MAKEINTRESOURCEA(offset);
     info.lpVerbW=MAKEINTRESOURCEW(offset);
+    if (!dir.empty()) info.lpDirectoryW=dir.c_str();
     info.nShow=SW_SHOWNORMAL;
     info.ptInvoke=screen;
     const bool rename=RenameCommand(context,offset);

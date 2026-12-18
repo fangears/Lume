@@ -175,6 +175,7 @@ App::~App() {
     if (taskMenu_.worker.joinable()) taskMenu_.worker.join();
     trayService_.Stop();
     statusService_.Stop();
+    updates_.Stop();
     if (drag_.source) EndDrag(true);
     if (input_.worker.joinable()) {
         input_.canceled=true;
@@ -652,14 +653,16 @@ void CALLBACK App::OnEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG object,LONG 
     ++owner->events_;
     if (event==EVENT_OBJECT_NAMECHANGE) {
         ++owner->names_;
-        // 只在浏览器切页稳定后更新前台快照。普通标题变动不枚举全桌面。
+        // 只在浏览器切页稳定后更新前台快照。已知窗口标题变动就地同步，不枚举全桌面。
         if (owner->browser_.handle==hwnd && GetForegroundWindow()==hwnd)
             SetTimer(owner->board_.hwnd,RecordTab,360,nullptr);
-        if (std::find(owner->model_.order.begin(),owner->model_.order.end(),hwnd)!=owner->model_.order.end())
+        if (std::find(owner->model_.order.begin(),owner->model_.order.end(),hwnd)!=owner->model_.order.end()) {
+            wchar_t name[1024]{};
+            if (GetWindowTextW(hwnd,name,1024)) {
+                for (auto* list:{&owner->model_.windows,&owner->model_.otherWindows})
+                    for (auto& a:*list) if (a.handle==hwnd && a.title!=name) a.title=name;
+            }
             return;
-        wchar_t name[1024]{};
-        if (GetWindowTextW(hwnd,name,1024)) {
-            for (const auto& a:owner->model_.windows) if (a.handle==hwnd && a.title==name) return;
         }
     }
     if (event==EVENT_OBJECT_SHOW) ++owner->shows_;
@@ -776,6 +779,10 @@ void App::ChangeSpace() {
         bluetoothMenu_.Cancel();
         desktopTap_={};
         if (drag_.source) EndDrag(true);
+        if (input_.worker.joinable()) {
+            input_.canceled=true;
+            if (auto h=input_.dialog.load()) PostMessageW(h,WM_CLOSE,0,0);
+        }
         StackDownloads(false);
         Control(false);
         Calendar(false);
@@ -906,7 +913,13 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     if (localChanged) {
         if (trayRead_ && !switchingSpace_ && model_.ApplicationsChanged(next)) ScheduleTray();
         previewsDirty_=dockDirty_=true;
-        fonts_.icons.clear();
+        for (const auto& old:model_.windows) {
+            if (!old.icon) continue;
+            const bool kept=std::ranges::any_of(next,[&](const auto& w){
+                return w.icon==old.icon && w.iconOwner==old.iconOwner;
+            });
+            if (!kept) fonts_.icons.erase(old.icon);
+        }
     }
     WindowIdentity previous{};
     RECT previousFrame{},arrival{};
@@ -1936,7 +1949,14 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_POWERBROADCAST:
         if (s.view==View::Board && !closing_ && (w==PBT_APMRESUMEAUTOMATIC || w==PBT_APMRESUMESUSPEND)) {
             clock_.InvalidateDisplays();
+            mission_.Close();
+            genie_.Stop();
+            StopTransition();
+            dockPreview_.Hide();
             statusService_.Refresh(true);
+            trayService_.Refresh();
+            ClockTick();
+            SetTimer(board_.hwnd,GlassRefresh,300,nullptr);
             SetTimer(board_.hwnd,ShellRefresh,500,nullptr);
         }
         if (s.view==View::Board && model_.HasStatus() && !closing_ &&
@@ -1948,16 +1968,31 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case WM_DPICHANGED:
     case WM_SETTINGCHANGE:
     case barChanged:
-        if (message==WM_DISPLAYCHANGE) {mission_.Close();genie_.Stop();bluetoothMenu_.Cancel();}
+        if (message==WM_DISPLAYCHANGE || message==WM_DPICHANGED) {
+            mission_.Close();
+            genie_.Stop();
+            StopTransition();
+            dockPreview_.Hide();
+            bluetoothMenu_.Cancel();
+        }
         if (message==barChanged) ++barSignals_;
-        if (s.view==View::Board && board_.hwnd) {
+        if ((s.view==View::Board || (message==WM_DPICHANGED && s.view==View::Rail)) && board_.hwnd) {
+            const bool settingArea=message!=WM_SETTINGCHANGE || w==SPI_SETWORKAREA || w==SPI_SETNONCLIENTMETRICS ||
+                w==SPI_SETCLIENTAREAANIMATION || w==SPI_SETDESKWALLPAPER ||
+                (l && (!wcscmp(reinterpret_cast<LPCWSTR>(l),L"ImmersiveColorSet") ||
+                       !wcscmp(reinterpret_cast<LPCWSTR>(l),L"TraySettings") ||
+                       !wcscmp(reinterpret_cast<LPCWSTR>(l),L"Policy")));
             const bool change=message==WM_DISPLAYCHANGE || message==WM_DPICHANGED ||
                 (message==WM_SETTINGCHANGE && (w==SPI_SETDESKWALLPAPER || palette_.ReadSettings()));
             const bool displays=message==WM_DISPLAYCHANGE || message==WM_DPICHANGED;
-            if (displays) clock_.InvalidateDisplays();
+            if (displays) {
+                clock_.InvalidateDisplays();
+                fonts_.ClearFonts();
+            }
             if (preparing_!=Preparing::Ready && displays) startupAreaChanged_=true;
             if (change) SetTimer(board_.hwnd,GlassRefresh,200,nullptr);
-            SetTimer(board_.hwnd,displays?ShellRefresh:DisplayRefresh,160,nullptr);
+            if (displays || change || settingArea)
+                SetTimer(board_.hwnd,displays?ShellRefresh:DisplayRefresh,160,nullptr);
         }
         break;
     case WM_TIMER:
@@ -1971,10 +2006,15 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         }
         break;
     case WM_DWMCOMPOSITIONCHANGED:
-        if (&s==&dock_ && !closing_ && IsWindowVisible(s.hwnd)) {
+        if ((&s==&dock_ || &s==&board_) && !closing_) {
+            mission_.Close();
+            genie_.Stop();
+            StopTransition();
             dockThumbnails_.Clear();
             dockPreview_.Hide();
-            PresentDock(s);
+            ClearPreviews();
+            if (IsWindowVisible(dock_.hwnd)) PresentDock(dock_);
+            if (stage_.Enabled()) EachRail([&](Surface& rail){if (IsWindowVisible(rail.hwnd)) RenderRail(rail,true);});
         }
         break;
     case pinIconsReady: PinIconsReady();return 0;

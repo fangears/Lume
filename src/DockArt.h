@@ -10,6 +10,8 @@ using Pixel = std::uint32_t;
 struct DockTile {
     std::vector<Pixel> full, half;
     int size{};
+    std::weak_ptr<HICON__> owner;
+    bool tracked{};
     void Build(Action action, HICON image, int resolution);
 };
 

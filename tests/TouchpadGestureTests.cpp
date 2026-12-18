@@ -28,8 +28,8 @@ USHORT slots=2,maximum=5;
 struct Finger {USHORT x{},y{};UCHAR id{},flags{};};
 struct Report {
     BYTE report{7},count{};
-    USHORT scan{};
-    std::array<Finger,5> fingers{};
+    ULONG scan{};
+    std::array<Finger,10> fingers{};
     BYTE button{};
 };
 struct Packet {
@@ -255,6 +255,22 @@ void decoding() {
             }
             require(count==(mode<=1?1:0));
         }
+    }
+    // 验证超过 5 触点槽的精准触控板与超过 16 位上限的 32 位扫描时间。
+    {
+        slots=10;
+        lume::Device device;
+        require(device.Open(pad));
+        packet={};
+        for (int i=0;i<11;++i) append(i);
+        int count=0;
+        for (DWORD k=0;k<packet.count;++k) {
+            auto& report=packet.data[k];
+            report.scan+=0x20000u;
+            const auto action=device.Feed(reinterpret_cast<BYTE*>(&report),k*3);
+            if (action) {++count;require(*action==Event::Spread);}
+        }
+        require(count==1);
     }
     slots=2;
 }

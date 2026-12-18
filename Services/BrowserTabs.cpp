@@ -86,11 +86,44 @@ std::wstring titleOf(Element* item,bool cached=false) {
 bool privateMode(std::wstring_view text) {
     for (const auto token:{L"无痕",L"無痕",L"隐身",L"隱私",L"访客",L"訪客",L"隐私浏览",L"私密浏览",
                             L"Incognito",L"incognito",L"InPrivate",L"Guest",L"Inkognito",L"Privada",L"privée",
-                            L"シークレット",L"ゲスト",L"시크릿",L"инкогнито",L"Инкогнито"})
+                            L"Gast",L"Invité",L"Invitado",L"Visitante",L"Ospite",L"Gość",L"Misafir",L"Gizli",
+                            L"Anônima",L"Anónima",L"Navegación privada",L"Navigation privée",
+                            L"シークレット",L"ゲスト",L"시크릿",L"게스트",L"инкогнито",L"Инкогнито",L"Гость"})
         if (text.find(token)!=text.npos) return true;
     return false;
 }
-Key runtimeId(Element* tab) {
+// 窗口标题开头来自当前网页，不能把网页内容里的“Guest/无痕”误判成隐私窗口；仅检查浏览器后缀。
+bool privateCaption(std::wstring_view caption) {
+    const auto sep=caption.rfind(L" - ");
+    if (sep==caption.npos) return false;
+    auto tail=caption.substr(sep+3);
+    if (privateMode(tail)) return true;
+    const auto prev=caption.rfind(L" - ",sep?sep-1:0);
+    if (prev!=caption.npos) {
+        const auto mid=caption.substr(prev+3,sep-prev-3);
+        if (privateMode(mid)) return true;
+    }
+    return false;
+}
+Key runtimeId(Element* tab,bool cached=false) {
+    if (cached) {
+        VARIANT value{};
+        if (SUCCEEDED(tab->GetCachedPropertyValue(UIA_RuntimeIdPropertyId,&value))) {
+            Key key;
+            if (value.vt==(VT_ARRAY|VT_I4) && value.parray && value.parray->cDims==1 &&
+                value.parray->cbElements==sizeof(int) && value.parray->rgsabound[0].cElements>=2 &&
+                value.parray->rgsabound[0].cElements<=64) {
+                const int count=value.parray->rgsabound[0].cElements;
+                int* data{};
+                if (SUCCEEDED(SafeArrayAccessData(value.parray,reinterpret_cast<void**>(&data)))) {
+                    key.assign(data,data+count);
+                    SafeArrayUnaccessData(value.parray);
+                }
+            }
+            VariantClear(&value);
+            if (!key.empty()) return key;
+        }
+    }
     SAFEARRAY* id{};
     if (FAILED(tab->GetRuntimeId(&id)) || !id) return {};
     std::unique_ptr<SAFEARRAY,decltype(&SafeArrayDestroy)> cleanup(id,SafeArrayDestroy);
@@ -129,8 +162,8 @@ class Reader {
     ComPtr<IUIAutomationCondition> all_;
     ComPtr<IUIAutomationCacheRequest> types_,tabProperties_;
     int count_{};
-    bool Visit(Element* node,View& view,const Key* wanted,int depth,bool inTabs=false) {
-        if (depth>15 || count_>400 || !available(view.list.window)) return false;
+    bool Visit(Element* node,View& view,const Key* wanted,int depth,bool inTabs=false,const std::atomic_bool* cancel=nullptr) {
+        if (depth>15 || count_>400 || (cancel && cancel->load()) || !available(view.list.window)) return false;
         ComPtr<IUIAutomationElementArray> children;
         bool cached=inTabs && tabProperties_;
         if (cached && FAILED(node->FindAllBuildCache(TreeScope_Children,all_.Get(),tabProperties_.Get(),&children)))
@@ -158,7 +191,7 @@ class Reader {
                 view.privateWindow|=privateMode(label);
             }
             if (type==UIA_TabItemControlTypeId && inTabs) {
-                auto key=runtimeId(item.Get());
+                auto key=runtimeId(item.Get(),cached);
                 ComPtr<Pattern> pattern;
                 BOOL selected{};
                 if (key.empty()) continue;
@@ -177,13 +210,14 @@ class Reader {
                 view.list.items.push_back({std::move(key),std::move(title),!!selected});
             } else if (type==UIA_TabControlTypeId || type==UIA_GroupControlTypeId ||
                        type==UIA_ToolBarControlTypeId || type==UIA_PaneControlTypeId ||
-                       type==UIA_CustomControlTypeId || type==UIA_WindowControlTypeId) {
+                       type==UIA_ListControlTypeId || type==UIA_CustomControlTypeId ||
+                       type==UIA_WindowControlTypeId) {
                 // 只查询浏览器界面，不进入页面、地址栏、侧栏或内嵌的网页控件树。
                 if (cls==L"MultiContentsView" || cls==L"ContentsWebView" || cls==L"WebView" ||
                     cls==L"ContentsContainerView" || cls==L"LocationBarView" || cls==L"SidePanel" ||
                     cls==L"Chrome_WidgetWin_1" || cls==L"BrowserCaptionButtonContainer") continue;
                 const bool strip=inTabs || type==UIA_TabControlTypeId || cls==L"TabStrip";
-                Visit(item.Get(),view,wanted,depth+1,strip);
+                Visit(item.Get(),view,wanted,depth+1,strip,cancel);
             }
         }
         return true;
@@ -204,19 +238,21 @@ public:
         // 点击和采集前仍会再次确认当前的选中状态及窗口身份。
         if (FAILED(types_->Clone(&tabProperties_)) || !tabProperties_ ||
             FAILED(tabProperties_->AddProperty(UIA_NamePropertyId)) ||
+            FAILED(tabProperties_->AddProperty(UIA_RuntimeIdPropertyId)) ||
             FAILED(tabProperties_->AddProperty(UIA_SelectionItemIsSelectedPropertyId)) ||
             FAILED(tabProperties_->AddPattern(UIA_SelectionItemPatternId))) tabProperties_.Reset();
     }
-    View Read(WindowIdentity window,const Key* wanted=nullptr) {
+    View Read(WindowIdentity window,const Key* wanted=nullptr,const std::atomic_bool* cancel=nullptr) {
         View view;
         view.list.window=window;
         Node root;
         count_=0;
-        if (!types_ || !available(window) || FAILED(ui_->ElementFromHandle(window.handle,&root)) || !root)
+        if (!types_ || (cancel && cancel->load()) || !available(window) ||
+            FAILED(ui_->ElementFromHandle(window.handle,&root)) || !root)
             return view;
         view.caption=titleOf(root.Get());
-        view.privateWindow=privateMode(view.caption);
-        if (!Visit(root.Get(),view,wanted,0) || !available(window)) return {};
+        view.privateWindow=privateCaption(view.caption);
+        if (!Visit(root.Get(),view,wanted,0,false,cancel) || !available(window)) return {};
         return view;
     }
 };
@@ -298,8 +334,8 @@ std::shared_ptr<const Image> capture(const View& view) {
 List ReadLabels(WindowIdentity window) {
     if (!previewAllowed(window)) return {};
     const auto hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-    if (FAILED(hr)) return {};
-    struct Scope {~Scope(){CoUninitialize();}} scope;
+    if (FAILED(hr) && hr!=RPC_E_CHANGED_MODE) return {};
+    struct Scope {HRESULT hr;~Scope(){if (SUCCEEDED(hr)) CoUninitialize();}} scope{hr};
     auto view=Reader{}.Read(window);
     if (!view.profileButton || view.privateWindow || view.list.window!=window || !previewAllowed(window)) return {};
     return std::move(view.list);
@@ -312,6 +348,7 @@ struct Service::State {
     std::vector<WindowIdentity> live;
     HWND owner{};
     UINT message{};
+    std::atomic_bool canceled{};
     bool stopped{},finished{};
     Job selection,hover,record;
     WindowIdentity processing;
@@ -348,14 +385,14 @@ struct Service::State {
                     }
                     if (GetForegroundWindow()!=job.window.handle || IsIconic(job.window.handle)) continue;
                 } else if (!job.token && !current(job.window)) continue;
-                auto view=reader.Read(job.window,choose?&job.key:nullptr);
+                auto view=reader.Read(job.window,choose?&job.key:nullptr,&canceled);
                 // 还原消息可能比浏览器重新挂载标签栏早一帧。重查真实控件，绝不按旧序号点选。
                 for (int retry=0;choose && view.list.items.empty() && retry<6 &&
                      GetForegroundWindow()==job.window.handle && available(job.window);++retry) {
                     std::unique_lock lock(mutex);
                     if (signal.wait_for(lock,45ms,[&]{return obsolete || !Allows(job.window) || selection.window.handle;})) break;
                     lock.unlock();
-                    view=reader.Read(job.window,&job.key);
+                    view=reader.Read(job.window,&job.key,&canceled);
                 }
                 if (view.list.window!=job.window) continue;
                 {
@@ -367,7 +404,8 @@ struct Service::State {
                     activate(view);
                     continue;
                 }
-                const bool allowed=previewAllowed(job.window) && view.profileButton;
+                const bool captureOk=previewAllowed(job.window);
+                const bool allowed=captureOk && view.profileButton;
                 const bool strip=allowed && view.edgeStrip && !view.caption.empty();
                 const bool recall=strip && job.token && view.list.items.empty() && IsIconic(job.window.handle);
                 auto image=allowed && view.CanRecord() && !job.token?capture(view):nullptr;
@@ -381,7 +419,8 @@ struct Service::State {
                     cache.Apply(view.list);
                     if (image) cache.Remember(view.list,std::move(image));
                 }
-                if (job.token && job.token==pending && !view.list.items.empty()) {
+                // 声明了内容保护（WDA_*）的窗口不返回标签标题列表。
+                if (captureOk && job.token && job.token==pending && !view.list.items.empty()) {
                     ready=job.token;
                     reply=std::move(view.list);
                     if (!PostMessageW(owner,message,ready,0)) {ready=0;reply={};}
@@ -472,14 +511,14 @@ void Service::Stop() {
     if (!state_) return;
     auto s=std::move(state_);
     std::unique_lock lock(s->mutex);
+    s->canceled=true;
     s->stopped=true;
     s->owner=nullptr;
     s->reply={};
     s->cache.Clear();
     s->signal.notify_all();
-    // 系统的跨进程绘制调用可能被无响应的应用卡住。后台对象独立持有资源，
-    // 停用后不再发送消息，也不再访问界面或重新写入缓存。
-    const bool finished=s->signal.wait_for(lock,250ms,[&]{return s->finished;});
+    // 系统的跨进程绘制调用可能被无响应的应用卡住。等待略长于单次 UIA 超时，正常退出可完整回收线程。
+    const bool finished=s->signal.wait_for(lock,1000ms,[&]{return s->finished;});
     lock.unlock();
     if (finished) worker_.join();
     else worker_.detach();

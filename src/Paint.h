@@ -14,6 +14,7 @@ struct FontCache {
     std::map<HICON,NativeImage> icons;
     std::map<int, HFONT> fonts;
     HFONT Get(int height, bool bold, bool symbol, bool digits);
+    void ClearFonts();
     ~FontCache();
 };
 

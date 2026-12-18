@@ -76,13 +76,19 @@ size_t DockGlass::BufferBytes() const {
 
 bool PixelSurface::Buffer(int width,int height,int dpi,SIZE reserve) {
     if (width<=0 || height<=0 || width>32768 || height>4096) return false;
-    w_=width;
-    h_=height;
-    left_=0;
-    right_=w_;
-    const int stride=std::max(stride_,(std::max(w_,MulDiv(reserve.cx,dpi,96))+15)&~15);
-    const int capacity=std::max({capacity_,h_,MulDiv(reserve.cy,dpi,96)});
-    if (bitmap_ && stride_==stride && capacity_==capacity) return true;
+    const int wantedStride=(std::max(width,MulDiv(reserve.cx,dpi,96))+15)&~15;
+    const int wantedCapacity=std::max(height,MulDiv(reserve.cy,dpi,96));
+    if (wantedStride<=0 || wantedStride>32768 || wantedCapacity<=0 || wantedCapacity>4096) return false;
+    const bool shrink=bitmap_ && (stride_>wantedStride*2 || capacity_>wantedCapacity*2);
+    const int stride=shrink?wantedStride:std::max(stride_,wantedStride);
+    const int capacity=shrink?wantedCapacity:std::max(capacity_,wantedCapacity);
+    if (bitmap_ && stride_==stride && capacity_==capacity) {
+        w_=width;
+        h_=height;
+        left_=0;
+        right_=w_;
+        return true;
+    }
     if (!dc_) dc_=CreateCompatibleDC(nullptr);
     if (!dc_) return false;
     BITMAPINFO info{};
@@ -98,6 +104,10 @@ bool PixelSurface::Buffer(int width,int height,int dpi,SIZE reserve) {
     canvas_=static_cast<Pixel*>(pixels);
     stride_=stride;
     capacity_=capacity;
+    w_=width;
+    h_=height;
+    left_=0;
+    right_=w_;
     weights_.resize(capacity_+16);
     return true;
 }

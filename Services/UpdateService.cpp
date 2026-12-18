@@ -21,6 +21,11 @@ struct UpdateService::Job {
     std::shared_ptr<update::PendingInstall> prepared;
     const wchar_t* error{};
     std::atomic<bool> done{};
+    PTP_WORK work{};
+
+    ~Job() {
+        if (work) CloseThreadpoolWork(work);
+    }
 
     void Work() {
         if (task==Applying) {
@@ -42,12 +47,13 @@ struct UpdateService::Job {
         prepared=std::make_shared<update::PendingInstall>();
         prepared->Prepare(release,installed,data);
     }
-    static void CALLBACK Run(PTP_CALLBACK_INSTANCE,void* data) noexcept {
+    static void CALLBACK Run(PTP_CALLBACK_INSTANCE,void* data,PTP_WORK) noexcept {
         std::unique_ptr<std::shared_ptr<Job>> owner(static_cast<std::shared_ptr<Job>*>(data));
         auto& job=**owner;
         const auto hr=RoInitialize(RO_INIT_MULTITHREADED);
+        const bool comOk=SUCCEEDED(hr) || hr==RPC_E_CHANGED_MODE;
         try {
-            if (FAILED(hr)) throw update::Failure{requestError};
+            if (!comOk) throw update::Failure{requestError};
             job.Work();
         } catch (const update::Failure& e) { job.error=e.message; }
           catch (...) { job.error=requestError; }
@@ -57,8 +63,17 @@ struct UpdateService::Job {
     }
 };
 
+void UpdateService::Stop() {
+    if (auto job=std::move(active_)) {
+        job->transfer.canceled=true;
+        if (job->work) WaitForThreadpoolWorkCallbacks(job->work,TRUE);
+    }
+    ready_.reset();
+    board_=nullptr;
+}
+
 UpdateService::~UpdateService() {
-    if (active_) active_->transfer.canceled=true;
+    Stop();
 }
 
 bool UpdateService::Due(std::int64_t now,std::int64_t last) {
@@ -141,13 +156,15 @@ bool UpdateService::Begin(UpdatePhase phase,bool background) {
     status_.progress=0;
     if (phase==Checking) status_.version.clear();
     active_=job;
-    auto* input=new std::shared_ptr<Job>(std::move(job));
-    if (!TrySubmitThreadpoolCallback(Job::Run,input,nullptr)) {
+    auto* input=new(std::nothrow) std::shared_ptr<Job>(job);
+    job->work=input?CreateThreadpoolWork(Job::Run,input,nullptr):nullptr;
+    if (!job->work) {
         delete input;
         active_.reset();
         Fail(requestError);
         return false;
     }
+    SubmitThreadpoolWork(job->work);
     return true;
 }
 

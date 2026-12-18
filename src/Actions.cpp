@@ -138,6 +138,7 @@ void App::StackDownloads(bool show) {
         if (downloads_.hwnd && IsWindowVisible(downloads_.hwnd)) {
             SetHot(downloads_,-1);
             ShowWindow(downloads_.hwnd,SW_HIDE);
+            for (const auto& entry:model_.downloads) if (entry.icon) fonts_.icons.erase(entry.icon.get());
             model_.downloads.clear();
         }
         return;
@@ -253,7 +254,7 @@ void App::FileName(Surface& surface,const Button& b) {
     input_.canceled=false;
     if (!StartWorker(input_.worker,[this,owner,label,dpi] {
         const auto hr=OleInitialize(nullptr);
-        input_.text=RenameZoneFile(owner,input_.file,label,dpi,input_.canceled);
+        input_.text=RenameZoneFile(owner,input_.file,label,dpi,input_.canceled,&input_.dialog);
         if (SUCCEEDED(hr)) OleUninitialize();
         input_.finished=true;
         PostMessageW(board_.hwnd,WM_APP+11,0,0);

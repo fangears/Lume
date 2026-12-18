@@ -15,7 +15,7 @@ namespace {
 using Event=TouchpadGesture::Event;
 using Status=TouchpadGesture::Status;
 constexpr USAGE digitizer=0x0d,touchpad=0x05;
-constexpr size_t maximumContacts=5;
+constexpr size_t maximumContacts=16;
 
 struct Contact {
     ULONG id{};
@@ -165,8 +165,8 @@ struct Axis {
         unit=size/(double(high)-low);
         return true;
     }
-    bool Read(ULONG raw,double& mm) const {
-        if (raw==missing) return false;
+    bool Read(ULONG raw,bool has,double& mm) const {
+        if (!has) return false;
         long long value=raw;
         if (low<0 && (raw&(1u<<(bits-1)))) value-=1ll<<bits;
         if (value<low || value>high) return false;
@@ -187,6 +187,7 @@ struct Format {
     USHORT count{absent},scan{absent};
     std::array<USHORT,3> buttons{absent,absent,absent};
     std::vector<ULONG> values;
+    std::vector<uint8_t> present,isButton;
     Frames frames;
 
     bool Configure(std::span<const HIDP_VALUE_CAPS> fields,std::span<const HIDP_BUTTON_CAPS> switches,
@@ -227,15 +228,27 @@ struct Format {
         for (USHORT i=0;i<buttons.size();++i) buttons[i]=flag(first->LinkCollection,9,USHORT(i+1));
         std::sort(fingers.begin(),fingers.begin()+slots,[](const auto& a,const auto& b){return a.id<b.id;});
         values.resize(indices);
+        present.resize(indices);
+        isButton.assign(indices,0);
+        for (const auto& c:switches) {
+            if (c.ReportID!=report) continue;
+            const auto firstIdx=c.IsRange?c.Range.DataIndexMin:c.NotRange.DataIndex;
+            const auto lastIdx=c.IsRange?c.Range.DataIndexMax:c.NotRange.DataIndex;
+            for (USHORT idx=firstIdx;idx<=lastIdx && idx<indices;++idx) isButton[idx]=1;
+        }
         return true;
     }
 
     std::optional<Event> Decode(std::span<const HIDP_DATA> data,ULONGLONG now) {
-        std::ranges::fill(values,missing);
-        for (const auto& d:data) if (d.DataIndex<values.size()) values[d.DataIndex]=d.RawValue;
-        auto bit=[&](USHORT i) {return i<values.size() && values[i]!=missing && (values[i]&1);};
+        std::ranges::fill(present,uint8_t{0});
+        for (const auto& d:data) if (d.DataIndex<values.size()) {
+            present[d.DataIndex]=1;
+            values[d.DataIndex]=isButton[d.DataIndex]?(d.On?1u:0u):d.RawValue;
+        }
+        auto bit=[&](USHORT i) {return i<values.size() && present[i] && (values[i]&1);};
+        if (!present[count] || !present[scan]) {frames.Interrupt();return {};}
         const ULONG total=values[count],time=values[scan];
-        if (total>maximumContacts || time>0xffff) {frames.Interrupt();return {};}
+        if (total>maximumContacts) {frames.Interrupt();return {};}
         const size_t need=total?total:frames.Needed();
         const size_t n=need?std::min(slots,need):slots;
         std::array<Contact,maximumContacts> points{};
@@ -246,7 +259,8 @@ struct Format {
             if (!p.down) continue;
             p.confident=bit(f.confidence);
             p.id=values[f.id];
-            if (p.id==missing || !f.x.Read(values[f.x.index],p.x) || !f.y.Read(values[f.y.index],p.y)) {
+            if (!present[f.id] || !f.x.Read(values[f.x.index],present[f.x.index]!=0,p.x) ||
+                !f.y.Read(values[f.y.index],present[f.y.index]!=0,p.y)) {
                 frames.Interrupt();
                 return {};
             }
@@ -269,11 +283,14 @@ struct Device {
         HIDP_CAPS caps{};
         if (HidP_GetCaps(Descriptor(),&caps)!=HIDP_STATUS_SUCCESS || caps.UsagePage!=digitizer ||
             caps.Usage!=touchpad || !caps.InputReportByteLength || !caps.NumberInputValueCaps) return false;
-        std::vector<HIDP_VALUE_CAPS> fields(caps.NumberInputValueCaps);
-        std::vector<HIDP_BUTTON_CAPS> buttons(caps.NumberInputButtonCaps);
-        if (HidP_GetValueCaps(HidP_Input,fields.data(),&caps.NumberInputValueCaps,Descriptor())!=HIDP_STATUS_SUCCESS ||
-            (!buttons.empty() && HidP_GetButtonCaps(HidP_Input,buttons.data(),&caps.NumberInputButtonCaps,
+        USHORT valueCount=caps.NumberInputValueCaps,buttonCount=caps.NumberInputButtonCaps;
+        std::vector<HIDP_VALUE_CAPS> fields(valueCount);
+        std::vector<HIDP_BUTTON_CAPS> buttons(buttonCount);
+        if (HidP_GetValueCaps(HidP_Input,fields.data(),&valueCount,Descriptor())!=HIDP_STATUS_SUCCESS ||
+            (!buttons.empty() && HidP_GetButtonCaps(HidP_Input,buttons.data(),&buttonCount,
                                                    Descriptor())!=HIDP_STATUS_SUCCESS)) return false;
+        fields.resize(valueCount);
+        buttons.resize(buttonCount);
         const auto limit=HidP_MaxDataListLength(HidP_Input,Descriptor());
         if (!limit || limit>65536 || !format.Configure(fields,buttons,caps.NumberInputDataIndices)) return false;
         data.resize(limit);

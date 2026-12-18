@@ -260,8 +260,13 @@ Buttons readButtons() {
     cache->AddPattern(UIA_InvokePatternId);
     cache->AddPattern(UIA_LegacyIAccessiblePatternId);
     auto read=[&](HWND window,bool overflow) {
-        const HWND bridge=FindWindowExW(window,nullptr,L"Windows.UI.Composition.DesktopWindowContentBridge",nullptr);
-        collect(result,api.Get(),condition.Get(),cache.Get(),bridge?bridge:window,overflow);
+        HWND bridge{};
+        bool any=false;
+        while ((bridge=FindWindowExW(window,bridge,L"Windows.UI.Composition.DesktopWindowContentBridge",nullptr))) {
+            any=true;
+            collect(result,api.Get(),condition.Get(),cache.Get(),bridge,overflow);
+        }
+        if (!any) collect(result,api.Get(),condition.Get(),cache.Get(),window,overflow);
     };
     read(taskbar,false);
     for (auto name:{L"TopLevelWindowForOverflowXamlIsland",L"NotifyIconOverflowWindow"}) {
@@ -464,7 +469,8 @@ struct LegacySearch {
         if (const auto main=FindWindowW(L"Lume.Desktop.Board.1",nullptr)) GetWindowThreadProcessId(main,&board);
         const auto cookie=reinterpret_cast<LPARAM>(this);
         windows.reserve(512);
-        if (!EnumWindows(Collect,cookie)) return;
+        EnumWindows(Collect,cookie);
+        if (windows.empty()) return;
         HWND window{};
         for (int i=0;i<4096 && (window=FindWindowExW(HWND_MESSAGE,window,nullptr,nullptr));++i)
             if (!Collect(window,cookie)) break;
@@ -718,24 +724,34 @@ struct TrayService::Worker {
     };
     std::deque<Command> commands;
     bool acting{};
+    PTP_WORK work{};
     LegacyCache legacy;
     std::vector<TrayItem> items;
+
+    ~Worker() {
+        if (work) CloseThreadpoolWork(work);
+    }
 
     void Notify(WPARAM status,TrayGesture gesture=TrayGesture::Click) const {
         if (ownWindow(target)) PostMessageW(target,message,status,status?static_cast<LPARAM>(gesture):0);
     }
 
-    static void CALLBACK Process(PTP_CALLBACK_INSTANCE,void* context) noexcept {
+    static void CALLBACK Process(PTP_CALLBACK_INSTANCE,void* context,PTP_WORK) noexcept {
         std::unique_ptr<std::shared_ptr<Worker>> keep(static_cast<std::shared_ptr<Worker>*>(context));
         Worker& worker=**keep;
         {
             std::lock_guard lock(worker.guard);
-            if (!worker.target) return;
+            if (!worker.target) {
+                worker.running=false;
+                worker.acting=false;
+                return;
+            }
         }
         const HRESULT init=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+        const bool comOk=SUCCEEDED(init) || init==RPC_E_CHANGED_MODE;
         const auto dpi=lume::dpi::Thread(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         try {
-            worker.Run(SUCCEEDED(init));
+            worker.Run(comOk);
         } catch (...) {
             std::lock_guard lock(worker.guard);
             worker.Notify(worker.acting || !worker.commands.empty()?1:0);
@@ -773,17 +789,31 @@ struct TrayService::Worker {
         } else state->refresh=true;
         if (state->running) return true;
         auto context=new(std::nothrow) std::shared_ptr<Worker>(state);
-        if (!context || !TrySubmitThreadpoolCallback(Process,context,nullptr)) {
+        if (state->work) {
+            CloseThreadpoolWork(state->work);
+            state->work=nullptr;
+        }
+        state->work=context?CreateThreadpoolWork(Process,context,nullptr):nullptr;
+        if (!state->work) {
             delete context;
             state->refresh=false;
             state->commands.clear();
             return false;
         }
         state->running=true;
+        SubmitThreadpoolWork(state->work);
         return true;
     }
 
     void Run(bool automation) {
+        struct Reset {
+            Worker& self;
+            ~Reset() {
+                std::lock_guard lock(self.guard);
+                self.running=false;
+                self.acting=false;
+            }
+        } reset{*this};
         for (;;) {
             Command command;
             const auto& requested=command.item;
@@ -973,10 +1003,15 @@ bool TrayService::CloseQuickSettings(HWND expected) {
 void TrayService::Stop() {
     changes_.reset();
     if (const auto state=std::move(worker_)) {
-        std::lock_guard lock(state->guard);
-        state->target=nullptr;
-        state->commands.clear();
-        state->refresh=false;
+        PTP_WORK pending{};
+        {
+            std::lock_guard lock(state->guard);
+            state->target=nullptr;
+            state->commands.clear();
+            state->refresh=false;
+            pending=state->work;
+        }
+        if (pending) WaitForThreadpoolWorkCallbacks(pending,TRUE);
     }
 }
 

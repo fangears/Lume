@@ -57,8 +57,9 @@ struct Request {
                 number=icon.number;
                 return true;
             case NIM_SETVERSION:
-                if (!message || icon.number!=number || (icon.version!=0 && icon.version!=NOTIFYICON_VERSION &&
-                    icon.version!=NOTIFYICON_VERSION_4)) { invalid=true;return true; }
+                if (!message || (target.guid==GUID{} && icon.number!=number) ||
+                    (icon.version!=0 && icon.version!=NOTIFYICON_VERSION &&
+                     icon.version!=NOTIFYICON_VERSION_4)) { invalid=true;return true; }
                 version=icon.version;
                 return true;
             case NIM_MODIFY:
@@ -156,10 +157,12 @@ bool TrayRegistration::Dispatch(TrayGesture gesture,POINT point) const {
         const LPARAM event=modern?MAKELPARAM(code,attempt.number):code;
         return owner(window)==process && !!PostMessageW(window,attempt.message,arg,event);
     };
+    AllowSetForegroundWindow(process);
     // 双击前的第一下已由系统主操作处理。第二次按下是双击事件，随后仍需发出抬起。
     if (gesture==TrayGesture::DoubleClick || gesture==TrayGesture::Click) {
         if (!post(gesture==TrayGesture::Click?WM_LBUTTONDOWN:WM_LBUTTONDBLCLK)) return false;
-        if (post(WM_LBUTTONUP) && attempt.version>=NOTIFYICON_VERSION) post(NIN_SELECT);
+        if (post(WM_LBUTTONUP) && gesture==TrayGesture::Click && attempt.version>=NOTIFYICON_VERSION)
+            post(NIN_SELECT);
         return true;
     }
     if (gesture==TrayGesture::Context) {
