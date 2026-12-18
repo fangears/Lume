@@ -228,6 +228,13 @@ struct StatusService::Worker:Signals {
         }
     }
     static void Run(std::shared_ptr<Worker> owner) noexcept {
+        // 保持进程级 MTA 存活，避免独立工作线程退出时反复拆建 MTA 触发
+        // Windows.Networking.Connectivity / WinRT 回调或工厂缓存竞争崩溃。
+        static std::once_flag mtaOnce;
+        std::call_once(mtaOnce,[] {
+            CO_MTA_USAGE_COOKIE cookie{};
+            CoIncrementMTAUsage(&cookie);
+        });
         const auto hr=RoInitialize(RO_INIT_MULTITHREADED);
         if (FAILED(hr) && hr!=RPC_E_CHANGED_MODE) return;
         try {owner->Watch(owner);} catch (...) {}
