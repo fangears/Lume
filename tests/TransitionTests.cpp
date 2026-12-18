@@ -335,4 +335,34 @@ void TestTransition() {
     ExpectFrame(effect.Tick(Clock::now()+100ms) && !effect.Outgoing().opacity && effect.Incoming().opacity);
     second.Close();
     ExpectFrame(!effect.Tick(Clock::now()+110ms) && !effect.Active());
+
+    // 贴底窗口双向切换：缩略图绘制范围不能越过工作区底边（程序坞/任务栏区），
+    // 且隐藏原生任务栏时底部遮罩延伸至屏底同时宿主稳居壳窗口正下方。
+    {
+        const auto work=info.rcWork;
+        const RECT fullWork{work.left+186,work.top,work.right,work.bottom};
+        const RECT topCard{work.left+6,work.top+40,work.left+166,work.top+130};
+        const RECT lowCard{work.left+6,work.bottom-140,work.left+166,work.bottom-50};
+        Fixture maxA(fullWork),maxB(fullWork);
+        HWND mockDock=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_LAYERED,
+            L"STATIC",L"",WS_POPUP,work.left+200,work.bottom-40,300,40,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        ExpectFrame(mockDock && SetLayeredWindowAttributes(mockDock,0,0,LWA_ALPHA));
+        ShowWindow(mockDock,SW_SHOWNOACTIVATE);
+        ExpectFrame(effect.Start(maxA.window,lowCard,maxB.window,topCard,{},&cover,mockDock,true));
+        const auto began=Clock::now();
+        if (work.bottom<r.bottom) ExpectFrame(effect.CoveredArea().bottom==r.bottom);
+        // 验证转场宿主在 Z 序上严格位于 mockDock 之下。
+        bool hostBelowDock=false;
+        for (HWND probe=GetWindow(mockDock,GW_HWNDNEXT);probe;probe=GetWindow(probe,GW_HWNDNEXT))
+            if (probe==effect.HostWindow()) {hostBelowDock=true;break;}
+        ExpectFrame(hostBelowDock);
+        for (int ms=16;ms<Transition::pairedMs;ms+=24) {
+            ExpectFrame(effect.Tick(began+std::chrono::milliseconds(ms)));
+            const auto outDraw=effect.ClippedOutgoing(),inDraw=effect.ClippedIncoming();
+            if (!IsRectEmpty(&outDraw)) ExpectFrame(outDraw.bottom<=work.bottom && outDraw.top>=work.top);
+            if (!IsRectEmpty(&inDraw)) ExpectFrame(inDraw.bottom<=work.bottom && inDraw.top>=work.top);
+        }
+        effect.Stop();
+        DestroyWindow(mockDock);
+    }
 }

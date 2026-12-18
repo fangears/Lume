@@ -326,7 +326,25 @@ void App::TransitionTo(const WindowItem* old,RECT from,const WindowItem* next,RE
     }
     // 无可靠底图、同组保留窗口等情况下，让系统直接完成切换。不能在真实窗口上再画一份。
     if (!background) {StopTransition(monitor);return;}
-    if (effect.Start(leaving,from,entering,to,previousFrame,background)) {
+    // 找到当前最底层的可见壳窗口（程序坞/状态栏/侧栏），将转场宿主锚定在其正下方，
+    // 防止转场画面或底部遮罩压盖程序坞和侧栏。
+    HWND shellFloor=nullptr;
+    auto pickFloor=[&](HWND candidate) {
+        if (!candidate || !IsWindowVisible(candidate) ||
+            !(GetWindowLongPtrW(candidate,GWL_EXSTYLE)&WS_EX_TOPMOST)) return;
+        if (!shellFloor) {shellFloor=candidate;return;}
+        for (HWND probe=GetWindow(shellFloor,GW_HWNDNEXT);probe;probe=GetWindow(probe,GW_HWNDNEXT))
+            if (probe==candidate) {shellFloor=candidate;return;}
+    };
+    const bool primary=!model_.displays.empty() && monitor==model_.displays.front();
+    if (primary) {
+        pickFloor(dock_.hwnd);
+        pickFloor(bar_.hwnd);
+    }
+    pickFloor(rail->hwnd);
+    pickFloor(rail->strip.Overlay());
+    const bool coverBottom=primary && model_.HideNativeTaskbar() && IsWindowVisible(dock_.hwnd);
+    if (effect.Start(leaving,from,entering,to,previousFrame,background,shellFloor,coverBottom)) {
         if (effect.Backed()) ++backed_;
         auto display=!model_.displays.empty() && monitor==model_.displays.front()?nullptr:monitor;
         if (frameScreen_!=display) {

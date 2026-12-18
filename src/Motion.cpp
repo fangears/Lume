@@ -210,14 +210,49 @@ void Transition::Layer::Draw(Pose next,const RECT& host) {
     OffsetRect(&next.area,x-next.area.left,y-next.area.top);
     // 同一像素位置和透明度只提交一次，尚未入场的缩略图也不需要更新。
     if (next.opacity==shown.opacity && (!next.opacity || EqualRect(&next.area,&shown.area))) return;
+    RECT dest=next.area;
+    RECT visible=dest;
+    bool clipped=false;
+    if (next.opacity && !IsRectEmpty(&clip)) {
+        if (!IntersectRect(&visible,&dest,&clip)) visible={};
+        else clipped=!EqualRect(&visible,&dest);
+    }
     DWM_THUMBNAIL_PROPERTIES props{};
     props.dwFlags=DWM_TNP_RECTDESTINATION|DWM_TNP_VISIBLE|DWM_TNP_OPACITY;
-    props.rcDestination=next.area;
-    OffsetRect(&props.rcDestination,-host.left,-host.top);
-    props.fVisible=next.opacity!=0;
-    props.opacity=next.opacity;
+    if (next.opacity && IsRectEmpty(&visible)) {
+        props.fVisible=FALSE;
+        props.opacity=0;
+        props.rcDestination={0,0,1,1};
+    } else {
+        props.rcDestination=visible;
+        OffsetRect(&props.rcDestination,-host.left,-host.top);
+        props.fVisible=next.opacity!=0;
+        props.opacity=next.opacity;
+        if (clipped) {
+            SIZE srcSize{};
+            const LONG dw=width(dest),dh=height(dest);
+            if (dw>0 && dh>0 && SUCCEEDED(DwmQueryThumbnailSourceSize(thumb,&srcSize)) &&
+                srcSize.cx>0 && srcSize.cy>0) {
+                RECT src{
+                    MulDiv(visible.left-dest.left,srcSize.cx,dw),
+                    MulDiv(visible.top-dest.top,srcSize.cy,dh),
+                    MulDiv(visible.right-dest.left,srcSize.cx,dw),
+                    MulDiv(visible.bottom-dest.top,srcSize.cy,dh)
+                };
+                src.left=std::clamp(src.left,0L,std::max(0L,srcSize.cx-1));
+                src.top=std::clamp(src.top,0L,std::max(0L,srcSize.cy-1));
+                src.right=std::clamp(src.right,src.left+1,srcSize.cx);
+                src.bottom=std::clamp(src.bottom,src.top+1,srcSize.cy);
+                props.dwFlags|=DWM_TNP_RECTSOURCE;
+                props.rcSource=src;
+            }
+        }
+    }
     if (FAILED(DwmUpdateThumbnailProperties(thumb,&props))) Clear();
-    else shown=next;
+    else {
+        shown=next;
+        drawn=props.fVisible?visible:RECT{};
+    }
 }
 
 bool Transition::Start(HWND source,RECT origin,bool minimizing) {
@@ -293,7 +328,10 @@ bool Transition::Enclose(RECT area) {
         if (needed.left>=info.rcWork.left) clip.left=info.rcWork.left;
         if (needed.right<=info.rcWork.right) clip.right=info.rcWork.right;
         if (needed.top>=info.rcWork.top) clip.top=info.rcWork.top;
-        if (needed.bottom<=info.rcWork.bottom) clip.bottom=info.rcWork.bottom;
+        if (needed.bottom<=info.rcWork.bottom && !coverBottom_) clip.bottom=info.rcWork.bottom;
+        // 隐藏系统任务栏时，延伸底部同源壁纸遮罩至屏幕底边（宿主锚定在程序坞下方），
+        // 挡住系统原生最小化动画飞向任务栏区域时在程序坞两侧/背后划过的边缘。
+        if (coverBottom_ && info.rcWork.bottom<screen_.bottom) padded.bottom=screen_.bottom;
     }
     if (!IntersectRect(&padded,&padded,&clip)) return false;
     RECT combined{};
@@ -313,13 +351,22 @@ bool Transition::Enclose(RECT area) {
     return true;
 }
 
+void Transition::AnchorHost() {
+    if (!host_) return;
+    HWND after=HWND_TOPMOST;
+    if (shellFloor_ && IsWindow(shellFloor_) && IsWindowVisible(shellFloor_) &&
+        (GetWindowLongPtrW(shellFloor_,GWL_EXSTYLE)&WS_EX_TOPMOST)) {
+        after=shellFloor_;
+    }
+    SetWindowPos(host_,after,0,0,0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOMOVE|SWP_NOOWNERZORDER);
+}
+
 void Transition::AlignArrival(double t) {
     if (!trackArrival_ || !in_.thumb || IsIconic(in_.source)) return;
     if (awaitingRestore_) {
         // 还原动作可能把真实窗口重新提到合成宿主上面。只调整自己的无焦点宿主一次。
         awaitingRestore_=false;
-        if (!SetWindowPos(host_,HWND_TOPMOST,0,0,0,0,SWP_NOACTIVATE|SWP_NOSIZE|SWP_NOMOVE|
-                          SWP_NOOWNERZORDER)) { Stop();return; }
+        AnchorHost();
     }
     RECT frame{},actual{};
     if (FAILED(DwmGetWindowAttribute(in_.source,DWMWA_EXTENDED_FRAME_BOUNDS,&frame,sizeof(frame))) &&
@@ -327,12 +374,16 @@ void Transition::AlignArrival(double t) {
     if (!IntersectRect(&actual,&screen_,&frame) || width(actual)<64 || height(actual)<48 ||
         EqualRect(&actual,&in_.to)) return;
     // 最小化窗口报告的还原矩形只是估计。应用实际展开后以最终边界为准。
+    if (!IsRectEmpty(&in_.clip)) {
+        if (actual.top<work_.top) in_.clip.top=screen_.top;
+        if (actual.bottom>work_.bottom) in_.clip.bottom=screen_.bottom;
+    }
     if (curtain_ && !Enclose(actual)) {Stop();return;}
     in_.Redirect(actual,t);
 }
 
 bool Transition::Start(HWND outgoing,RECT outgoingCard,HWND incoming,RECT incomingCard,RECT outgoingFrame,
-                       const GlassBand* background) {
+                       const GlassBand* background,HWND shellFloor,bool coverBottom) {
     if (outgoing==incoming) { Stop(); return false; }
     auto leaving=inspect(outgoing,outgoingCard,outgoingFrame);
     auto entering=inspect(incoming,incomingCard);
@@ -399,6 +450,11 @@ bool Transition::Start(HWND outgoing,RECT outgoingCard,HWND incoming,RECT incomi
             bounds_.left,bounds_.top,width(bounds_),height(bounds_),nullptr,nullptr,instance,nullptr);
     if (!host_) return false;
     screen_=screen;
+    MONITORINFO monInfo{sizeof(monInfo)};
+    work_=GetMonitorInfoW(MonitorFromRect(&screen_,MONITOR_DEFAULTTONULL),&monInfo)?monInfo.rcWork:screen_;
+    shellFloor_=shellFloor;
+    coverBottom_=coverBottom && shellFloor_!=nullptr;
+    AnchorHost();
     trackArrival_=useCover && entering.window;
     awaitingRestore_=trackArrival_ && entering.iconic;
     if (useCover) {
@@ -447,6 +503,17 @@ bool Transition::Start(HWND outgoing,RECT outgoingCard,HWND incoming,RECT incomi
             const POINT first=center(leaving.card),second=center(entering.card);
             if (dx>=dy) layer.arc.y=(arriving==(second.y<=first.y))?-depth:depth;
             else layer.arc.x=(arriving==(second.x<=first.x))?-depth:depth;
+        }
+        // 非全屏窗口限制在工作区上下边界内，收敛探向任务栏/程序坞或顶栏的弧度，并同步配置渲染裁剪框。
+        const LONG clipTop=std::min(layer.from.top,layer.to.top)>=work_.top?work_.top:screen_.top;
+        const LONG clipBottom=std::max(layer.from.bottom,layer.to.bottom)<=work_.bottom?work_.bottom:screen_.bottom;
+        layer.clip={screen_.left,clipTop,screen_.right,clipBottom};
+        if (layer.arc.y>0 && clipBottom==work_.bottom) {
+            const LONG slack=std::max(0L,work_.bottom-std::max(layer.from.bottom,layer.to.bottom));
+            layer.arc.y=std::min(layer.arc.y,slack);
+        } else if (layer.arc.y<0 && clipTop==work_.top) {
+            const LONG slack=std::max(0L,std::min(layer.from.top,layer.to.top)-work_.top);
+            layer.arc.y=std::max(layer.arc.y,-slack);
         }
     };
     attach(retreat,leaving,false);
@@ -505,7 +572,10 @@ bool Transition::Start(HWND outgoing,RECT outgoingCard,HWND incoming,RECT incomi
     in_=arrival;out_=retreat;
     motion_.Begin(0,1,length);
     if (!Tick(motion_.began)) return false;
-    if (!reuse) ShowWindow(host_,SW_SHOWNOACTIVATE);
+    if (!reuse) {
+        AnchorHost();
+        ShowWindow(host_,SW_SHOWNOACTIVATE);
+    }
     return true;
 }
 
@@ -542,8 +612,9 @@ bool Transition::Tick(Clock::time_point now) {
 void Transition::Stop() {
     // 先整体撤下宿主，避免注销其中一条缩略图期间露出单独的背景帧。
     if (host_) ShowWindow(host_,SW_HIDE);
-    trackArrival_=awaitingRestore_=false;
-    screen_={};
+    trackArrival_=awaitingRestore_=coverBottom_=false;
+    shellFloor_=nullptr;
+    screen_=work_={};
     for (auto& tail:tails_) tail.Clear();
     out_.Clear();
     in_.Clear();

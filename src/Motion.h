@@ -79,14 +79,19 @@ public:
     ~Transition() { Stop(); }
     bool Start(HWND source,RECT origin,bool minimizing);
     // 均为屏幕物理坐标。收起后可传入原窗口边界，任一窗口可为空。
+    // shellFloor 为最底层壳窗口（程序坞/顶栏/侧栏），转场宿主将锚定在其下方；
+    // coverBottom 为真时在隐藏系统任务栏的底部带延伸同源壁纸遮罩，挡住系统原生最小化飞窗。
     bool Start(HWND outgoing,RECT outgoingCard,HWND incoming,RECT incomingCard,RECT outgoingFrame={},
-               const GlassBand* background=nullptr);
+               const GlassBand* background=nullptr,HWND shellFloor=nullptr,bool coverBottom=false);
     bool Tick(Clock::time_point now);
     void Stop();
     bool Active() const {return host_!=nullptr;}
     bool Backed() const {return curtain_!=nullptr;}
     RECT CoveredArea() const {return covered_;}
     RECT TargetFrame() const {return in_.to;}
+    RECT ClippedOutgoing() const {return out_.drawn;}
+    RECT ClippedIncoming() const {return in_.drawn;}
+    HWND HostWindow() const {return host_;}
     static BYTE BackgroundOpacity(double t,bool paired);
     Pose Outgoing() const {return out_.shown;}
     Pose Incoming() const {return in_.shown;}
@@ -102,6 +107,7 @@ private:
         DWORD pid{},thread{};
         HTHUMBNAIL thumb{};
         Pose shown{};
+        RECT clip{},drawn{};
         double phase{},offset{},correctedAt{};
         RECT correction{};
         int duration{};
@@ -114,15 +120,16 @@ private:
         void Verify();
     };
     Motion motion_;
-    HWND host_{},wallpaper_{};
+    HWND host_{},wallpaper_{},shellFloor_{};
     HTHUMBNAIL curtain_{};
     SIZE mapSize_{};
-    RECT screen_{},covered_{};
-    bool trackArrival_{},awaitingRestore_{};
+    RECT screen_{},work_{},covered_{};
+    bool trackArrival_{},awaitingRestore_{},coverBottom_{};
     std::array<Layer,tailCapacity> tails_{};
     void Cover(const GlassBand&,RECT area);
     bool Enclose(RECT area);
     void AlignArrival(double t);
+    void AnchorHost();
     void Uncover();
     RECT bounds_{};
     Layer out_,in_;
