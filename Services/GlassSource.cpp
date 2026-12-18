@@ -94,7 +94,7 @@ void ReadSettings(Display& primary, DESKTOP_WALLPAPER_POSITION& mode, COLORREF& 
         if (FAILED(hr) || !id || desktop->GetMonitorRECT(id.get(), &area) != S_OK) continue;
         if (EqualRect(&area, &primary.area)) {
             primary.path = Wallpaper(desktop.Get(), id.get());
-            primary.shared = count == 1;
+            primary.shared = count == 1 && !primary.path.empty();
             return;
         }
     }
@@ -143,7 +143,9 @@ Image Decode(IWICImagingFactory* factory, const std::wstring& path) {
     Image image;
     if (FAILED(factory->CreateDecoderFromFileHandle(reinterpret_cast<ULONG_PTR>(raw), &GUID_VendorMicrosoft,
                 WICDecodeMetadataCacheOnDemand, &decoder)) || FAILED(decoder->GetFrame(0, &frame)) ||
-        FAILED(frame->GetSize(&image.nativeW, &image.nativeH)) || !image.nativeW || !image.nativeH) return {};
+        FAILED(frame->GetSize(&image.nativeW, &image.nativeH)) || !image.nativeW || !image.nativeH ||
+        image.nativeW > 16384 || image.nativeH > 16384 ||
+        static_cast<std::uint64_t>(image.nativeW) * image.nativeH > 100000000ull) return {};
 
     // 缩放器紧接解码器，让支持原生缩小解码的格式直接产生小图。
     const double factor = std::min(1., 640. / std::max(image.nativeW, image.nativeH));
@@ -257,7 +259,7 @@ std::vector<GlassBand> GlassSource::Load(std::vector<GlassBand>* stage) {
         EnumDisplayMonitors(nullptr, nullptr, IncludeMonitor, reinterpret_cast<LPARAM>(&desktop));
     Image image;
     ComPtr<IWICImagingFactory> factory;
-    if (!primary.path.empty() || stage) {
+    if (!primary.path.empty()) {
         CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
         image = Decode(factory.Get(), primary.path);
         if (image.pixels.empty() && primary.shared) {
@@ -272,8 +274,12 @@ std::vector<GlassBand> GlassSource::Load(std::vector<GlassBand>* stage) {
     // 仅自动收窗模式需要转场底图。共享壁纸直接复用小图，分屏壁纸逐张释放解码缓存。
     std::vector<RECT> others;
     EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR,HDC,LPRECT rect,LPARAM value)->BOOL {
-        reinterpret_cast<std::vector<RECT>*>(value)->push_back(*rect);
-        return TRUE;
+        try {
+            reinterpret_cast<std::vector<RECT>*>(value)->push_back(*rect);
+            return TRUE;
+        } catch (...) {
+            return FALSE;
+        }
     },reinterpret_cast<LPARAM>(&others));
     for (const auto& rect:others) {
         if (IsRectEmpty(&rect) || EqualRect(&rect,&primary.area)) continue;
@@ -282,11 +288,14 @@ std::vector<GlassBand> GlassSource::Load(std::vector<GlassBand>* stage) {
         auto style=mode;
         auto tint=color;
         if (!primary.shared) ReadSettings(side,style,tint);
+        if (!factory && !side.path.empty())
+            CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
         Image other;
         const bool shared=primary.shared || side.path==primary.path;
         if (!shared) other=Decode(factory.Get(),side.path);
         const auto& input=shared?image:other;
-        if (!input.pixels.empty()) stage->push_back(Sample(side,desktop,input,style,background,true));
+        const Pixel sideBg = 0xff000000u | (GetRValue(tint) << 16) | (GetGValue(tint) << 8) | GetBValue(tint);
+        if (!input.pixels.empty()) stage->push_back(Sample(side,desktop,input,style,sideBg,true));
     }
     return result;
 }

@@ -44,7 +44,8 @@ public:
 private:
     HWND taskbar_{}, icons_{};
     std::vector<HWND> secondary_,retired_;
-    HANDLE guard_{}, stop_{};
+    HANDLE guard_{}, stop_{}, alive_{};
+    unsigned guardGen_{};
     bool hideTaskbar_{}, hideIcons_{}, peeking_{};
 
     bool EnsureGuard();

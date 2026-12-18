@@ -21,7 +21,7 @@ RECT other{1920,-120,4480,1320};
 RECT inset{},handover{};
 ULONGLONG tick=200;
 UINT refused=98;
-bool stale=false,includeSelf=false,deny=false;
+bool stale=false,includeSelf=false,deny=false,denyElevated=false;
 unsigned edits=0,insets=0,denials=0;
 struct App {
     RECT rect{},next{};
@@ -53,7 +53,7 @@ void Reset() {
     RECT ordinary=baseline;
     ordinary.right-=100;
     apps={App{outer,{},8,true},App{baseline},App{screen},App{ordinary},App{baseline,{},0,true,true},App{baseline,{},0,true,false,true}};
-    stale=includeSelf=deny=false;
+    stale=includeSelf=deny=denyElevated=false;
     refused=98;
     edits=insets=denials=0;
 }
@@ -143,6 +143,7 @@ BOOL Position(HWND h,HWND, int x,int y,int w,int height, UINT flags) {
     auto a=Lookup(h);
     if (!a) {Require(slots.contains(h),"unexpected placeholder");return TRUE;}
     if(deny)return FALSE;
+    if(denyElevated){SetLastError(ERROR_ACCESS_DENIED);return FALSE;}
     Require((flags&(SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS))==(SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS),"changed activation or synchronous");
     a->next={x,y,x+w,y+height};++a->moves;return TRUE;
 }
@@ -483,6 +484,12 @@ void All() {
         Reset();BarSpace bars;deny=true;
         Require(Apply(bars,true,true,false,false),"rejected app setup failed");
         Require(!bars.Settle()&&bars.Failed(),"accepted rejected window");
+    }
+    {
+        Reset();BarSpace bars;denyElevated=true;
+        Require(Apply(bars,true,true,false,false),"elevated app setup failed");
+        Require(bars.Settle()&&!bars.Failed(),"elevated UIPI window tore down bars");
+        bars.Restore();
     }
     {
         Reset();BarSpace bars;

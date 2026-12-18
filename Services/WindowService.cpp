@@ -5,6 +5,11 @@
 
 #include <appmodel.h>
 #include <dwmapi.h>
+#include <shellscalingapi.h>
+#include <shlobj.h>
+#include <shellapi.h>
+#include <propsys.h>
+#include <propkey.h>
 #include <shobjidl.h>
 #include <oleacc.h>
 #include <wrl/client.h>
@@ -37,16 +42,17 @@ std::wstring VirtualDesktopInfo::Label() const {
            L" / " + std::to_wstring(count);
 }
 
-std::optional<RECT> RecoveryRect(const RECT& window, const RECT& work) {
+std::optional<RECT> RecoveryRect(const RECT& window, const RECT& work, int dpi) {
     if (IsRectEmpty(&window) || IsRectEmpty(&work)) return {};
+    const int scale = dpi > 0 ? dpi : 96;
     const LONG width = std::min(window.right-window.left, work.right-work.left);
     const LONG height = std::min(window.bottom-window.top, work.bottom-work.top);
-    // 留出可拖动的标题区。允许贴边窗口的透明边框越过屏幕。
+    // 留出可拖动的标题区，按显示器缩放换算像素。允许贴边窗口的透明边框越过屏幕。
     RECT title = window, visible{};
-    title.bottom = title.top + std::min(40L, height);
+    title.bottom = title.top + std::min(static_cast<LONG>(MulDiv(40, scale, 96)), height);
     if (IntersectRect(&visible, &title, &work) &&
-        visible.right-visible.left >= std::min(96L, width) &&
-        visible.bottom-visible.top >= std::min(16L, height)) return {};
+        visible.right-visible.left >= std::min(static_cast<LONG>(MulDiv(96, scale, 96)), width) &&
+        visible.bottom-visible.top >= std::min(static_cast<LONG>(MulDiv(16, scale, 96)), height)) return {};
     const LONG x = work.left + (work.right-work.left-width)/2;
     const LONG y = work.top + (work.bottom-work.top-height)/2;
     return RECT{x,y,x+width,y+height};
@@ -100,22 +106,40 @@ DesktopOrder ReadOrder() {
     return order;
 }
 
+int MonitorDpi(HMONITOR screen) {
+    UINT x=96,y=96;
+    if (screen && SUCCEEDED(GetDpiForMonitor(screen,MDT_EFFECTIVE_DPI,&x,&y)) && x) return static_cast<int>(x);
+    return 96;
+}
+
 BOOL CALLBACK CheckTitle(HMONITOR monitor, HDC, LPRECT, LPARAM data) {
     MONITORINFO info{sizeof(info)};
     const auto& bounds = *reinterpret_cast<const RECT*>(data);
     // 只要任一屏幕能操作标题栏，就保留原位置。
-    return GetMonitorInfoW(monitor, &info) && RecoveryRect(bounds, info.rcWork).has_value();
+    return GetMonitorInfoW(monitor, &info) && RecoveryRect(bounds, info.rcWork, MonitorDpi(monitor)).has_value();
 }
 
 std::optional<RECT> Destination(HWND handle) {
     RECT bounds{};
     if (IsIconic(handle) || !GetWindowRect(handle, &bounds) || IsRectEmpty(&bounds)) return {};
+    const auto screen = MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST);
     MONITORINFO info{sizeof(info)};
-    if (!GetMonitorInfoW(MonitorFromRect(&bounds, MONITOR_DEFAULTTONEAREST), &info)) return {};
-    auto target = RecoveryRect(bounds, info.rcWork);
+    if (!GetMonitorInfoW(screen, &info)) return {};
+    const int dpi = MonitorDpi(screen);
+    auto target = RecoveryRect(bounds, info.rcWork, dpi);
     if (!target) return {};
+    RECT visible{};
+    if (FAILED(DwmGetWindowAttribute(handle, DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof(visible))) ||
+        IsRectEmpty(&visible)) visible = bounds;
+    // 全屏、含隐形阴影的无边框全屏及经台前调度侧边让位的无边框全屏窗不回缩到工作区。
+    const bool fullHeight = visible.top <= info.rcMonitor.top && visible.bottom >= info.rcMonitor.bottom &&
+                            visible.left >= info.rcMonitor.left && visible.right <= info.rcMonitor.right &&
+                            (visible.right - visible.left) * 2 >= (info.rcMonitor.right - info.rcMonitor.left);
     if ((IsZoomed(handle) && MonitorFromRect(&bounds, MONITOR_DEFAULTTONULL)) ||
-        EqualRect(&bounds, &info.rcMonitor)) return {};
+        EqualRect(&bounds, &info.rcMonitor) ||
+        (visible.left <= info.rcMonitor.left && visible.top <= info.rcMonitor.top &&
+         visible.right >= info.rcMonitor.right && visible.bottom >= info.rcMonitor.bottom) ||
+        fullHeight) return {};
     if (!EnumDisplayMonitors(nullptr, &bounds, CheckTitle, reinterpret_cast<LPARAM>(&bounds))) return {};
     return target;
 }
@@ -146,8 +170,8 @@ bool OnDesktop(IVirtualDesktopManager* manager, HWND window, GUID* other = nullp
     }
     if (!cloaked) return true;
     if (hidden) return false;
-    GUID id{};
-    return SUCCEEDED(manager->GetWindowDesktopId(window, &id)) && id != GUID{};
+    // 系统已确认该最小化窗口在当前桌面；固定在全部桌面上的最小化 UWP 窗口可能返回空 GUID。
+    return true;
 }
 
 bool DesktopClass(std::wstring_view name) {
@@ -231,8 +255,10 @@ std::wstring Description(const wchar_t* path) {
     wchar_t query[64];
     swprintf_s(query, L"\\StringFileInfo\\%04x%04x\\FileDescription", lang.language, lang.page);
     void* text{};
-    if (VerQueryValueW(data.data(), query, &text, &length) && length > 1)
-        return static_cast<const wchar_t*>(text);
+    if (VerQueryValueW(data.data(), query, &text, &length) && length > 1) {
+        const auto* chars = static_cast<const wchar_t*>(text);
+        return std::wstring(chars, wcsnlen(chars, length));
+    }
     return {};
 }
 
@@ -312,7 +338,27 @@ BOOL CALLBACK WindowService::Enumeration::Collect(HWND window, LPARAM data) {
 
 struct WindowService::VirtualDesktops {
     Microsoft::WRL::ComPtr<IVirtualDesktopManager> manager;
-    std::unique_ptr<SettingsWatch> main, session;
+    std::unique_ptr<SettingsWatch> main, session, sessionParent;
+    HWND target{};
+    UINT message{};
+    void EnsureSession() {
+        if (!target || !message || ReadCurrentId(desktopKey)!=GUID{}) return;
+        if (session && session->Alive()) return;
+        auto next=std::make_unique<SettingsWatch>();
+        if (next->Start(SessionKey().c_str(),target,message)) {
+            session=std::move(next);
+            sessionParent.reset();
+            return;
+        }
+        if (sessionParent && sessionParent->Alive()) return;
+        DWORD sid{};
+        if (!ProcessIdToSessionId(GetCurrentProcessId(),&sid)) return;
+        const auto parent=L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SessionInfo\\"+std::to_wstring(sid);
+        auto fallback=std::make_unique<SettingsWatch>();
+        if (fallback->Start(parent.c_str(),target,message) ||
+            fallback->Start(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SessionInfo",target,message))
+            sessionParent=std::move(fallback);
+    }
 };
 
 WindowService::WindowService() : desktops_(std::make_unique<VirtualDesktops>()) {
@@ -333,6 +379,7 @@ bool WindowService::WatchIcons(HWND target,UINT message) {
 }
 
 VirtualDesktopInfo WindowService::CurrentDesktop() const {
+    if (desktops_) desktops_->EnsureSession();
     auto info = ReadOrder().current;
     if (!info.index) return {};
 
@@ -349,16 +396,15 @@ VirtualDesktopInfo WindowService::CurrentDesktop() const {
 bool WindowService::WatchDesktops(HWND target, UINT message) {
     desktops_->main.reset();
     desktops_->session.reset();
+    desktops_->sessionParent.reset();
+    desktops_->target=target;
+    desktops_->message=message;
     if (!target) return !message;
     if (!message || ProcessId(target) != GetCurrentProcessId()) return false;
     auto main = std::make_unique<SettingsWatch>();
     if (!main->Start(desktopKey, target, message)) return false;
     desktops_->main = std::move(main);
-    if (ReadCurrentId(desktopKey) == GUID{}) {
-        auto session = std::make_unique<SettingsWatch>();
-        if (session->Start(SessionKey().c_str(), target, message))
-            desktops_->session = std::move(session);
-    }
+    desktops_->EnsureSession();
     return true;
 }
 
@@ -430,6 +476,17 @@ std::vector<WindowItem> WindowService::Snapshot(std::vector<WindowItem>* others)
             // 设置随窗口出现和消失。避免把常驻进程当作可固定、可重复启动的应用。
             if (item.isSettings) meta.appName=L"微光设置";
             else meta.exePath = ImagePath(appPid, meta.appId);
+            // 最小化 UWP 窗口可能暂缺宿主子窗口，读取窗口任务栏包身份以免不同应用折叠成同一入口。
+            if (meta.awaitHosted && meta.appId.empty()) {
+                Microsoft::WRL::ComPtr<IPropertyStore> store;
+                if (SUCCEEDED(SHGetPropertyStoreForWindow(item.handle,IID_PPV_ARGS(&store))) && store) {
+                    PROPVARIANT value{};
+                    if (SUCCEEDED(store->GetValue(PKEY_AppUserModel_ID,&value))) {
+                        if (value.vt==VT_LPWSTR && value.pwszVal && *value.pwszVal) meta.appId=value.pwszVal;
+                        PropVariantClear(&value);
+                    }
+                }
+            }
             const bool local = LocalImage(meta.exePath);
             if (local) meta.appName = Description(meta.exePath.c_str());
             if (meta.appName.empty() && !meta.exePath.empty()) {

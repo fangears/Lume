@@ -364,9 +364,14 @@ void App::ApplyVisibility() {
     // 新分区只能在实际创建成功之后接管桌面图标。重新协商任务栏时不提前隐藏图标。
     const bool icons=model_.showZones && model_.desktopReady && !model_.files.empty() && shell_.IconsHidden();
     if (!shell_.Apply(model_.HideNativeTaskbar(),icons) && model_.HideNativeTaskbar() && !shell_.TaskbarHidden()) {
-        model_.hideTaskbar=false;
-        shell_.Apply(false,icons);
-        NotifyProblem(L"未能安全接管任务栏，已保留系统任务栏。可在设置中重试。");
+        if (!FindWindowW(L"Shell_TrayWnd",nullptr) && !closing_) {
+            // 资源管理器重启期间任务栏尚未就绪，稍后重试而不改动用户隐藏偏好。
+            SetTimer(board_.hwnd,ShellRefresh,250,nullptr);
+        } else {
+            model_.hideTaskbar=false;
+            shell_.Apply(false,icons);
+            NotifyProblem(L"未能安全接管任务栏，已保留系统任务栏。可在设置中重试。");
+        }
     }
     model_.systemHidden=shell_.TaskbarHidden();
     SyncStatus();

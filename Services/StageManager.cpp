@@ -4,6 +4,7 @@
 #include "SnapLayout.h"
 
 #include <shobjidl.h>
+#include <shellscalingapi.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <string_view>
@@ -276,6 +277,12 @@ struct StageManager::State {
         std::erase_if(parked, [&](auto& pair) {
             auto& [window, record] = pair;
             if (ThreadOf(window,record.pid)!=record.thread || !IsWindowVisible(window)) return true;
+            // 显示器断开或句柄重分配后，已最小化窗口会被系统迁到存活屏幕；同步更新归属以便退出时还原。
+            MONITORINFO mi{sizeof(mi)};
+            if (!GetMonitorInfoW(record.scope.monitor,&mi)) {
+                if (const auto migrated=MonitorFromWindow(window,MONITOR_DEFAULTTONEAREST))
+                    record.scope.monitor=migrated;
+            }
             // 异步还原可能在枚举与这里之间完成。用同一份最小化读数更新快照和归属，
             // 避免刚清掉收起记录，就把旧快照中的最小化误当成用户主动拆组。
             const bool iconic=IsIconic(window)!=FALSE;
@@ -375,7 +382,10 @@ struct StageManager::State {
                 const auto& before=old->second.frame;
                 const auto delta=std::max({std::abs(r.left-before.left),std::abs(r.top-before.top),
                                            std::abs(r.right-before.right),std::abs(r.bottom-before.bottom)});
-                if (delta<=MulDiv(8,dpi::Window(h),96)) {
+                UINT mx=96,my=96;
+                const int mdpi=item.monitor && SUCCEEDED(GetDpiForMonitor(item.monitor,MDT_EFFECTIVE_DPI,&mx,&my)) && mx
+                    ?static_cast<int>(mx):static_cast<int>(dpi::Window(h));
+                if (delta<=MulDiv(8,mdpi?mdpi:96,96)) {
                     pane->frame=before;
                     if (!pane->legacy) pane->arranged=true;
                 } else if (!pane->arranged && !pane->legacy) {
@@ -390,8 +400,10 @@ struct StageManager::State {
         for (auto& [screen,panes]:screens) {
             MONITORINFO info{sizeof(info)};
             if (!GetMonitorInfoW(screen,&info)) continue;
-            const auto scale=dpi::Window(panes.front().window);
-            KeepSnaps({screen,desktop},panes,info.rcWork,scale);
+            UINT mx=96,my=96;
+            const auto scale=SUCCEEDED(GetDpiForMonitor(screen,MDT_EFFECTIVE_DPI,&mx,&my)) && mx
+                ?static_cast<int>(mx):static_cast<int>(dpi::Window(panes.front().window));
+            KeepSnaps({screen,desktop},panes,info.rcWork,scale?scale:96);
             while (!panes.empty()) {
                 const auto first=panes.front();
                 // 两组窗口可以占用相同的分屏位置。切换前后层次变化不代表重新贴靠。
@@ -400,7 +412,7 @@ struct StageManager::State {
                         const auto peer=snapped.find(p.window);
                         return peer!=snapped.end() && peer->second.group==lead->second.group;
                     });
-                const auto group=snap::Group(panes,first.window,info.rcWork,scale);
+                const auto group=snap::Group(panes,first.window,info.rcWork,scale?scale:96);
                 if (group.empty()) {
                     // 同组的另一扇若还在还原队列中，保留原有分屏。两者已经可见但不再
                     // 相邻则解除旧组合，避免把重新贴靠在同一位置的窗口当成分屏。
@@ -505,8 +517,11 @@ void StageManager::SetEnabled(bool enabled) {
 
 bool StageManager::Prepare(std::span<WindowItem> items,const GUID& desktop,HWND foreground,
                            DesktopResults& results) {
-    if (!state_ || !state_->manager || desktop==GUID{} || !foreground ||
-        foreground!=GetForegroundWindow()) return false;
+    if (!state_ || !state_->manager || desktop==GUID{}) return false;
+    if (!foreground) {
+        const bool anyVisible=std::ranges::any_of(items,[](const auto& item){return !item.isMinimized;});
+        if (anyVisible) return false;
+    } else if (foreground!=GetForegroundWindow()) return false;
     auto& state=*state_;
     MarkParked(items,desktop);
     std::unordered_map<HMONITOR,const WindowItem*> leads;

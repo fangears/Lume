@@ -418,6 +418,8 @@ bool BarSpace::Apply(HWND target, UINT message, int dpi, bool systemHidden,
         const auto from=initialScan_ && !IsRectEmpty(&side)?
             WithoutBars(before,menu_.accepted,dock_.accepted,side,Right(primary)):before;
         change_={primary,monitor.rcMonitor,from,after,dpi,EqualRect(&from,&after)?0:GetTickCount64()};
+    } else if (change_.dpi!=dpi) {
+        change_.dpi=dpi;
     }
     busy_ = false;
     // 一栏申请失败时仍须确认另一栏的工作区，交由上层仅关闭失败的模块。
@@ -510,8 +512,10 @@ void BarSpace::FitMaximized(HWND window,bool reviewing) {
     // 首次接管上下栏时仍须保证已有窗口不会被遮住。仅侧边需要跟随，或旧实例
     // 迟到还原时，个别应用拒绝调整应交给侧栏自动收起，不拆除正常工作的栏。
     item.optional=reviewing || (item.target.top==item.previous.top && item.target.bottom==item.previous.bottom);
+    SetLastError(ERROR_SUCCESS);
     if (!Reposition(window,item.target)) {
-        if (!item.optional) failed_=true;
+        // 管理员权限窗口因界面特权隔离拒绝跨权限调整，不因此拆除正常工作的栏。
+        if (!item.optional && GetLastError()!=ERROR_ACCESS_DENIED) failed_=true;
         return;
     }
     item.waiting=true;
@@ -574,18 +578,23 @@ bool BarSpace::Settle(bool verifyWindows) {
             initialScan_=false;
         }
         bool pending=false;
+        const LONG tol=std::max<LONG>(2,MulDiv(2,change_.dpi?change_.dpi:96,96));
         std::erase_if(adjusted_,[&](Adjusted& item) {
             RECT bounds{};
             if (!item.Current(change_.screen,bounds)) return true;
             RECT visible{};
-            if (Near(bounds,item.target) || (item.waiting &&
-                SUCCEEDED(DwmGetWindowAttribute(item.window,DWMWA_EXTENDED_FRAME_BOUNDS,&visible,sizeof(visible))) &&
-                Near(visible,change_.after))) {
+            const bool hasVisible=SUCCEEDED(DwmGetWindowAttribute(item.window,DWMWA_EXTENDED_FRAME_BOUNDS,&visible,sizeof(visible)));
+            const bool snappedCell=item.zoomed && hasVisible && !Near(bounds,item.previous,tol) &&
+                visible.left>=change_.after.left-tol && visible.top>=change_.after.top-tol &&
+                visible.right<=change_.after.right+tol && visible.bottom<=change_.after.bottom+tol &&
+                (visible.right-visible.left)*5>=(change_.after.right-change_.after.left)*4 &&
+                (visible.bottom-visible.top)*5>=(change_.after.bottom-change_.after.top)*4;
+            if (Near(bounds,item.target,tol) || (item.waiting && hasVisible && (Near(visible,change_.after,tol) || snappedCell))) {
                 item.waiting=false;
                 item.target=bounds;
-                return Near(item.original,bounds);
+                return Near(item.original,bounds,tol);
             }
-            if (!item.waiting || (!item.zoomed && !Near(bounds,item.previous))) return true;
+            if (!item.waiting || (!item.zoomed && !Near(bounds,item.previous,tol))) return true;
             if (item.optional && GetTickCount64()-change_.started>=320) {
                 // 停止等待，不重复投递。保留未确认标记，退出时按消息顺序抵消迟到的移动。
                 return false;

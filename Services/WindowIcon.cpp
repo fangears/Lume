@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <mutex>
+#include <vector>
 
 namespace lume::window_icon {
 namespace {
@@ -187,14 +189,15 @@ bool SameImage(HICON a,HICON b) {
     bool equal=false;
     if (surface && pixels) {
         const auto old=SelectObject(dc,surface);
-        std::array<DWORD,iconSize*iconSize> buffer{};
+        std::vector<DWORD> buffer(static_cast<size_t>(iconSize)*iconSize);
+        const size_t bytes=buffer.size()*sizeof(DWORD);
         const auto draw=[&](HICON icon) {
-            std::memset(pixels,0,sizeof(buffer));
+            std::memset(pixels,0,bytes);
             return DrawIconEx(dc,0,0,icon,iconSize,iconSize,0,nullptr,DI_NORMAL) && GdiFlush();
         };
         if (old && draw(a)) {
-            std::memcpy(buffer.data(),pixels,sizeof(buffer));
-            equal=draw(b) && !std::memcmp(buffer.data(),pixels,sizeof(buffer));
+            std::memcpy(buffer.data(),pixels,bytes);
+            equal=draw(b) && !std::memcmp(buffer.data(),pixels,bytes);
         }
         if (old) SelectObject(dc,old);
     }
@@ -234,15 +237,22 @@ Icon SystemSettings(Text image,Text appId) {
     const auto length=GetSystemWindowsDirectoryW(windows,MAX_PATH);
     if (!length || length>=MAX_PATH) return {};
     if (!verified && !Equal(image.substr(0,image.size()-suffix.size()),Text(windows,length))) return {};
-    // 包资源固定，最小化或重新聚焦时直接复用，避免反复解码和重建图集。
-    static const Icon gear=[&]() -> Icon {
-        const auto root=std::wstring(windows,length)+LR"(\ImmersiveControlPanel\images\)";
-        for (const auto* file:{L"logo.targetsize-256_altform-unplated.png",
-                               L"logo.targetsize-96_altform-unplated.png",L"logo.png"})
-            if (auto logo=SettingsLogo(root+file)) return logo;
-        return {};
-    }();
-    return gear;
+    // 包资源固定，仅在成功读取后缓存，避免更新期间短暂锁文件导致永久为空。
+    static std::mutex cacheLock;
+    static Icon cached;
+    {
+        std::lock_guard lock(cacheLock);
+        if (cached) return cached;
+    }
+    const auto root=std::wstring(windows,length)+LR"(\ImmersiveControlPanel\images\)";
+    for (const auto* file:{L"logo.targetsize-256_altform-unplated.png",
+                           L"logo.targetsize-96_altform-unplated.png",L"logo.png"})
+        if (auto logo=SettingsLogo(root+file)) {
+            std::lock_guard lock(cacheLock);
+            if (!cached) cached=logo;
+            return cached;
+        }
+    return {};
 }
 
 std::optional<Resource> Resolve(Text image,Text value,Text localData) {

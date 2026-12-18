@@ -12,7 +12,7 @@
 namespace lume {
 namespace window_icon { class Queue; }
 
-std::optional<RECT> RecoveryRect(const RECT& window, const RECT& work);
+std::optional<RECT> RecoveryRect(const RECT& window, const RECT& work, int dpi = 96);
 
 inline constexpr wchar_t settingsClass[]=L"Lume.Settings";
 // 同一进程中的工具层、命名框和消息窗口始终排除，只允许独立的设置主窗口。

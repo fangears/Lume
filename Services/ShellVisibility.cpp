@@ -2,6 +2,7 @@
 #include "ShellOwnership.h"
 #include "Dpi.h"
 #include <dwmapi.h>
+#include <shellscalingapi.h>
 
 #include <memory>
 #include <algorithm>
@@ -123,7 +124,9 @@ struct InsetChange {
             FAILED(DwmGetWindowAttribute(h,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) || cloaked ||
             !GetWindowRect(h,&rect)) return TRUE;
         const auto& area=change.before;
-        const int tolerance=MulDiv(16,static_cast<int>(dpi::Window(h)),96);
+        UINT mx=96,my=96;
+        const int monitorDpi=SUCCEEDED(GetDpiForMonitor(change.screen,MDT_EFFECTIVE_DPI,&mx,&my)) && mx?int(mx):int(dpi::Window(h));
+        const int tolerance=MulDiv(16,monitorDpi?monitorDpi:96,96);
         if (std::abs(rect.left-area.left)>tolerance || std::abs(rect.right-area.right)>tolerance ||
             std::abs(rect.top-area.top)>tolerance || std::abs(rect.bottom-area.bottom)>tolerance) return TRUE;
         const LONG left=rect.left+change.leftDelta,right=rect.right+change.rightDelta;
@@ -141,8 +144,14 @@ bool SetInset(HWND bar,HMONITOR screen,LONG pixels,bool right=false) {
     const auto leftWidth=static_cast<LONG>(reinterpret_cast<ULONG_PTR>(GetPropW(bar,leftKey)));
     const auto rightWidth=static_cast<LONG>(reinterpret_cast<ULONG_PTR>(GetPropW(bar,rightKey)));
     if (!pixels && !leftWidth && !rightWidth) return true;
-    if (!screen || !GetMonitorInfoW(screen,&info) || MonitorFromWindow(bar,MONITOR_DEFAULTTONULL)!=screen)
+    if (!screen || !GetMonitorInfoW(screen,&info) || MonitorFromWindow(bar,MONITOR_DEFAULTTONULL)!=screen) {
+        if (!pixels) {
+            if (leftWidth) RemovePropW(bar,leftKey);
+            if (rightWidth) RemovePropW(bar,rightKey);
+            return true;
+        }
         return false;
+    }
     auto work=ShellVisibility::InsetArea(info,leftWidth,rightWidth,pixels,right);
     if (IsRectEmpty(&work)) return false;
     const auto key=right?rightKey:leftKey;
@@ -201,6 +210,35 @@ bool RestoreBottom(HWND window) {
         auto area=info.rcWork;
         area.bottom=bar.top;
         if (!SystemParametersInfoW(SPI_SETWORKAREA,0,&area,0)) return false;
+        const auto screen=MonitorFromWindow(window,MONITOR_DEFAULTTONULL);
+        if (screen) {
+            // 同步收缩贴合副屏旧工作区的最大化窗口，避免被恢复后的副屏任务栏遮挡。
+            const auto before=info.rcWork;
+            struct BottomChange {HMONITOR screen;RECT before;LONG bottomDelta;DWORD shell;} change{
+                screen,before,area.bottom-before.bottom,ProcessOf(GetShellWindow())
+            };
+            EnumWindows([](HWND h,LPARAM param)->BOOL {
+                const auto& c=*reinterpret_cast<const BottomChange*>(param);
+                if (!IsZoomed(h) || IsIconic(h) || !IsWindowVisible(h) || GetWindow(h,GW_OWNER) ||
+                    MonitorFromWindow(h,MONITOR_DEFAULTTONULL)!=c.screen || IsHungAppWindow(h)) return TRUE;
+                const auto pid=ProcessOf(h);
+                DWORD cloaked{};
+                RECT rect{};
+                if (!pid || pid==GetCurrentProcessId() || (pid==c.shell && !ClassIs(h,L"CabinetWClass")) ||
+                    FAILED(DwmGetWindowAttribute(h,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) || cloaked ||
+                    !GetWindowRect(h,&rect)) return TRUE;
+                UINT mx=96,my=96;
+                const int mdpi=SUCCEEDED(GetDpiForMonitor(c.screen,MDT_EFFECTIVE_DPI,&mx,&my)) && mx?int(mx):96;
+                const int tol=MulDiv(16,mdpi,96);
+                if (std::abs(rect.left-c.before.left)>tol || std::abs(rect.right-c.before.right)>tol ||
+                    std::abs(rect.top-c.before.top)>tol || std::abs(rect.bottom-c.before.bottom)>tol) return TRUE;
+                const LONG height=rect.bottom+c.bottomDelta-rect.top;
+                if (height>=180 && IsZoomed(h) && !IsIconic(h) && ProcessOf(h)==pid)
+                    SetWindowPos(h,nullptr,rect.left,rect.top,rect.right-rect.left,height,
+                                 SWP_ASYNCWINDOWPOS|SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER);
+                return TRUE;
+            },reinterpret_cast<LPARAM>(&change));
+        }
     }
     RemovePropW(window,bottomKey);
     return true;
@@ -216,6 +254,18 @@ bool Visibility(HWND window, bool show) {
         return !show || IsWindowVisible(window);
     if (show) ShowWindowAsync(window, SW_SHOWNOACTIVATE);
     return show && IsWindowVisible(window);
+}
+
+std::wstring AliveMutex(DWORD pid) {
+    return L"Local\\Lume.ShellVisibility.2." + std::to_wstring(pid) + L".alive";
+}
+
+std::wstring ImagePathOf(HANDLE process) {
+    std::wstring path(32768, L'\0');
+    DWORD size = static_cast<DWORD>(path.size());
+    if (!QueryFullProcessImageNameW(process, 0, path.data(), &size)) return {};
+    path.resize(size);
+    return path;
 }
 
 } // namespace
@@ -237,16 +287,30 @@ bool Release(HWND window, DWORD pid) {
 }
 
 // 用户强制结束整棵进程树时，主程序和守护程序可能同时消失。
-// 下次启动仅回收带有本程序标记、且原进程可以确认已经结束的窗口。
+// 下次启动通过会话级活体互斥量、进程退出状态与可执行镜像核对，避免 PID 复用或提权进程锁死恢复。
 Recovery Reclaim(HWND window) {
     if (!window) return Recovery::Done;
     const auto old = reinterpret_cast<ULONG_PTR>(GetPropW(window, ownerKey));
     if (!old) return Recovery::Done;
     if (old > MAXDWORD || old == GetCurrentProcessId()) return Recovery::InUse;
     const auto previous = static_cast<DWORD>(old);
-    Handle process(OpenProcess(SYNCHRONIZE, FALSE, previous), CloseHandle);
-    const bool ended = process ? WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0
-                               : GetLastError() == ERROR_INVALID_PARAMETER;
+    if (Handle lease(OpenMutexW(SYNCHRONIZE, FALSE, AliveMutex(previous).c_str()), CloseHandle); lease)
+        return Recovery::InUse;
+    Handle process(OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, previous), CloseHandle);
+    bool ended = false;
+    if (process) {
+        if (WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0) ended = true;
+        else {
+            const auto self = ImagePathOf(GetCurrentProcess());
+            const auto other = ImagePathOf(process.get());
+            if (!self.empty() && !other.empty() &&
+                CompareStringOrdinal(self.c_str(), -1, other.c_str(), -1, TRUE) != CSTR_EQUAL)
+                ended = true;
+        }
+    } else {
+        const auto err = GetLastError();
+        if (err == ERROR_INVALID_PARAMETER || err == ERROR_ACCESS_DENIED) ended = true;
+    }
     if (!ended) return Recovery::InUse;
     return Release(window,previous)?Recovery::Done:Recovery::Unconfirmed;
 }
@@ -268,9 +332,29 @@ namespace {
 
 // 主程序异常结束时资源管理器可能正在重建桌面。先核对启动时和当前两组句柄，
 // 仅在未确认时短暂重试。正常退出、无残留和存活期间均无周期性检查。
-int RecoverTargets(DWORD owner,const Targets& original={}) {
+int RecoverTargets(DWORD owner,const Targets& original={},bool singlePass=false,bool abrupt=false) {
+    if (abrupt && owner) {
+        // 先恢复窗口可见性，再短暂等待资源管理器完成已退出主进程的应用栏移除，
+        // 避免 SetInset(0) 读取旧 rcWork 后覆盖资源管理器恢复出的主屏工作区。
+        const auto now=Locate();
+        auto showOnly=[owner](HWND h) {
+            if (Owns(h,owner) && !(GetWindowLongPtrW(h,GWL_STYLE)&WS_VISIBLE)) Visibility(h,true);
+        };
+        now.Each(showOnly);
+        original.Each(showOnly);
+        bool hasInset=false;
+        auto checkInset=[&](HWND h) {
+            if (Owns(h,owner) && (GetPropW(h,leftKey) || GetPropW(h,rightKey) || GetPropW(h,bottomKey))) hasInset=true;
+        };
+        now.Each(checkInset);
+        original.Each(checkInset);
+        if (hasInset) Sleep(140);
+    }
     for (const DWORD delay:{0u,50u,150u,350u,750u}) {
-        if (delay) Sleep(delay);
+        if (delay) {
+            if (singlePass) break;
+            Sleep(delay);
+        }
         const auto current=Locate();
         auto result=!current.taskbar && !current.icons ? Recovery::Unconfirmed : Recovery::Done;
         auto restore=[&](HWND target) {
@@ -289,16 +373,14 @@ int RecoverTargets(DWORD owner,const Targets& original={}) {
     return static_cast<int>(Recovery::Unconfirmed);
 }
 
-std::wstring EventBase(DWORD pid) {
-    return L"Local\\Lume.ShellVisibility.2." + std::to_wstring(pid);
+std::wstring EventBase(DWORD pid,unsigned generation=0) {
+    auto base=L"Local\\Lume.ShellVisibility.2." + std::to_wstring(pid);
+    if (generation) base+=L"."+std::to_wstring(generation);
+    return base;
 }
 
 std::wstring ImagePath(HANDLE process) {
-    std::wstring path(32768, L'\0');
-    DWORD size = static_cast<DWORD>(path.size());
-    if (!QueryFullProcessImageNameW(process, 0, path.data(), &size)) return {};
-    path.resize(size);
-    return path;
+    return ImagePathOf(process);
 }
 
 } // namespace
@@ -336,7 +418,10 @@ bool ShellVisibility::Refresh() {
     icons_ = next.icons;
     secondary_=next.secondary;
 
-    const bool needGuard = !retired_.empty() ||
+    const bool retiredHidden=std::ranges::any_of(retired_,[](HWND h) {
+        return IsWindow(h) && !(GetWindowLongPtrW(h,GWL_STYLE)&WS_VISIBLE);
+    });
+    const bool needGuard = retiredHidden ||
                            (hideTaskbar_ && taskbar_ && (IsWindowVisible(taskbar_) || Owns(taskbar_, pid))) ||
                            (hideIcons_ && icons_ && (IsWindowVisible(icons_) || Owns(icons_, pid))) ||
                            (hideTaskbar_ && std::ranges::any_of(secondary_,[&](auto h){
@@ -358,8 +443,8 @@ bool ShellVisibility::Refresh() {
             if (Hidden(side)) FreeBottom(side);
         }
     }
-    if (!Owns(taskbar_, pid) && !Owns(icons_, pid) && !sideOwned && retired_.empty()) StopGuard();
-    return barOk && iconsOk && sideOk && retired_.empty();
+    if (!Owns(taskbar_, pid) && !Owns(icons_, pid) && !sideOwned && !retiredHidden) StopGuard();
+    return barOk && iconsOk && sideOk && !retiredHidden;
 }
 
 void ShellVisibility::Restore() {
@@ -457,14 +542,16 @@ bool ShellVisibility::EnsureGuard() {
     if (guard_ && WaitForSingleObject(guard_, 0) == WAIT_TIMEOUT) return true;
     StopGuard();
     const auto pid = GetCurrentProcessId();
-    const auto base = EventBase(pid);
+    if (!alive_) alive_ = CreateMutexW(nullptr, FALSE, AliveMutex(pid).c_str());
+    const auto gen = ++guardGen_;
+    const auto base = EventBase(pid, gen);
     Handle ready(CreateEventW(nullptr, TRUE, FALSE, (base + L".ready").c_str()), CloseHandle);
     if (!ready || GetLastError() == ERROR_ALREADY_EXISTS) return false;
     Handle stop(CreateEventW(nullptr, TRUE, FALSE, (base + L".stop").c_str()), CloseHandle);
     if (!stop || GetLastError() == ERROR_ALREADY_EXISTS) return false;
     auto exe = ImagePath(GetCurrentProcess());
     if (exe.empty()) return false;
-    auto command = L"\"" + exe + L"\" " + std::wstring(guardPrefix) + std::to_wstring(pid);
+    auto command = L"\"" + exe + L"\" " + std::wstring(guardPrefix) + std::to_wstring(pid) + L"," + std::to_wstring(gen);
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESHOWWINDOW | STARTF_FORCEOFFFEEDBACK;
@@ -482,12 +569,17 @@ bool ShellVisibility::EnsureGuard() {
 }
 
 void ShellVisibility::StopGuard() {
-    if (!guard_) return;
-    SetEvent(stop_);
-    WaitForSingleObject(guard_, 500);
-    CloseHandle(guard_);
-    CloseHandle(stop_);
-    guard_ = stop_ = nullptr;
+    if (guard_) {
+        SetEvent(stop_);
+        WaitForSingleObject(guard_, 500);
+        CloseHandle(guard_);
+        CloseHandle(stop_);
+        guard_ = stop_ = nullptr;
+    }
+    if (alive_) {
+        CloseHandle(alive_);
+        alive_ = nullptr;
+    }
 }
 
 int ShellVisibility::Recover() {
@@ -497,12 +589,19 @@ int ShellVisibility::Recover() {
 int ShellVisibility::Guard(std::wstring_view args) {
     if (!args.starts_with(guardPrefix)) return 4;
     args.remove_prefix(guardPrefix.size());
-    if (args.empty() || args.size() > 10 || args.find_first_not_of(L"0123456789") != args.npos) return 4;
-    unsigned long long number{};
-    for (auto c : args) number = number * 10 + (c - L'0');
-    if (!number || number > MAXDWORD || number == GetCurrentProcessId()) return 4;
+    std::wstring_view pidPart = args, genPart;
+    if (const auto comma = args.find(L','); comma != args.npos) {
+        pidPart = args.substr(0, comma);
+        genPart = args.substr(comma + 1);
+        if (genPart.empty() || genPart.size() > 10 || genPart.find_first_not_of(L"0123456789") != genPart.npos) return 4;
+    }
+    if (pidPart.empty() || pidPart.size() > 10 || pidPart.find_first_not_of(L"0123456789") != pidPart.npos) return 4;
+    unsigned long long number{}, generation{};
+    for (auto c : pidPart) number = number * 10 + (c - L'0');
+    for (auto c : genPart) generation = generation * 10 + (c - L'0');
+    if (!number || number > MAXDWORD || number == GetCurrentProcessId() || generation > MAXDWORD) return 4;
     const DWORD pid = static_cast<DWORD>(number);
-    const auto base = EventBase(pid);
+    const auto base = EventBase(pid, static_cast<unsigned>(generation));
     Handle ready(OpenEventW(EVENT_MODIFY_STATE, FALSE, (base + L".ready").c_str()), CloseHandle);
     Handle stop(OpenEventW(SYNCHRONIZE, FALSE, (base + L".stop").c_str()), CloseHandle);
     if (!ready || !stop) return 5;
@@ -513,8 +612,10 @@ int ShellVisibility::Guard(std::wstring_view args) {
     const auto original=Locate();
     if (!SetEvent(ready.get())) return 5;
     ready.reset();
-    if (WaitForMultipleObjects(2, signals, FALSE, INFINITE) == WAIT_FAILED) return 6;
-    return RecoverTargets(pid,original);
+    const auto woke = WaitForMultipleObjects(2, signals, FALSE, INFINITE);
+    if (woke == WAIT_FAILED) return 6;
+    const bool stopped = woke == WAIT_OBJECT_0 + 1;
+    return RecoverTargets(pid, original, stopped, !stopped);
 }
 
 } // namespace lume

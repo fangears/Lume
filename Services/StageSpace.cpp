@@ -26,6 +26,10 @@ bool eligible(HWND window) {
     QUERY_USER_NOTIFICATION_STATE mode{};
     return FAILED(SHQueryUserNotificationState(&mode)) || mode!=QUNS_RUNNING_D3D_FULL_SCREEN;
 }
+bool nearRect(const RECT& a,const RECT& b,LONG tol=2) {
+    return std::abs(a.left-b.left)<=tol && std::abs(a.top-b.top)<=tol &&
+           std::abs(a.right-b.right)<=tol && std::abs(a.bottom-b.bottom)<=tol;
+}
 } // namespace
 
 StageDisplay StageDisplay::Describe(HMONITOR screen,int index) {
@@ -79,7 +83,7 @@ bool StageSpace::Record::Owned() const {
     RECT bounds{};
     if (result==Result::Rejected || !Matches() || !IsWindowVisible(window) || IsIconic(window) ||
         (GetWindowLongPtrW(window,GWL_STYLE)&frameStyle)!=style || !GetWindowRect(window,&bounds)) return false;
-    return equal(bounds,fitted) || (result==Result::Pending && (equal(bounds,original) || equal(bounds,previous)));
+    return nearRect(bounds,fitted) || (result==Result::Pending && (nearRect(bounds,original) || nearRect(bounds,previous)));
 }
 void StageSpace::Record::Release() const {
     if (Owned()) apply(window,original);
@@ -142,11 +146,13 @@ StageSpace::Result StageSpace::Fit(HWND window,DWORD pid,HMONITOR screen,RECT re
             if (!it->SameEdge(reserved,right)) {
                 if (Retarget(*it,reserved,right)) return it->result;
                 it->Release();
-            } else if (equal(it->fitted,bounds)) return it->result=Result::Fitted;
-            else if ((fullscreen && equal(it->original,bounds)) ||
-                     (it->result==Result::Pending && equal(it->previous,bounds))) {
+            } else if (nearRect(it->fitted,bounds)) return it->result=Result::Fitted;
+            else if ((fullscreen && (nearRect(it->original,bounds) ||
+                      (bounds.left<=monitor.rcMonitor.left && bounds.top<=monitor.rcMonitor.top &&
+                       bounds.right>=monitor.rcMonitor.right && bounds.bottom>=monitor.rcMonitor.bottom))) ||
+                     (it->result==Result::Pending && nearRect(it->previous,bounds))) {
                 if (it->result==Result::Pending && GetTickCount64()-it->sent<240) return Result::Pending;
-                if (!equal(it->original,bounds)) it->Release();
+                if (!nearRect(it->original,bounds)) it->Release();
                 // 自绘窗口会主动把自己铺回整屏。不能与它互相抢尺寸、反复触发位置事件。
                 if (it->result!=Result::Rejected) ++rejections_;
                 return it->result=Result::Rejected;

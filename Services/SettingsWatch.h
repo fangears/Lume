@@ -29,12 +29,16 @@ public:
             &wait_,signal_,Changed,this,INFINITE,WT_EXECUTEDEFAULT);
     }
 
+    bool Alive() const { return key_ && wait_ && !dead_.load(); }
+
     bool Arm() {
-        if (!signal_) return false;
+        if (!signal_ || dead_.load()) return false;
         if (armed_.exchange(true)) return true;
         constexpr DWORD flags=REG_NOTIFY_CHANGE_LAST_SET|REG_NOTIFY_CHANGE_NAME|REG_NOTIFY_THREAD_AGNOSTIC;
-        if (RegNotifyChangeKeyValue(key_,TRUE,flags,signal_,TRUE)==ERROR_SUCCESS) return true;
+        const auto status=RegNotifyChangeKeyValue(key_,TRUE,flags,signal_,TRUE);
+        if (status==ERROR_SUCCESS) return true;
         armed_=false;
+        if (status==ERROR_KEY_DELETED) dead_=true;
         return false;
     }
 
@@ -44,7 +48,7 @@ private:
     HWND target_{};
     UINT message_{};
     bool continuous_{};
-    std::atomic_bool armed_{};
+    std::atomic_bool armed_{},dead_{};
 
     static void CALLBACK Changed(void* context,BOOLEAN) {
         auto& watch=*static_cast<SettingsWatch*>(context);
