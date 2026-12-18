@@ -23,7 +23,8 @@ function Test-LumePackage {
     }
     function Invoke-LumeTestSetup([string]$Path, [switch]$Reject) {
         Assert-LumeTest ($Path -in $first, $update, $uninstall) '拒绝执行验证目录之外的程序。'
-        $job = Start-Process -FilePath $Path -WorkingDirectory $case -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
+        $argsList = if ($Path -eq $uninstall -and $Reject) { @('/S', "_?=$location") } else { @('/S') }
+        $job = Start-Process -FilePath $Path -WorkingDirectory $case -ArgumentList $argsList -WindowStyle Hidden -Wait -PassThru
         Assert-LumeTest (($job.ExitCode -ne 0) -eq $Reject.IsPresent) "安装或卸载返回代码 $($job.ExitCode)。"
     }
     function Get-LumeHash([string]$Path) {
