@@ -1,5 +1,6 @@
 #include "FileRename.h"
 #include "Services/DesktopService.h"
+#include "Services/SafeText.h"
 #include <commctrl.h>
 #include <imm.h>
 #include <algorithm>
@@ -31,8 +32,8 @@ const wchar_t* Invalid(Text name) {
     if (name.empty()) return L"请输入新名称。";
     if (name.size()>255) return L"名称过长，请缩短到 255 个字符以内。";
     if (name.ends_with(L' ') || name.ends_with(L'.')) return L"名称不能以空格或句点结尾。";
-    if (name.find_first_of(L"\\/:*?\"<>|")!=Text::npos || std::ranges::any_of(name,[](wchar_t c){return c<32;}))
-        return L"名称不能包含换行或下列符号  \\ / : * ? \" < > |";
+    if (name.find_first_of(L"\\/:*?\"<>|")!=Text::npos || !text::Safe(name))
+        return L"名称不能包含换行、控制字符或下列符号  \\ / : * ? \" < > |";
     if (Reserved(name)) return L"这是系统保留的名称，请换一个名称。";
     return nullptr;
 }

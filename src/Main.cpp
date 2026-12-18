@@ -9,6 +9,7 @@
 #pragma comment(lib,"imm32.lib")
 
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
     using namespace lume;
     auto started = Clock::now();
     const std::wstring_view option(args);
@@ -84,14 +85,25 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
         if (wnd && option!=L"--quiet") {
             DWORD pid{};
             GetWindowThreadProcessId(wnd,&pid);
-            if (option!=L"--status" && !requestSpace) AllowSetForegroundWindow(pid);
-            if (requestSpace) {
-                const bool sent=!!PostMessageW(wnd,setReserve,display,reserve);
+            const auto self=update::ImagePath();
+            HANDLE target=pid?OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid):nullptr;
+            const auto other=target?update::ImagePath(target):std::wstring{};
+            if (target) CloseHandle(target);
+            const bool sameImage=!self.empty() && !other.empty() &&
+                CompareStringOrdinal(self.c_str(),-1,other.c_str(),-1,TRUE)==CSTR_EQUAL;
+            if (sameImage) {
+                if (option!=L"--status" && !requestSpace) AllowSetForegroundWindow(pid);
+                if (requestSpace) {
+                    const bool sent=!!PostMessageW(wnd,setReserve,display,reserve);
+                    CloseHandle(lock);
+                    return sent?0:5;
+                }
+                PostMessageW(wnd,option==L"--quit" ? quit : requestRail ? openRail : requestSettings?openSettings:
+                             option==L"--status"?diagnose:openBoard,requestSettings?startup!=App::Startup::Settings:display,0);
+            } else {
                 CloseHandle(lock);
-                return sent?0:5;
+                return requestSpace?5:0;
             }
-            PostMessageW(wnd,option==L"--quit" ? quit : requestRail ? openRail : requestSettings?openSettings:
-                         option==L"--status"?diagnose:openBoard,requestSettings?startup!=App::Startup::Settings:display,0);
         }
         CloseHandle(lock);
         return requestSpace?5:0;
@@ -103,7 +115,11 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     const auto com = OleInitialize(nullptr);
     Gdiplus::GdiplusStartupInput input;
     ULONG_PTR token{};
-    if (Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) return 2;
+    if (Gdiplus::GdiplusStartup(&token,&input,nullptr)!=Gdiplus::Ok) {
+        if (SUCCEEDED(com)) OleUninitialize();
+        CloseHandle(lock);
+        return 2;
+    }
     int code;
     {
         App app;

@@ -155,7 +155,7 @@ void MissionView::Draw(HDC dc,FontCache& fonts) const {
         label(l.all,L"所有应用",14,current?white:ink,!current);
         label(l.current,L"当前应用",14,current?ink:hasCurrent?white:RGB(164,181,199),current);
     }
-    if (l.pages>1) label(l.pageNumber,std::to_wstring(l.page)+L" / "+std::to_wstring(l.pages),14,white,true);
+    if (l.pages>1) label(l.pageNumber,std::to_wstring(l.page+1)+L" / "+std::to_wstring(l.pages),14,white,true);
     if (cards.empty()) {
         const auto msg=current && !hasCurrent?L"请先切换到要查看的应用":L"此屏幕上没有可展示的窗口";
         label({0,l.height/2-px(16),l.width,px(32)},msg,16,white);

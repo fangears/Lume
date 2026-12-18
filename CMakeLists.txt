@@ -23,7 +23,7 @@ target_link_libraries(core PUBLIC shell32 shlwapi user32 ole32 comctl32 dwmapi g
 set(LUME_UI src/App.cpp src/AgentRuntime.cpp src/AgentActions.cpp src/AgentLookup.cpp src/MissionActions.cpp src/Surfaces.cpp src/DockSurfaces.cpp src/StageSurfaces.cpp src/SettingsWindow.cpp src/Drag.cpp)
 add_executable(Lume WIN32 src/Main.cpp ${LUME_UI} src/Actions.cpp src/Lume.rc)
 target_link_libraries(Lume PRIVATE core gdiplus gdi32 delayimp)
-target_link_options(Lume PRIVATE /MANIFEST:NO /OPT:REF /OPT:ICF /DELAYLOAD:winhttp.dll /DELAYLOAD:wintrust.dll /DELAYLOAD:version.dll)
+target_link_options(Lume PRIVATE /MANIFEST:NO /DEPENDENTLOADFLAG:0x800 /OPT:REF /OPT:ICF /DELAYLOAD:winhttp.dll /DELAYLOAD:wintrust.dll /DELAYLOAD:version.dll)
 set_property(TARGET Lume core PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE TRUE)
 install(TARGETS Lume RUNTIME DESTINATION .)
 include(CTest)

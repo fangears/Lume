@@ -228,19 +228,23 @@ void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointe
     const Color color=material.frosted?ink:accent;
     const Color drop=dark?RGB(174,255,231):RGB(0,68,55);
     const auto title=m.ZoneTitle(l.zone);
+    const int fileCount=static_cast<int>(it->second.files.size());
     const int browse=it->second.browse;
-    const bool preview=l.collapsed && browse>=0 && browse<l.count;
-    if (l.collapsed && l.count) {
+    const bool preview=l.collapsed && browse>=0 && browse<fileCount &&
+        size_t(it->second.files[browse])<m.files.size();
+    if (l.collapsed && fileCount) {
         if (preview) c.icon(m.files[it->second.files[browse]].icon.get(),12,9,32);
-        else for (int i=std::min(2,l.count-1);i>=0;--i)
-            c.icon(m.files[it->second.files[i]].icon.get(),13+i*3,13-i*2,26);
+        else for (int i=std::min(2,fileCount-1);i>=0;--i) {
+            const int idx=it->second.files[i];
+            if (size_t(idx)<m.files.size()) c.icon(m.files[idx].icon.get(),13+i*3,13-i*2,26);
+        }
     } else {
         c.rect({14,11,28,28},mix(chip,accents[tone],dark?19:23),9,0,material.frosted?195:255);
         c.glyph({14,11,28,28},marks[tone],16,accent);
     }
     if (preview) {
         c.label({52,4,w-135,22},m.files[it->second.files[browse]].name,13,ink,true);
-        c.label({52,25,w-135,20},std::to_wstring(browse+1)+L" / "+std::to_wstring(l.count)+L"  ·  "+title,11,color);
+        c.label({52,25,w-135,20},std::to_wstring(browse+1)+L" / "+std::to_wstring(fileCount)+L"  ·  "+title,11,color);
     } else {
         const int countWidth=!m.zoneCounts?0:l.count>999?48:l.count>99?38:29;
         const int length=std::min(w-139-countWidth,std::max(48,static_cast<int>(title.size())*16+4));
@@ -269,6 +273,7 @@ void drawZone(const Canvas& c,const Model& m,const Layout& l,PointerState pointe
         c.label(l.viewport,text,14,pointer.drop?drop:muted,true,center);
     } else {
         for (const auto& b:l.buttons) if (b.action==Action::File) {
+            if (size_t(b.index)>=m.files.size()) continue;
             Box r=b.box;
             const auto tile=r.pixels(c.dpi);
             if (!RectVisible(c.dc,&tile)) continue;

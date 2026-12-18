@@ -34,6 +34,7 @@ Result Failure(int code,const wchar_t* message);
 using AgentHandler=std::function<Result(Operation,std::string_view)>;
 }
 bool PlanNeedsDesktop(LPARAM data);
+bool PlanMutatesDesktop(LPARAM data);
 LRESULT HandleDesktopPlan(Model&,const std::wstring& settings,LPARAM data,bool busy,bool& changed,bool incomplete=false,
                           const desktop::AgentHandler& agent={});
 } // namespace lume

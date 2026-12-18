@@ -339,22 +339,28 @@ int perform(Plan& plan) {
     DWORD code{};
     if (InterlockedCompareExchange(&plan.state,0,0)!=2 || !GetExitCodeProcess(parent.get(),&code) || code) return 6;
     if (digest(original)!=before || !regular(dir,true)) return 7;
-    bool success=false;
+    bool success=false,replaced=false;
+    Handle verified(nullptr,CloseHandle);
     if (digest(target)==hash) {
         if (installed) {
             HANDLE child{};
             if (Installed(original) && start(target,L"/S",&child)) {
                 Handle setup(child,CloseHandle);
-                success=WaitForSingleObject(child,INFINITE)==WAIT_OBJECT_0 &&
+                if (WaitForSingleObject(child,120000)==WAIT_OBJECT_0 &&
                     GetExitCodeProcess(child,&code) && !code && Installed(original) &&
-                    registered(L"DisplayVersion")==version && same(digest(original),registered(L"File.Lume")) &&
-                    PackageIdentity(original,version,false);
+                    registered(L"DisplayVersion")==version) {
+                    verified=openRead(original);
+                    success=verified && same(digest(verified.get()),registered(L"File.Lume")) &&
+                        PackageIdentity(original,version,false);
+                }
             }
         } else {
             // 同卷原位替换，文件锁或权限不足时原文件仍在。只重试短暂占用。
             for (int i=0;i<20;++i) {
                 if (MoveFileExW(target.c_str(),original.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
-                    success=digest(original)==hash;
+                    replaced=true;
+                    verified=openRead(original);
+                    success=verified && digest(verified.get())==hash;
                     break;
                 }
                 const auto error=GetLastError();
@@ -367,10 +373,20 @@ int perform(Plan& plan) {
     lock.reset();
     const auto token=tag.substr(std::size(prefix)-1);
     if (success && start(original,successOption+token)) return 0;
-    // 只有在新进程无法启动、目标仍为刚写入的文件时才还原快捷版。
-    if (success && !installed && digest(original)==hash && CopyFileW(helper.c_str(),target.c_str(),TRUE))
-        MoveFileExW(target.c_str(),original.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH);
-    if (digest(original)==before && start(original,failureOption+token)) return 8;
+    verified.reset();
+    // 只有在新进程无法启动，或原文件已被替换但内容不符时，才用同副本还原快捷版。
+    if (!installed && (replaced || success) && CopyFileW(helper.c_str(),target.c_str(),FALSE)) {
+        for (int i=0;i<20;++i) {
+            if (MoveFileExW(target.c_str(),original.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) break;
+            const auto error=GetLastError();
+            if (error!=ERROR_SHARING_VIOLATION && error!=ERROR_ACCESS_DENIED) break;
+            Sleep(75);
+        }
+    }
+    auto restored=openRead(original);
+    if (restored && digest(restored.get())==before && start(original,failureOption+token)) return 8;
+    restored.reset();
+    if (regular(target)) DeleteFileW(target.c_str());
     MessageBoxW(nullptr,L"请从微光桌面发布页重新下载。个人设置已保留。",L"无法重启微光桌面",MB_OK|MB_ICONERROR);
     return 9;
 }

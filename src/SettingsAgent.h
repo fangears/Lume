@@ -1,4 +1,5 @@
 #pragma once
+#include "Services/SafeText.h"
 #include <windows.h>
 #include <string>
 #include <string_view>
@@ -32,11 +33,12 @@ struct SettingsAgent {
         if (path.empty()) return {};
         std::wstring line=L"& '";
         for (const auto c:path) {
-            if (c<32) return {};
+            if (text::Control(c)) return {};
             // 命令行也把弯单引号识别为字符串边界。逐个重复，保留文件名原文。
             if (c==L'\'' || (c>=L'\u2018' && c<=L'\u201b')) line+=c;
             line+=c;
         }
+        if (!text::ValidUtf16(path)) return {};
         return line+L"' --agent-help | Out-String";
     }
     std::wstring Prompt() const {

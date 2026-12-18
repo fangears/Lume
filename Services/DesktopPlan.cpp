@@ -327,6 +327,18 @@ Result Failure(int code,const wchar_t* message) {
         winrt::to_string(JsonValue::CreateStringValue(message).Stringify())+"}"};
 }
 
+namespace {
+size_t jsonMembers(std::string_view json) {
+    size_t count=0;
+    bool quoted=false;
+    for (size_t i=0;i<json.size();++i) {
+        if (quoted && json[i]=='\\') ++i;
+        else if (json[i]=='"') quoted=!quoted;
+        else if (!quoted && json[i]==':') ++count;
+    }
+    return count;
+}
+}
 Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::string_view bytes) {
     try {
         if (op==Operation::List) {
@@ -339,6 +351,8 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
             !MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),int(bytes.size()),nullptr,0))
             return Failure(3,L"请提供有效且大小不超过 1 兆字节的计划。");
         auto plan=JsonObject::Parse(winrt::to_hstring(bytes));
+        if (jsonMembers(bytes)!=jsonMembers(winrt::to_string(plan.Stringify())))
+            return Failure(3,L"计划包含重复字段，请为每个字段仅保留一个值。");
         if (plan.GetNamedNumber(L"version")!=1) return Failure(3,L"计划版本应为 1。");
         plan.Remove(L"version");
         if (plan.HasKey(L"ifRevision")) {

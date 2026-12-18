@@ -246,7 +246,7 @@ JsonObject AgentRuntime::Inspect() const {
         item.SetNamedValue(L"bounds",bounds);
         if (data.folded) {
             item.SetNamedValue(L"offset",data.browse>=0?Number(data.browse):JsonValue::CreateNullValue());
-            item.SetNamedValue(L"maxOffset",Number(std::max(0,int(data.files.size())-1)));
+            item.SetNamedValue(L"maxOffset",data.files.empty()?JsonValue::CreateNullValue():Number(int(data.files.size())-1));
         } else {
             item.SetNamedValue(L"offset",Number(z->layout.offset));
             item.SetNamedValue(L"maxOffset",Number(z->layout.maxOffset));

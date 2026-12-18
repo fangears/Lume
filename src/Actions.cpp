@@ -169,6 +169,7 @@ void App::StackDownloads(bool show) {
 }
 void App::DownloadsReady() {
     if (!downloadWorker_.joinable()) return;
+    if (menuOpen_) {downloadsWaiting_=true; return;}
     downloadWorker_.join();
     model_.loadingDownloads=false;
     if (!IsWindowVisible(downloads_.hwnd)) {pendingDownloads_.clear(); return;}
@@ -468,8 +469,7 @@ bool App::FileMenu(Surface& s,const Button& b,POINT at) {
     const auto result=ShowFileContextMenu(host,path,at);
     menuOpen_=false;
     if (closing_) return true;
-    if (filesWaiting_) {filesWaiting_=false;PostMessageW(board_.hwnd,filesReady,0,0);}
-    if (trayPending_) PostMessageW(board_.hwnd,trayChanged,0,0);
+    FlushDeferred();
     const auto current=zones_.find(zone);
     if (current==zones_.end() || current->second->hwnd!=host || !IsWindow(host)) return true;
     PostMessageW(host,WM_NULL,0,0);
@@ -585,9 +585,10 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         taskStyle_=&style;
         at.y=std::min<LONG>(at.y,dockBounds_.top-MulDiv(5,dpi_,96));
     } else populate(populate,root,entries);
+    const HWND sourceHwnd=source?source->hwnd:nullptr;
     menuOpen_=true;
     if (source) SetHot(*source,-1);
-    HWND host=active_?board_.hwnd:source?source->hwnd:dock_.hwnd;
+    HWND host=active_?board_.hwnd:sourceHwnd?sourceHwnd:dock_.hwnd;
     const auto before=GetForegroundWindow();
     const bool barSettings=source==&bar_ && b.action==Action::None;
     // 已打开的面板可直接承载菜单，取消时仍能使用键盘或点外部关闭。
@@ -601,10 +602,11 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
     if (background) DeleteObject(background);
     PostMessageW(host,WM_NULL,0,0);
     menuOpen_=false;
-    if (filesWaiting_) {filesWaiting_=false;PostMessageW(board_.hwnd,filesReady,0,0);}
+    if (closing_) return;
+    source=FindSurface(sourceHwnd);
+    FlushDeferred();
     EachRail([&](Surface& s){if (s.strip.open) SetTimer(s.hwnd,RailLeave,850,nullptr);});
     if (source && source->view==View::Dock) AimDock(*source);
-    if (trayPending_) PostMessageW(board_.hwnd,trayChanged,0,0);
     const bool canceled=!choice || choice>=commands.size();
     const auto command=canceled?C::Separator:commands[choice]->command;
     if (canceled || command==C::ReserveScreen || command==C::PositionAuto || command==C::PositionLeft ||
@@ -631,9 +633,14 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         if (!DockTarget::From(app).Launch(host,mode)) NotifyProblem(L"应用未接受本次启动请求。");
         break;
     }
-    case C::EndTask:
-        if (!menu::EndTask(host,app)) NotifyProblem(L"无法安全结束此任务。请通过系统任务管理器检查。");
+    case C::EndTask: {
+        menuOpen_=true;
+        const bool ok=menu::EndTask(host,app);
+        menuOpen_=false;
+        FlushDeferred();
+        if (!closing_ && !ok) NotifyProblem(L"无法安全结束此任务。请通过系统任务管理器检查。");
         break;
+    }
     case C::CloseAll:
         for (const auto member:model_.DockMembers(b.index)) menu::CloseTask(*model_.DockItem(member));
         break;
@@ -651,7 +658,7 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         }
         break;
     case C::ZoneTo:
-        if (model_.zones.contains(arg) && b.action==Action::File) {
+        if (model_.zones.contains(arg) && b.action==Action::File && size_t(b.index)<model_.files.size()) {
             model_.Assign(model_.files[b.index].path,arg);
             Changed();
         }
@@ -705,7 +712,7 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
     case C::RestoreCategory:
         if (model_.MergeCategory(arg,false)) Changed();
         break;
-    case C::Fold: Fire(*source,{{},Action::Fold,zone});break;
+    case C::Fold: if (source) Fire(*source,{{},Action::Fold,zone});break;
     case C::FoldAll:case C::UnfoldAll:
         for (auto& [id,z]:model_.zones) z.folded=entry.command==C::FoldAll;
         Changed();break;
@@ -716,6 +723,8 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
             break;
         }
         if (task && !model_.DockItem(b.index)) break;
+        if (!task && b.action==Action::RecentFile && size_t(b.index)>=model_.downloads.size()) break;
+        if (!task && b.action!=Action::RecentFile && size_t(b.index)>=model_.files.size()) break;
         const auto selected=task?model_.DockItem(b.index)->exePath:
             b.action==Action::RecentFile?model_.downloads[b.index].path:model_.files[b.index].path;
         StackDownloads(false);
@@ -723,20 +732,25 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
         reveal(selected);break;
     }
     case C::Open:
-        if (TraySurface(source->view) && (b.action==Action::Network || b.action==Action::Volume ||
+        if (source && TraySurface(source->view) && (b.action==Action::Network || b.action==Action::Volume ||
             b.action==Action::Bluetooth || b.action==Action::Battery)) OpenDeviceSettings(b.action);
-        else Fire(*source,b);
+        else if (source) Fire(*source,b);
         break;
     case C::QuickSettings: OpenQuickSettings();break;
-    case C::Automatic: model_.Assign(model_.files[b.index].path,0);Changed();break;
-    case C::Group: SwitchTo(*source,b.index,b.box,true);break;
-    case C::Separate: stage_.Separate(apps[b.index],space_.id);RefreshWindows();break;
-    case C::Minimize: {
-        const auto& item=apps[b.index];
-        StopTransition(item.monitor);
-        windows_.Minimize(item.handle);
+    case C::Automatic:
+        if (size_t(b.index)<model_.files.size()) {model_.Assign(model_.files[b.index].path,0);Changed();}
         break;
-    }
+    case C::Group: if (source) SwitchTo(*source,b.index,b.box,true);break;
+    case C::Separate:
+        if (size_t(b.index)<apps.size()) {stage_.Separate(apps[b.index],space_.id);RefreshWindows();}
+        break;
+    case C::Minimize:
+        if (size_t(b.index)<apps.size()) {
+            const auto& item=apps[b.index];
+            StopTransition(item.monitor);
+            windows_.Minimize(item.handle);
+        }
+        break;
     case C::Personal: Board(false);folder(board_.hwnd,FOLDERID_Profile);break;
     case C::Downloads: Fire(dock_,{{},Action::DownloadsFolder});break;
     case C::OpenDesktop: Board(false);folder(board_.hwnd,FOLDERID_Desktop);break;

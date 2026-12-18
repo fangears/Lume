@@ -146,6 +146,7 @@ bool UpdateService::Begin(UpdatePhase phase,bool background) {
         delete input;
         active_.reset();
         Fail(requestError);
+        return false;
     }
     return true;
 }
@@ -167,6 +168,11 @@ bool UpdateService::Download() {
     return Begin(Downloading);
 }
 bool UpdateService::Cancel() {
+    if (status_.phase==Ready && ready_ && !active_) {
+        ready_.reset();
+        Restore();
+        return true;
+    }
     if (!active_ || (status_.phase!=Checking && status_.phase!=Downloading)) return false;
     active_->transfer.canceled=true;
     active_.reset();

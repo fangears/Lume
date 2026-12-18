@@ -1,5 +1,6 @@
 #include "DesktopPlan.h"
 #include "Agent.h"
+#include "UpdateInstall.h"
 #include "src/Model.h"
 #include <shellapi.h>
 #include <shlobj.h>
@@ -17,6 +18,38 @@ constexpr LRESULT busyReply=100;
 struct Request {GUID reply;Operation operation;};
 constexpr DWORD replySize=sizeof(DWORD)+maxReplyBytes;
 using ViewPtr=std::unique_ptr<void,decltype(&UnmapViewOfFile)>;
+
+bool sameServer(HWND board,DWORD& pid) {
+    pid=0;
+    if (!board || !GetWindowThreadProcessId(board,&pid) || !pid) return false;
+    const auto self=update::ImagePath();
+    winrt::handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid));
+    if (self.empty() || !process) return false;
+    const auto other=update::ImagePath(process.get());
+    DWORD current{};
+    return !other.empty() && CompareStringOrdinal(self.c_str(),-1,other.c_str(),-1,TRUE)==CSTR_EQUAL &&
+           GetWindowThreadProcessId(board,&current) && current==pid;
+}
+
+bool validReplyView(void* view) noexcept {
+    MEMORY_BASIC_INFORMATION info{};
+    return view && VirtualQuery(view,&info,sizeof(info)) && info.State==MEM_COMMIT &&
+           info.Type==MEM_MAPPED && info.RegionSize>=replySize &&
+           !(info.Protect&(PAGE_GUARD|PAGE_NOACCESS)) &&
+           (info.Protect&(PAGE_READWRITE|PAGE_EXECUTE_READWRITE));
+}
+
+bool writeSharedReply(void* view,DWORD size,const char* data) noexcept {
+    if (!validReplyView(view)) return false;
+    __try {
+        std::memcpy(view,&size,sizeof(size));
+        if (size) std::memcpy(static_cast<char*>(view)+sizeof(size),data,size);
+        return true;
+    } __except (GetExceptionCode()==EXCEPTION_ACCESS_VIOLATION || GetExceptionCode()==EXCEPTION_IN_PAGE_ERROR
+                ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
 
 struct Apartment {
     HRESULT result=RoInitialize(RO_INIT_SINGLETHREADED);
@@ -100,10 +133,9 @@ Result command(const wchar_t* boardClass,const wchar_t* instanceLock,int argc,wc
     if (GetLastError()==ERROR_ALREADY_EXISTS) {
         const auto board=FindWindowW(boardClass,nullptr);
         if (!board) return Failure(5,L"微光正在启动或退出，请稍后重试。");
-        if (op==Operation::AgentAction) {
-            DWORD pid{};
-            if (GetWindowThreadProcessId(board,&pid)) AllowSetForegroundWindow(pid);
-        }
+        DWORD pid{};
+        if (!sameServer(board,pid)) return Failure(5,L"无法确认正在运行的微光桌面实例。");
+        if (op==Operation::AgentAction) AllowSetForegroundWindow(pid);
         return Forward(board,op,bytes);
     }
     // 未启动时也占用同一把锁，防止另一个实例在读写布局的间隙载入旧设置。
@@ -220,6 +252,15 @@ bool PlanNeedsDesktop(LPARAM data) {
         {static_cast<const char*>(payload.lpData)+sizeof(request),payload.cbData-sizeof(request)});
 }
 
+bool PlanMutatesDesktop(LPARAM data) {
+    if (!IsDesktopPlan(data)) return false;
+    const auto& payload=*reinterpret_cast<const COPYDATASTRUCT*>(data);
+    if (payload.dwData!=planMessage) return false;
+    Request request{};
+    std::memcpy(&request,payload.lpData,sizeof(request));
+    return request.operation==desktop::Operation::Apply;
+}
+
 LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM data,bool busy,bool& changed,bool incomplete,
                           const desktop::AgentHandler& handler) {
     changed=false;
@@ -231,7 +272,7 @@ LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM dat
     winrt::handle mapping(OpenFileMappingW(FILE_MAP_WRITE,FALSE,replyName(request.reply).c_str()));
     if (!mapping) return 0;
     ViewPtr view(MapViewOfFile(mapping.get(),FILE_MAP_WRITE,0,0,replySize),UnmapViewOfFile);
-    if (!view) return 0;
+    if (!validReplyView(view.get())) return 0;
     Apartment apartment;
     std::string_view bytes(static_cast<const char*>(payload.lpData)+sizeof(request),payload.cbData-sizeof(request));
     if (payload.dwData==agentMessage && !handler) return 0;
@@ -239,10 +280,9 @@ LRESULT HandleDesktopPlan(Model& current,const std::wstring& settings,LPARAM dat
                       payload.dwData==agentMessage?handler(request.operation,bytes):
                       desktop::Evaluate(current,settings,request.operation,bytes);
     if (result.json.size()>desktop::maxReplyBytes) return 0;
-    changed=!result.code && request.operation==desktop::Operation::Apply;
     const auto size=DWORD(result.json.size());
-    std::memcpy(view.get(),&size,sizeof(size));
-    std::memcpy(static_cast<char*>(view.get())+sizeof(size),result.json.data(),size);
+    if (!writeSharedReply(view.get(),size,result.json.data())) return 0;
+    changed=!result.code && request.operation==desktop::Operation::Apply;
     return result.code+1;
 }
 } // namespace lume

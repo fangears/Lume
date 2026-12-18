@@ -96,6 +96,8 @@ void App::FinishMission(bool restore) {
     const auto result=mission_.Close(restore);
     if (closing_) return;
     refreshAfterMission_=true;
+    FlushDeferred();
+    Render(true);
     if (!switchingSpace_ && result.Valid() && space_.id==windows_.CurrentDesktop().id) {
         if (result.selected) {
             const auto& apps=model_.windows;

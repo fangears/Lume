@@ -144,7 +144,9 @@ std::string fetch(Transfer& transfer,std::wstring url,unsigned limit,bool packag
         Http req(WinHttpOpenRequest(conn.get(),L"GET",url.c_str()+slash,nullptr,WINHTTP_NO_REFERER,
                                    WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_REFRESH),WinHttpCloseHandle);
         DWORD disabled=WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_AUTHENTICATION|WINHTTP_DISABLE_REDIRECTS;
-        if (!req || !WinHttpSetOption(req.get(),WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled))) throw network;
+        DWORD enabled=WINHTTP_ENABLE_SSL_REVOCATION;
+        if (!req || !WinHttpSetOption(req.get(),WINHTTP_OPTION_DISABLE_FEATURE,&disabled,sizeof(disabled)) ||
+            !WinHttpSetOption(req.get(),WINHTTP_OPTION_ENABLE_FEATURE,&enabled,sizeof(enabled))) throw network;
         const auto accept=host==L"api.github.com"?L"Accept: application/vnd.github+json\r\n":L"Accept: */*\r\n";
         if (!WinHttpSendRequest(req.get(),accept,DWORD(-1),WINHTTP_NO_REQUEST_DATA,0,0,0) ||
             transfer.canceled || !WinHttpReceiveResponse(req.get(),nullptr)) throw network;

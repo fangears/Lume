@@ -1,5 +1,6 @@
 #include "ZoneSnap.h"
 #include "Preferences.h"
+#include "Services/SafeText.h"
 #include <shlwapi.h>
 #include <algorithm>
 #include <cstdio>
@@ -83,7 +84,24 @@ void sortZone(Zone& zone,const std::vector<DesktopItem>& files) {
 
 bool validName(const std::wstring& text) {
     return !text.empty() && text.size()<=36 && text.find_first_not_of(L" \t")!=text.npos &&
-        text.find_first_of(L"\r\n\t")==text.npos;
+        text::Safe(text);
+}
+
+bool validRecord(std::wstring_view text) {
+    return text::ValidUtf16(text) && text.find_first_of(L"\r\n\t")==text.npos;
+}
+
+bool encodeUtf8(std::wstring_view wide,std::string& out) {
+    if (wide.empty()) return true;
+    const int bytes=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide.data(),int(wide.size()),nullptr,0,nullptr,nullptr);
+    if (bytes<=0) return false;
+    const size_t offset=out.size();
+    out.resize(offset+size_t(bytes));
+    if (WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,wide.data(),int(wide.size()),out.data()+offset,bytes,nullptr,nullptr)!=bytes) {
+        out.resize(offset);
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -338,43 +356,70 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
 // 保留原有格式，旧版本可忽略新增的常驻记录。不保存窗口标题或启动参数。
 bool Model::Save(const std::wstring& path) const {
     if (path.empty()) return false;
-    std::wstring temp=path+L".tmp";
-    FILE* f{};
-    if (_wfopen_s(&f,temp.c_str(),L"wt, ccs=UTF-8") || !f) return false;
-    fwprintf(f,L"Lume-2 %d %d %d\n",hideTaskbar,showZones,stageMode);
-    fwprintf(f,L"ZoneMode\t%ls\n",autoZones?L"Automatic":L"Manual");
+    std::string utf8("\xef\xbb\xbf",3);
+    utf8.reserve(4096);
+    auto append=[&](std::wstring_view line) {
+        return encodeUtf8(line,utf8);
+    };
+    wchar_t line[512]{};
+    auto format=[&](const wchar_t* fmt,auto... args) {
+        const int n=swprintf_s(line,fmt,args...);
+        return n>0 && append({line,size_t(n)});
+    };
+    if (!format(L"Lume-2 %d %d %d\r\n",hideTaskbar,showZones,stageMode)) return false;
+    if (!format(L"ZoneMode\t%ls\r\n",autoZones?L"Automatic":L"Manual")) return false;
     // 新布局中 80 也是用户可以主动指定的普通纵坐标。
-    fwprintf(f,L"ZoneTop\tAdaptive\n");
+    if (!append(L"ZoneTop\tAdaptive\r\n")) return false;
     // 新选项默认开启，只写用户关闭的项目，旧版仍可读取原有分区和常驻应用。
     for (const auto& option:preferences)
-        if (!(this->*option.value)) fwprintf(f,L"Off\t%ls\n",option.name);
+        if (!(this->*option.value) && !format(L"Off\t%ls\r\n",option.name)) return false;
     for (size_t i=0;i<missionKeys.size();++i) {
         const auto& key=missionKeys[i];
-        if (key!=defaultMissionKeys[i]) fwprintf(f,L"%ls\t%02X%02X\n",
-            i?L"MissionCurrent":L"MissionAll",key.modifiers,key.key);
+        if (key!=defaultMissionKeys[i] &&
+            !format(L"%ls\t%02X%02X\r\n",i?L"MissionCurrent":L"MissionAll",key.modifiers,key.key)) return false;
     }
-    if (zoneStyle!=ZoneStyle::Frosted)
-        fwprintf(f,L"ZoneStyle\t%ls\n",zoneStyle==ZoneStyle::Light?L"Light":L"Dark");
-    if (dockStyle!=DockStyle::Frosted)
-        fwprintf(f,L"DockStyle\t%ls\n",dockStyle==DockStyle::Transparent?L"Transparent":L"Opaque");
-    if (dockZoom!=defaultDockZoom) fwprintf(f,L"DockZoom\t%d\n",dockZoom);
-    for (const auto display:useFullWidth) fwprintf(f,L"W\t%016llX\n",display);
+    if (zoneStyle!=ZoneStyle::Frosted &&
+        !format(L"ZoneStyle\t%ls\r\n",zoneStyle==ZoneStyle::Light?L"Light":L"Dark")) return false;
+    if (dockStyle!=DockStyle::Frosted &&
+        !format(L"DockStyle\t%ls\r\n",dockStyle==DockStyle::Transparent?L"Transparent":L"Opaque")) return false;
+    if (dockZoom!=defaultDockZoom && !format(L"DockZoom\t%d\r\n",dockZoom)) return false;
+    for (const auto display:useFullWidth)
+        if (!format(L"W\t%016llX\r\n",display)) return false;
     for (const auto& [key,side]:stageSides)
-        fwprintf(f,L"%ls\t%016llX\n",side==StageSide::Right?L"Right":L"Left",key);
+        if (!format(L"%ls\t%016llX\r\n",side==StageSide::Right?L"Right":L"Left",key)) return false;
     for (const auto& pin:pins) {
         const auto& t=pin.target;
-        fwprintf(f,L"P\t%ls\t%ls\t%ls\n",t.appId.c_str(),t.path.c_str(),t.name.c_str());
+        if (!validRecord(t.appId) || !validRecord(t.path) || !validRecord(t.name)) continue;
+        if (!append(L"P\t") || !append(t.appId) || !append(L"\t") || !append(t.path) ||
+            !append(L"\t") || !append(t.name) || !append(L"\r\n")) return false;
     }
     for (const auto& [id,z]:zones) {
+        if (!validRecord(z.title)) continue;
         auto b=z.placement;
-        fwprintf(f,L"Z %d %d %d %d %d %d\t%ls\n",id,z.folded,b.x,b.y,b.w,b.h,z.title.c_str());
-        if (z.merged) fwprintf(f,L"Merged\t%d\n",id);
-        if (z.order!=ZoneOrder{} && size_t(z.order.key)<std::size(sortKeys))
-            fwprintf(f,L"Sort %d %d\t%ls\n",id,z.order.descending,sortKeys[size_t(z.order.key)].data());
+        if (!format(L"Z %d %d %d %d %d %d\t",id,z.folded,b.x,b.y,b.w,b.h) ||
+            !append(z.title) || !append(L"\r\n")) return false;
+        if (z.merged && !format(L"Merged\t%d\r\n",id)) return false;
+        if (z.order!=ZoneOrder{} && size_t(z.order.key)<std::size(sortKeys) &&
+            !format(L"Sort %d %d\t%ls\r\n",id,z.order.descending,sortKeys[size_t(z.order.key)].data())) return false;
     }
-    for (const auto& [key,id]:assigned) fwprintf(f,L"F %d\t%ls\n",id,key.c_str());
-    const bool ok=!ferror(f);
-    if (fclose(f) || !ok || !MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING)) {
+    for (const auto& [key,id]:assigned) {
+        if (!validRecord(key)) continue;
+        if (!format(L"F %d\t",id) || !append(key) || !append(L"\r\n")) return false;
+    }
+    const std::wstring temp=path+L".tmp";
+    const HANDLE file=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,
+                                  FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    if (file==INVALID_HANDLE_VALUE) return false;
+    bool ok=true;
+    for (size_t offset=0;offset<utf8.size();) {
+        DWORD written{};
+        const auto chunk=static_cast<DWORD>(std::min<size_t>(utf8.size()-offset,1u<<20));
+        if (!WriteFile(file,utf8.data()+offset,chunk,&written,nullptr) || !written) {ok=false;break;}
+        offset+=written;
+    }
+    if (ok) ok=FlushFileBuffers(file)!=FALSE;
+    if (!CloseHandle(file)) ok=false;
+    if (!ok || !MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(temp.c_str());
         return false;
     }
@@ -458,7 +503,12 @@ bool Model::Load(const std::wstring& path) {
             } else if (stageSides.size()<128) stageSides[key]=*text==L'R'?StageSide::Right:StageSide::Left;
         } else if (swscanf_s(text,L"Z %d %d %d %d %d %d",&id,&folded,&b.x,&b.y,&b.w,&b.h)==6 &&
             id>0 && id<=64 && validName(start)) {
-            zones[id]=Zone{id,start,b,folded!=0};
+            if (b.w<0 || b.h<0 || b.w>32768 || b.h>32768 || std::abs(b.x)>32768 || std::abs(b.y)>32768) b={};
+            auto& entry=zones[id];
+            entry.id=id;
+            entry.title=start;
+            entry.placement=b;
+            entry.folded=folded!=0;
         } else if (swscanf_s(text,L"Sort %d %d",&id,&descending)==2 && zones.contains(id) && (descending==0 || descending==1)) {
             const auto key=std::ranges::find(sortKeys,std::wstring_view(start));
             if (key!=std::end(sortKeys)) zones.at(id).order={ZoneSort(key-sortKeys),descending!=0};

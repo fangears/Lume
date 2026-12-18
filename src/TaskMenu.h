@@ -8,6 +8,7 @@ WindowItem TaskItem(const Model&,const Button&);
 std::vector<Entry> TaskRows(const Model&,const Button&,const WindowItem&,
                             std::span<const TaskbarDocument> documents={});
 bool CloseTask(const WindowItem&);
+bool CanEndTask(const WindowItem&);
 bool EndTask(HWND owner,const WindowItem&);
 
 // 菜单保留系统的焦点、键盘导航与滚动，只接管图标及行内排版。

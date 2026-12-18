@@ -27,7 +27,7 @@
 
 namespace lume {
 inline constexpr wchar_t mainClass[]=L"Lume.Desktop.Board.1";
-inline constexpr UINT openBoard=WM_APP+1,quit=WM_APP+2,openRail=WM_APP+3,diagnose=WM_APP+10,trayChanged=WM_APP+15;
+inline constexpr UINT openBoard=WM_APP+1,quit=WM_APP+2,openRail=WM_APP+3,spaceChanged=WM_APP+7,diagnose=WM_APP+10,downloadsReady=WM_APP+13,trayChanged=WM_APP+15;
 inline constexpr UINT setReserve=WM_APP+17;
 inline constexpr UINT pinIconsReady=WM_APP+19;
 inline constexpr UINT openSettings=WM_APP+20,taskMenuReady=WM_APP+23;
@@ -233,6 +233,35 @@ private:
     bool scanningIcons_{},scanComplete_{},scanFailed_{},desktopDirty_{};
     bool previewsDirty_{};
     bool refreshQueued_{},railKey_{},profile_{},animations_{true},filesWaiting_{};
+    bool spacePending_{},downloadsWaiting_{},agentConfirmPending_{};
+    Surface* FindSurface(HWND hwnd) {
+        if (!hwnd) return nullptr;
+        for (Surface* s:{&board_,&dock_,&rail_,&bar_,&control_,&calendar_,&downloads_,&trayPanel_,&leftEdge_,&rightEdge_})
+            if (s->hwnd==hwnd) return s;
+        for (auto& [id,s]:zones_) if (s->hwnd==hwnd) return s.get();
+        for (auto& [screen,s]:sideRails_) if (s->hwnd==hwnd) return s.get();
+        return nullptr;
+    }
+    void FlushDeferred() {
+        if (closing_ || menuOpen_ || drag_.source) return;
+        if (filesWaiting_ && !mission_.Active()) {
+            filesWaiting_=false;
+            PostMessageW(board_.hwnd,WM_APP+5,0,0);
+        }
+        if (downloadsWaiting_) {
+            downloadsWaiting_=false;
+            PostMessageW(board_.hwnd,downloadsReady,0,0);
+        }
+        if (trayPending_) PostMessageW(board_.hwnd,trayChanged,0,0);
+        if (spacePending_) {
+            spacePending_=false;
+            PostMessageW(board_.hwnd,spaceChanged,0,0);
+        }
+        if (agentConfirmPending_ && !mission_.Active() && !updatePrompt_) {
+            agentConfirmPending_=false;
+            PostMessageW(board_.hwnd,agentConfirm,0,0);
+        }
+    }
     ULONGLONG refreshDue_{};
     Clock::time_point started_;
     double firstPaint_{},initMs_{},shellMs_{},renderMs_{},readyMs_{};

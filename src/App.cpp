@@ -15,7 +15,7 @@
 namespace lume {
 namespace {
 constexpr UINT filesChanged=WM_APP+4, filesReady=WM_APP+5, tray=WM_APP+6;
-constexpr UINT spaceChanged=WM_APP+7,barChanged=WM_APP+8,trayInvalidated=WM_APP+16;
+constexpr UINT barChanged=WM_APP+8,trayInvalidated=WM_APP+16;
 constexpr UINT barShown=WM_APP+18;
 constexpr UINT windowIconsReady=WM_APP+25;
 constexpr UINT statusChanged=WM_APP+29;
@@ -102,11 +102,15 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
     taskbarCreated_=RegisterWindowMessageW(L"TaskbarCreated");
     AddTrayIcon();
     // 只给主窗口订阅电源通知，首帧就为电量留好位置。
-    const HPOWERNOTIFY powerEvents[]{
-        RegisterPowerSettingNotification(board_.hwnd,&GUID_BATTERY_PERCENTAGE_REMAINING,DEVICE_NOTIFY_WINDOW_HANDLE),
-        RegisterPowerSettingNotification(board_.hwnd,&GUID_ACDC_POWER_SOURCE,DEVICE_NOTIFY_WINDOW_HANDLE),
-        RegisterPowerSettingNotification(board_.hwnd,&GUID_POWER_SAVING_STATUS,DEVICE_NOTIFY_WINDOW_HANDLE)
-    };
+    struct PowerNotifications {
+        HPOWERNOTIFY handles[3]{};
+        explicit PowerNotifications(HWND hwnd) : handles{
+            RegisterPowerSettingNotification(hwnd,&GUID_BATTERY_PERCENTAGE_REMAINING,DEVICE_NOTIFY_WINDOW_HANDLE),
+            RegisterPowerSettingNotification(hwnd,&GUID_ACDC_POWER_SOURCE,DEVICE_NOTIFY_WINDOW_HANDLE),
+            RegisterPowerSettingNotification(hwnd,&GUID_POWER_SAVING_STATUS,DEVICE_NOTIFY_WINDOW_HANDLE)
+        } {}
+        ~PowerNotifications() {for (auto event:handles) if (event) UnregisterPowerSettingNotification(event);}
+    } powerEvents(board_.hwnd);
     model_.battery=BatteryState::Read();
     space_=windows_.CurrentDesktop();
     model_.desktopName=space_.Label();
@@ -156,7 +160,6 @@ int App::Run(bool /*quiet*/,bool profile,Clock::time_point started,Startup start
               (msg.message==WM_KEYDOWN || msg.message==WM_SYSKEYDOWN))) TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    for (auto event:powerEvents) if (event) UnregisterPowerSettingNotification(event);
     return static_cast<int>(msg.wParam);
 }
 
@@ -743,6 +746,12 @@ void App::RememberDesktopTap(DWORD eventTime) {
 
 
 void App::ChangeSpace() {
+    if (menuOpen_) {
+        spacePending_=true;
+        EndMenu();
+        return;
+    }
+    spacePending_=false;
     desktopRevealed_=false;
     ++spaceReads_;
     auto next=windows_.CurrentDesktop();
@@ -1087,7 +1096,9 @@ void App::Scroll(Surface& s,int step) {
     if (!step || drag_.source) return;
     if (s.view==View::Calendar) {MoveMonth(step);return;}
     if (s.view==View::Zone && s.layout.collapsed) {
-        auto& z=model_.zones.at(s.layout.zone);
+        const auto it=model_.zones.find(s.layout.zone);
+        if (it==model_.zones.end()) return;
+        auto& z=it->second;
         if (z.Browse(step)) {
             KillTimer(board_.hwnd,TipDelay);
             auto t=tooltip(board_.hwnd);
@@ -1100,7 +1111,9 @@ void App::Scroll(Surface& s,int step) {
     if (s.view==View::TrayPanel) {
         TrayPanel(true,s.layout.offset+step);
     } else if (s.view==View::Zone) {
-        Zone& z=model_.zones.at(s.layout.zone);
+        const auto it=model_.zones.find(s.layout.zone);
+        if (it==model_.zones.end()) return;
+        Zone& z=it->second;
         z.offset+=step*82;
         Position(s,model_.ZoneView(z,s.layout.bounds));
     } else if (s.view==View::Rail) {
@@ -1867,9 +1880,11 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         else if (s.view==View::Control) Control(false);
         else if (s.view==View::Downloads) StackDownloads(false);
         else if (s.view==View::Zone && !active_) {
-            auto& z=model_.zones.at(s.layout.zone);
-            z.folded=true;
-            Changed();
+            const auto it=model_.zones.find(s.layout.zone);
+            if (it!=model_.zones.end()) {
+                it->second.folded=true;
+                Changed();
+            }
         } else Board(false);
         return 0;
     case WM_ENDSESSION:
@@ -1904,6 +1919,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
                 return 0;
             }
         }
+        if (menuOpen_ || drag_.source) return 0;
         if (mission_.Active() && (w==1 || w==2)) FinishMission(true);
         if (w==1) Board(!active_);
         else if (w==2) Rail(!AnyRail());
@@ -1985,26 +2001,38 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
     case agentConfirm: {
         // 不把用户等待确认的时间算进同步命令的响应超时。所有目标均来自已核对的本机快照。
         if (&s!=&board_ || closing_ || agentBusy_) return 0;
+        if (menuOpen_ || drag_.source || mission_.Active() || updatePrompt_) {
+            agentConfirmPending_=true;
+            return 0;
+        }
+        agentConfirmPending_=false;
         agentBusy_=true;
+        struct Reset {bool& busy;~Reset(){busy=false;}} reset{agentBusy_};
         if (auto task=std::exchange(agentEndTask_,{})) {
-            if (task->Identity().Live()) menu::EndTask(board_.hwnd,*task);
+            if (task->Identity().Live()) {
+                menuOpen_=true;
+                menu::EndTask(board_.hwnd,*task);
+                menuOpen_=false;
+                FlushDeferred();
+            }
         } else if (std::exchange(agentInstall_,false)) {
             OpenSettings(SettingsView::Page::Updates);
             ConfirmUpdate(true);
         }
-        agentBusy_=false;
         return 0;
     }
     case WM_COPYDATA: {
         if (&s!=&board_ || !IsDesktopPlan(l)) break;
         const bool busy=closing_ || preparing_!=Preparing::Ready || drag_.source || menuOpen_ ||
                         input_.worker.joinable() || updatePrompt_ || inLayout_ || agentBusy_ ||
-                        agentEndTask_ || agentInstall_ || (preferences_ && preferences_->recording>=0);
+                        agentEndTask_ || agentInstall_ || (preferences_ && preferences_->recording>=0) ||
+                        (mission_.Active() && PlanMutatesDesktop(l));
         const bool files=!busy && PlanNeedsDesktop(l);
         if (files && !scanFailed_ && (!model_.desktopReady || desktopDirty_) && !worker_.joinable()) ScanFiles();
         bool changed=false;
         const bool waiting=busy || (files && (worker_.joinable() || (!model_.desktopReady && !scanFailed_) || desktopDirty_));
         const auto style=model_.zoneStyle;
+        const auto wasZones=model_.showZones;
         const auto result=HandleDesktopPlan(model_,settings_,l,waiting,changed,files && scanFailed_,
             [this](auto op,auto bytes){return RunAgent(op,bytes);});
         if (files && !waiting) scanFailed_=false;
@@ -2016,6 +2044,8 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             SyncDesktop();
             if (!model_.showZones) shell_.Apply(model_.HideNativeTaskbar(),false);
             if (model_.zoneStyle!=style) SyncZoneStyle();
+            if (!wasZones && model_.showZones)
+                agentZonesPending_=watchingFiles_ && !model_.desktopReady;
             RefreshGlass();
             Render();
             RefreshSettings();
@@ -2037,6 +2067,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             !menuOpen_ && !drag_.source) SetReserve(w-1,l!=0);
         return 0;
     case openRail:
+        if (preparing_!=Preparing::Ready || menuOpen_ || drag_.source) return 0;
         if (!w) Rail(!AnyRail());
         else if (w<=model_.displays.size()) {
             if (auto* target=RailFor(model_.displays[w-1])) ToggleRail(*target);
@@ -2065,7 +2096,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         return 0;
     case filesReady: {
         if (!worker_.joinable()) return 0;
-        if (drag_.source || menuOpen_) {filesWaiting_=true; return 0;}
+        if (drag_.source || menuOpen_ || mission_.Active()) {filesWaiting_=true; return 0;}
         worker_.join();
         // 关闭分区后迟到的图标读取不得重新启用分区。命令用的无图标快照也不能接管桌面。
         if (scanningIcons_!=watchingFiles_) {

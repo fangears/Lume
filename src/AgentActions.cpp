@@ -134,7 +134,7 @@ bool AgentRuntime::WindowAction(Verb verb,const JsonObject& plan) {
         return closed;
     }
     case Verb::EndTask:
-        if (w.isSettings || w.processId==GetCurrentProcessId()) return false;
+        if (!menu::CanEndTask(w)) return false;
         app.agentEndTask_=w;
         if (PostMessageW(app.board_.hwnd,agentConfirm,0,0)) return true;
         app.agentEndTask_.reset();

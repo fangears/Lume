@@ -222,7 +222,7 @@ void App::EndDrag(bool cancel) {
             if (index>=0) SwitchTo(s,index,drag.button.box,true);
         }
     }
-    if (filesWaiting_ && !menuOpen_) {filesWaiting_=false;PostMessageW(board_.hwnd,filesReady,0,0);}
+    FlushDeferred();
     QueueRefresh();
 }
 

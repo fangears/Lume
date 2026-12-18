@@ -389,6 +389,40 @@ void live(const std::wstring& settings) {
     check(!Forward(h,Operation::List,{}).code && app.requests==2);
     check(!Forward(h,Operation::Preview,plan).code && !app.writes && !fs::exists(settings));
     check(Forward(h,Operation::Apply,"{}").code==3 && !app.writes && !fs::exists(settings));
+    check(Forward(h,Operation::Preview,R"({"version":1,"showZones":true,"showZones":false})").code==3);
+    // 验证未提交页面 (SEC_RESERVE) 共享内存不会触发主线程访问冲突。
+    {
+        GUID id{};
+        check(SUCCEEDED(CoCreateGuid(&id)));
+        wchar_t guid[40]{};
+        check(StringFromGUID2(id,guid,40)>0);
+        const auto name=std::wstring(L"Local\\Lume.Desktop.Plan.")+guid;
+        constexpr DWORD replySize=sizeof(DWORD)+maxReplyBytes;
+        winrt::handle reserved(CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE|SEC_RESERVE,0,replySize,name.c_str()));
+        check(bool(reserved));
+        struct RawReq {GUID reply;Operation op;} req{id,Operation::List};
+        COPYDATASTRUCT payload{0x4c4d5031,sizeof(req),&req};
+        DWORD_PTR status=99;
+        check(SendMessageTimeoutW(h,WM_COPYDATA,0,reinterpret_cast<LPARAM>(&payload),SMTO_ABORTIFHUNG|SMTO_BLOCK,5000,&status) && status==0);
+    }
+    // 验证含孤立代理对的异常分配项不阻断 Model::Save，且加载时清洗负宽高。
+    {
+        Model odd;
+        odd.zones[firstCustom]=Zone{firstCustom,L"正常分区",{10,20,300,200}};
+        std::wstring badPath=L"C:\\Desktop\\";
+        badPath.push_back(wchar_t(0xd800));
+        badPath+=L".txt";
+        odd.assigned[badPath]=firstCustom;
+        check(odd.Save(settings));
+        Model reloaded;
+        check(reloaded.Load(settings) && reloaded.zones.contains(firstCustom) && !reloaded.assigned.contains(badPath));
+        std::ofstream raw(settings,std::ios::binary);
+        raw<<"Lume-2 1 1 1\nZoneMode\tAutomatic\nZ 6 0 10 20 -50 -10\t负数尺寸\n";
+        raw.close();
+        Model sanitized;
+        check(sanitized.Load(settings) && sanitized.zones.contains(6) && sanitized.zones.at(6).placement.w==0 && sanitized.zones.at(6).placement.h==0);
+        check(fs::remove(settings));
+    }
     app.busy=true;
     crossProcess(h);
     check(app.writes==1 && app.model.showZones);

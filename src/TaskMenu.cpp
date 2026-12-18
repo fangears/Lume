@@ -182,8 +182,12 @@ bool CloseTask(const WindowItem& item) {
     return current(item) && PostMessageW(item.handle,WM_CLOSE,0,0);
 }
 
+bool CanEndTask(const WindowItem& item) {
+    return item.processId!=GetCurrentProcessId() && !item.isSettings && current(item) && !systemHost(item);
+}
+
 bool EndTask(HWND owner,const WindowItem& item) {
-    if (item.processId==GetCurrentProcessId() || !current(item) || systemHost(item)) return false;
+    if (!CanEndTask(item)) return false;
     // 保持同一进程句柄直至对话框关闭，避免进程编号复用。拒绝关键进程和代管窗口。
     HANDLE process=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|PROCESS_TERMINATE,FALSE,item.processId);
     if (!process) return false;

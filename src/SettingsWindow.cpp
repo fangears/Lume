@@ -210,6 +210,7 @@ void App::ConfirmUpdate(bool requireConfirmation) {
         updatePrompt_=true;
         const auto hr=TaskDialogIndirect(&prompt,&result,nullptr,nullptr);
         updatePrompt_=false;
+        FlushDeferred();
         if (FAILED(hr)) updates_.Fail(L"无法显示更新确认，请稍后重试。");
         else if (result==IDYES && !closing_ && settingsWindow_ &&
                  updates_.Status().version==version && updates_.Status().phase==phase) {
