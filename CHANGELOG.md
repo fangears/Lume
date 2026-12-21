@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.19.2] - 2026-12-21
+
+### Fixed
+
+- 台前调度转场 1∶1 壁纸底图改为优先通过 Win32 原生 `PaintDesktop` 按各屏物理坐标直接获取系统实际渲染的壁纸（保留 WIC 采样回退），彻底消除多屏、混合缩放、Windows 聚焦与虚拟桌面独立壁纸切换时的背景图尺寸与位置偏移。
+
 ## [0.19.1] - 2026-12-21
 
 ### Added
@@ -163,7 +169,8 @@
 
 - 首次提交包含台前调度、程序坞、顶部状态栏、桌面分区、控制中心、日历和下载叠放。
 
-[Unreleased]: https://github.com/fangears/Lume/compare/v0.19.1...main
+[Unreleased]: https://github.com/fangears/Lume/compare/v0.19.2...main
+[0.19.2]: https://github.com/fangears/Lume/releases/tag/v0.19.2
 [0.19.1]: https://github.com/fangears/Lume/releases/tag/v0.19.1
 [0.19.0]: https://github.com/fangears/Lume/releases/tag/v0.19.0
 [0.18.2]: https://github.com/fangears/Lume/releases/tag/v0.18.2

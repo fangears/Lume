@@ -2,7 +2,7 @@
 
 `Lume`（微光桌面）是基于 `Win32`（微软桌面原生接口）和 `C++20`（编程语言标准）的轻量桌面辅助工具。它帮助用户切换窗口、整理桌面、查看状态。用户可以逐项关闭这些功能，退出后应能继续使用原来的系统桌面。
 
-当前基线是 [0.19.1](CHANGELOG.md)。下表是开发计划，版本号表示目标，验收通过后才会列入更新日志。遇到问题请[提交复现步骤](https://github.com/fangears/Lume/issues/new/choose)，贡献代码前请看[贡献指南](CONTRIBUTING.md)。
+当前基线是 [0.19.2](CHANGELOG.md)。下表是开发计划，版本号表示目标，验收通过后才会列入更新日志。遇到问题请[提交复现步骤](https://github.com/fangears/Lume/issues/new/choose)，贡献代码前请看[贡献指南](CONTRIBUTING.md)。
 
 **English overview.** Lume is a native Windows desktop companion. The plan prioritizes reliable window switching and shell recovery, then compatibility, architecture and distribution. Target versions may change. See [Non-goals](#scope), [Milestones and tasks](#tasks), [Release cadence](#cadence) and [1.0 exit criteria](#exit).
 
