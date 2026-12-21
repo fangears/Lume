@@ -1,6 +1,6 @@
 # Code signing policy
 
-**The Lume 0.19.0 portable executable and installer are unsigned.** Check your file against the [0.19.0 checksums](https://github.com/fangears/Lume/releases/download/v0.19.0/SHA256SUMS.txt). These verify file integrity only. They do not identify the publisher. Both 0.11.0 downloads are also unsigned and have a [separate checksum list](https://github.com/fangears/Lume/releases/download/v0.11.0/SHA256SUMS.txt).
+**The Lume 0.19.1 portable executable and installer are unsigned.** Check your file against the [0.19.1 checksums](https://github.com/fangears/Lume/releases/download/v0.19.1/SHA256SUMS.txt). These verify file integrity only. They do not identify the publisher. Both 0.11.0 downloads are also unsigned and have a [separate checksum list](https://github.com/fangears/Lume/releases/download/v0.11.0/SHA256SUMS.txt).
 
 Lume has applied for free code signing from [SignPath.io](https://signpath.io/) with a certificate issued to the [SignPath Foundation](https://signpath.org/). The application is pending review. Each release will state its signing status.
 
@@ -18,6 +18,6 @@ Only Lume's own programs are in scope. Once signing is available, the signed des
 
 ## 中文说明
 
-**微光桌面 0.19.0 的快捷版和安装版均未签名。** [0.19.0 文件校验清单](https://github.com/fangears/Lume/releases/download/v0.19.0/SHA256SUMS.txt)可用于检查文件完整性，无法证明发布者身份。0.11.0 的两个版本同样未签名，请使用[该版本的校验清单](https://github.com/fangears/Lume/releases/download/v0.11.0/SHA256SUMS.txt)。
+**微光桌面 0.19.1 的快捷版和安装版均未签名。** [0.19.1 文件校验清单](https://github.com/fangears/Lume/releases/download/v0.19.1/SHA256SUMS.txt)可用于检查文件完整性，无法证明发布者身份。0.11.0 的两个版本同样未签名，请使用[该版本的校验清单](https://github.com/fangears/Lume/releases/download/v0.11.0/SHA256SUMS.txt)。
 
 项目已提交开源代码签名申请，正在等待审核。维护者 [fangears](https://github.com/fangears) 负责开发、审查外部贡献和逐次批准签名。签名前应核对公开源码、托管构建记录以及两个文件的产品名称与版本。发布页会注明各版本的签名状态。

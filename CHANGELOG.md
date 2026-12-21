@@ -4,10 +4,19 @@
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-21
+
 ### Added
 
 - 新增[路线图](ROADMAP.md)、[贡献指南](CONTRIBUTING.md)、[安全政策](SECURITY.md)、[行为准则](CODE_OF_CONDUCT.md)与问题、合并请求模板。
 - 构建脚本支持配置选择、按标签测试、警告视为错误、地址消毒器和跳过安装。自动检查治理文件与单元测试零跳过。
+- 落地本机诊断与自愈（M1-4）：按天滚动限量保留结构化日志、记录窗口决策与拒绝原因、未处理异常小型转储、断电外壳自愈与崩溃循环安全模式，并在「启动与更新」及 `--export-diagnostics` 提供一键导出脱敏诊断包（默认不含原始转储）。
+
+### Fixed
+
+- 修复第三方置顶悬浮工具栏（如飞书录屏结束条）被程序坞两侧透明热区 `Lume.DockEdge` 或刷新中的顶栏/底栏置顶层级遮挡导致无法点击的问题（M1-3）。
+- 收紧桌面点击判定与程序坞边缘防误触逻辑，并在台前调度与窗口枚举中排除工具浮窗、穿透层、完全透明辅助窗与系统遮蔽窗，防止前台应用误收（M1-1）。
+- 分离毛玻璃低清采样与 1∶1 原生分辨率转场底图，修正跨屏源矩形取整漂移并在虚拟桌面切换后自动刷新壁纸，消除切换时的壁纸模糊或跳变（M1-2）。
 
 ## [0.19.0] - 2026-12-18
 
@@ -154,7 +163,8 @@
 
 - 首次提交包含台前调度、程序坞、顶部状态栏、桌面分区、控制中心、日历和下载叠放。
 
-[Unreleased]: https://github.com/fangears/Lume/compare/v0.19.0...main
+[Unreleased]: https://github.com/fangears/Lume/compare/v0.19.1...main
+[0.19.1]: https://github.com/fangears/Lume/releases/tag/v0.19.1
 [0.19.0]: https://github.com/fangears/Lume/releases/tag/v0.19.0
 [0.18.2]: https://github.com/fangears/Lume/releases/tag/v0.18.2
 [0.18.1]: https://github.com/fangears/Lume/releases/tag/v0.18.1
