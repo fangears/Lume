@@ -291,7 +291,13 @@ struct WindowService::Enumeration {
 BOOL CALLBACK WindowService::Enumeration::Collect(HWND window, LPARAM data) {
     if (!IsWindowVisible(window)) return TRUE;
     const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    if (style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) return TRUE;
+    if (style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) return TRUE;
+    if (style & WS_EX_LAYERED) {
+        BYTE alpha = 255;
+        DWORD flags{};
+        if (GetLayeredWindowAttributes(window, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0)
+            return TRUE;
+    }
     if (!(style & WS_EX_APPWINDOW) && GetWindow(window, GW_OWNER)) return TRUE;
     DWORD pid{};
     const auto thread=GetWindowThreadProcessId(window,&pid);

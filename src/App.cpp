@@ -685,7 +685,12 @@ void CALLBACK App::OnEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG object,LONG 
     if (event==EVENT_SYSTEM_FOREGROUND) {
         ++owner->focuses_;
         const bool desktop=owner->windows_.IsDesktopForeground();
-        if (!desktop) owner->desktopTap_={};
+        if (!desktop) {
+            owner->desktopTap_={};
+            // 切回普通应用时消耗主键状态残留位，避免之后短暂失焦叠加鼠标移动误判为点击桌面。
+            (void)GetAsyncKeyState(VK_LBUTTON);
+            (void)GetAsyncKeyState(VK_RBUTTON);
+        }
         if (desktop && hwnd==GetForegroundWindow()) owner->RememberDesktopTap(time);
         if (desktop || owner->desktopFront_ || (owner->stage_.Enabled() && hwnd==GetForegroundWindow()))
             owner->QueueRefresh(true);
@@ -742,28 +747,34 @@ void App::QueueRefresh(bool immediate) {
 
 bool App::DesktopTap::Recent(DWORD now,DWORD eventTime,SHORT primary,bool other,
                              bool inputKnown,DWORD lastInput) {
-    if (other || now-eventTime>180) return false;
+    if (other || now-eventTime>120) return false;
     if (primary&0x8000) return true;
-    // 极短点击可能先松手再收到外壳通知。容许输入时钟略早，并支持系统计时回绕。
-    return (primary&1) && inputKnown && (lastInput-eventTime<=90 || eventTime-lastInput<=16);
+    // 极短点击可能先松手再收到外壳通知。收紧松手后的时钟窗口，避免后续鼠标掠过误判。
+    return (primary&1) && inputKnown && (lastInput-eventTime<=45 || eventTime-lastInput<=16);
 }
 
 void App::RememberDesktopTap(DWORD eventTime) {
-    // 只在外壳获得前台或鼠标捕获时查询一次。菜单、键盘切换和程序失焦不构成桌面点击。
+    // 只在外壳获得前台或鼠标捕获时查询一次。菜单、键盘切换、修饰键操作和程序失焦不构成桌面点击。
     if (!stage_.Enabled() || !model_.parkOnDesktop || switchingSpace_ || menuOpen_ || drag_.source || mission_.Active() || closing_) return;
     const bool swapped=GetSystemMetrics(SM_SWAPBUTTON)!=0;
     const auto button=GetAsyncKeyState(swapped?VK_RBUTTON:VK_LBUTTON);
     const bool other=(GetAsyncKeyState(swapped?VK_LBUTTON:VK_RBUTTON)&0x8000) ||
-                     (GetAsyncKeyState(VK_LWIN)&0x8000) || (GetAsyncKeyState(VK_RWIN)&0x8000);
+                     (GetAsyncKeyState(VK_MBUTTON)&0x8000) ||
+                     (GetAsyncKeyState(VK_LWIN)&0x8000) || (GetAsyncKeyState(VK_RWIN)&0x8000) ||
+                     (GetAsyncKeyState(VK_MENU)&0x8000) || (GetAsyncKeyState(VK_CONTROL)&0x8000) ||
+                     (GetAsyncKeyState(VK_ESCAPE)&0x8000);
     LASTINPUTINFO input{sizeof(input)};
     const bool known=!(button&0x8000) && (button&1) && GetLastInputInfo(&input);
     if (!DesktopTap::Recent(GetTickCount(),eventTime,button,other,known,input.dwTime)) return;
     POINT point{};
     if (!GetCursorPos(&point)) return;
+    // 指针位于程序坞底栏或顶栏预留区时，不得当作空白桌面点击收起前台。
+    if ((!IsRectEmpty(&dockBounds_) && PtInRect(&dockBounds_,point)) ||
+        (!IsRectEmpty(&menuBounds_) && PtInRect(&menuBounds_,point))) return;
     const auto screen=WindowService::DesktopPoint(point);
     const auto shell=GetForegroundWindow();
     if (!screen || !windows_.IsDesktopForeground(shell)) return;
-    desktopTap_={shell,screen,eventTime};
+    desktopTap_={shell,screen,eventTime,point,true};
     QueueRefresh(true);
 }
 
@@ -847,8 +858,14 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     const bool nowDesktop=keepDesktop || shellFocused;
     const auto click=desktopTap_;
     desktopTap_={};
-    const auto clicked=shellFocused && stage_.Enabled() && model_.parkOnDesktop && !switchingSpace_ && !active_
+    auto clicked=shellFocused && stage_.Enabled() && model_.parkOnDesktop && !switchingSpace_ && !active_
         ? click.Match(fg,GetTickCount()) : nullptr;
+    if (clicked && click.hasPoint) {
+        POINT nowPoint{};
+        if (!GetCursorPos(&nowPoint) || !DesktopTap::Steady(click.point,nowPoint) ||
+            WindowService::DesktopPoint(nowPoint)!=clicked)
+            clicked=nullptr;
+    }
     const bool nativeFull=windows_.IsFullScreen();
     const auto current=fg?MonitorFromWindow(fg,MONITOR_DEFAULTTONULL):nullptr;
     const auto side=bars_.Side(current);
@@ -1747,8 +1764,25 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             dockBackgroundPressed_=s.pointer.pressed<0 &&
                 s.layout.viewport.contains(MulDiv(GET_X_LPARAM(l),96,dpi),MulDiv(GET_Y_LPARAM(l),96,dpi));
         }
+        if (s.view==View::DockEdge) {
+            dockEdgePressed_=s.pointer.pressed>=0;
+            dockEdgePress_={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+        }
         return 0;
     case WM_LBUTTONUP: {
+        if (s.view==View::DockEdge) {
+            const bool pressed=dockEdgePressed_;
+            const POINT down=dockEdgePress_;
+            dockEdgePressed_=false;
+            const POINT up{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+            const int dx=std::max(4,GetSystemMetrics(SM_CXDRAG));
+            const int dy=std::max(4,GetSystemMetrics(SM_CYDRAG));
+            if (!pressed || std::abs(up.x-down.x)>dx || std::abs(up.y-down.y)>dy) {
+                s.pointer.pressed=-1;
+                if (GetCapture()==s.hwnd) ReleaseCapture();
+                return 0;
+            }
+        }
         if (s.view==View::Dock && dockBackgroundPressed_) {
             dockBackgroundPressed_=false;
             const POINT p{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
@@ -1792,6 +1826,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (message==WM_CAPTURECHANGED && reinterpret_cast<HWND>(l)==s.hwnd) return 0;
         if (rightPress_.surface==&s) rightPress_={};
         if (s.view==View::Dock) dockBackgroundPressed_=false;
+        if (s.view==View::DockEdge) {dockEdgePressed_=false;s.pointer.pressed=-1;}
         if (drag_.source==&s) EndDrag(true);
         if (TraySurface(s.view)) {
             lastTrayId_=0;

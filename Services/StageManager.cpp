@@ -3,6 +3,7 @@
 #include "Dpi.h"
 #include "SnapLayout.h"
 
+#include <dwmapi.h>
 #include <shobjidl.h>
 #include <shellscalingapi.h>
 #include <wrl/client.h>
@@ -103,10 +104,25 @@ bool Ordinary(HWND window,bool allowTopmostLead=false) {
     const auto style = GetWindowLongPtrW(window, GWL_STYLE);
     const auto extra = GetWindowLongPtrW(window, GWL_EXSTYLE);
     if (!(style & WS_MINIMIZEBOX) || (style & (WS_CHILD | WS_DISABLED)) ||
-        (extra & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_DLGMODALFRAME)) ||
+        (extra & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_DLGMODALFRAME | WS_EX_TRANSPARENT)) ||
         ((extra & WS_EX_TOPMOST) && (!allowTopmostLead || !(style & (WS_THICKFRAME | WS_CAPTION)))) ||
         GetWindow(window, GW_OWNER) || !IsWindowVisible(window) || IsHungAppWindow(window))
         return false;
+    // 无标题栏且无缩放边框的纯弹出条（如录屏工具栏、轻浮窗）未声明应用窗时不参与台前调度。
+    if ((style & WS_POPUP) && !(style & (WS_CAPTION | WS_THICKFRAME)) && !(extra & WS_EX_APPWINDOW))
+        return false;
+    // 完全透明的分层辅助窗对用户不可见，不能触发切走当前前台应用。
+    if (extra & WS_EX_LAYERED) {
+        BYTE alpha = 255;
+        DWORD flags{};
+        if (GetLayeredWindowAttributes(window, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0)
+            return false;
+    }
+    // 排除系统或应用遮蔽的不可见窗（最小化 UWP 窗口的壳层遮蔽允许保留用于还原）。
+    DWORD cloaked{};
+    if (SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked) {
+        if (!IsIconic(window) || cloaked != DWM_CLOAKED_SHELL) return false;
+    }
     HWND popup = GetLastActivePopup(window);
     if (popup && popup != window && IsWindowVisible(popup)) return false;
     wchar_t name[128];

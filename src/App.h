@@ -102,12 +102,19 @@ private:
         HWND shell{};
         HMONITOR screen{};
         DWORD time{};
+        POINT point{};
+        bool hasPoint{};
         static bool Recent(DWORD now,DWORD eventTime,SHORT primary,bool other,
                            bool inputKnown,DWORD lastInput);
+        static bool Steady(POINT pressed,POINT current,int maxDrift=12) {
+            return std::abs(current.x-pressed.x)<=maxDrift && std::abs(current.y-pressed.y)<=maxDrift;
+        }
         HMONITOR Match(HWND foreground,DWORD now) const {
             return shell && foreground==shell && now-time<=250?screen:nullptr;
         }
     } desktopTap_;
+    POINT dockEdgePress_{};
+    bool dockEdgePressed_{};
     unsigned desktopTaps_{},desktopParks_{};
     StageManager::DesktopResults parkResults_;
     HWND tip_{};

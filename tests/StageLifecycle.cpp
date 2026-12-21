@@ -923,6 +923,73 @@ void settingsLifecycle(std::wstring& name) {
     require(!windows.items[0].stageParked && windows.items[2].stageParked);
     stage.SetEnabled(false);
     windows.check(0b111);
+    sameProcess=false;
+}
+
+void floatingAndHiddenExcluded() {
+    sameProcess=false;
+    remote=nullptr;
+    Windows windows;
+    const auto editor=windows.add(L"editor.exe",32,52);
+    const auto viewer=windows.add(L"viewer.exe",380,52);
+    auto addCustom=[&](const wchar_t* name,DWORD exStyle,DWORD style,int x,int y,int w,int h) {
+        auto hwnd=CreateWindowExW(exStyle,L"STATIC",name,style,x,y,w,h,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        require(hwnd!=nullptr);
+        ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+        auto& item=windows.items.emplace_back();
+        item.handle=hwnd;
+        item.exePath=name;
+        item.monitor=MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST);
+        item.threadId=GetWindowThreadProcessId(hwnd,&item.processId);
+        return hwnd;
+    };
+    // 1. 无标题无边框的悬浮录屏条（带 WS_MINIMIZEBOX 但未声明应用窗）
+    const auto recorderBar=addCustom(L"recorder.exe",0,WS_POPUP|WS_MINIMIZEBOX,520,420,180,44);
+    // 2. 穿透透明覆盖层（如录屏选区框）
+    const auto overlay=addCustom(L"overlay.exe",WS_EX_LAYERED|WS_EX_TRANSPARENT,WS_OVERLAPPEDWINDOW,40,40,300,200);
+    require(SetLayeredWindowAttributes(overlay,0,255,LWA_ALPHA)!=FALSE);
+    // 3. 完全透明的分层辅助窗（alpha == 0）
+    const auto invisible=addCustom(L"helper.exe",WS_EX_LAYERED,WS_OVERLAPPEDWINDOW,80,80,260,180);
+    require(SetLayeredWindowAttributes(invisible,0,0,LWA_ALPHA)!=FALSE);
+    // 4. DWM 遮蔽窗
+    const auto cloaked=addCustom(L"cloaked.exe",0,WS_OVERLAPPEDWINDOW,120,120,260,180);
+    const BOOL cloak=TRUE;
+    const bool cloakSupported=SUCCEEDED(DwmSetWindowAttribute(cloaked,DWMWA_CLOAK,&cloak,sizeof(cloak)));
+
+    StageManager stage;
+    stage.SetEnabled(true);
+    focus=editor;
+    windows.refresh(stage);
+    stage.Focus(windows.items,focus,desktop,foreground);
+    // viewer 应被收起，4 个辅助/浮窗不参与台前调度也不应被误收起。
+    windows.check(0b111101);
+
+    // 当录屏条、透明覆盖层、全透明辅助窗或遮蔽窗短暂获得焦点时，前台 editor 必须保留在台前！
+    for (HWND transient:{recorderBar,overlay,invisible,cloaked}) {
+        if (transient==cloaked && !cloakSupported) continue;
+        focus=transient;
+        windows.refresh(stage);
+        stage.Focus(windows.items,focus,desktop,foreground);
+        windows.check(0b111101);
+        require(!IsIconic(editor));
+    }
+
+    // 切回正常应用 viewer 时，editor 正常收起；主动点击桌面 ParkDesktop 仍可收起 viewer。
+    ShowWindow(viewer,SW_SHOWNOACTIVATE);
+    focus=viewer;
+    windows.refresh(stage);
+    stage.Focus(windows.items,focus,desktop,foreground);
+    windows.check(0b111110);
+
+    HWND fakeDesktop=CreateWindowExW(0,L"STATIC",L"Desktop",WS_POPUP,0,0,10,10,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    require(fakeDesktop!=nullptr);
+    focus=fakeDesktop;
+    windows.refresh(stage);
+    StageManager::DesktopResults results;
+    require(stage.ParkDesktop(windows.items,windows.items[1].monitor,desktop,fakeDesktop,foreground,&results));
+    windows.check(0b111100);
+    DestroyWindow(fakeDesktop);
+    stage.SetEnabled(false);
 }
 }
 int main(int argc,char** argv) {
@@ -935,7 +1002,7 @@ int main(int argc,char** argv) {
     try {
         fixture::staleBrowserSnapshot();fixture::browserWindows();fixture::stalledPair();fixture::splitAfterClose();
         fixture::run();fixture::startupMinimized();fixture::systemCommands();fixture::traySwitch();fixture::rapidFolders();
-        fixture::snapGroups();fixture::pendingSnap();fixture::settingsLifecycle(name);
+        fixture::snapGroups();fixture::pendingSnap();fixture::settingsLifecycle(name);fixture::floatingAndHiddenExcluded();
     }
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}
     SetThreadDesktop(previous);

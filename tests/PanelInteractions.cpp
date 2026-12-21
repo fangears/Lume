@@ -888,7 +888,12 @@ struct PanelTest {
         expect(!Tap::Recent(245,230,held,true,true,240));
         expect(!Tap::Recent(245,230,1,false,false,240));
         expect(!Tap::Recent(245,230,1,false,true,113));
+        expect(!Tap::Recent(245,230,1,false,true,290));
+        expect(!Tap::Recent(380,230,held,false,false,0));
         expect(!Tap::Recent(445,230,held,false,false,0));
+        expect(Tap::Steady({100,200},{108,206}));
+        expect(!Tap::Steady({100,200},{130,200}));
+        expect(!Tap::Steady({100,200},{100,220}));
         const Tap pending{app.board_.hwnd,MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY),230};
         expect(pending.screen && pending.Match(app.board_.hwnd,246)==pending.screen);
         expect(!pending.Match(app.board_.hwnd,498) && !pending.Match(bar.hwnd,246));
