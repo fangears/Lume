@@ -1,11 +1,20 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [switch]$SkipTests,
     [switch]$KeepBuild,
     [switch]$Package,
-    [string]$MakeNsis
+    [string]$MakeNsis,
+    [ValidateSet('Release', 'Debug')][string]$Config = 'Release',
+    [switch]$WarningsAsErrors,
+    [switch]$Asan,
+    [string]$TestLabel,
+    [switch]$NoInstall
 )
 $ErrorActionPreference = 'Stop'
+if ($SkipTests -and $TestLabel) { throw '-TestLabel cannot be combined with -SkipTests.' }
+if ($Package -and ($Asan -or $Config -ne 'Release' -or $NoInstall)) {
+    throw '-Package requires a normal Release build without -Asan or -NoInstall.'
+}
 $root = $PSScriptRoot
 $cmake = (Get-Command cmake.exe -ErrorAction Ignore).Source
 if (!$cmake) {
@@ -19,18 +28,24 @@ $dist = [IO.Directory]::CreateDirectory((Join-Path $root 'dist')).FullName
 $build = if ($KeepBuild) { Join-Path $root 'build' } else { Join-Path $root 'build-temp' }
 $marker = Join-Path $build '.lume-build'
 
-function Invoke-LumeBuildStep([string]$Label, [string]$Tool, [string[]]$Arguments) {
+# Use ASCII literals so Windows PowerShell 5.1 can read this UTF-8 file without a BOM.
+function Invoke-LumeBuildStep([string]$Label, [string]$Tool, [string[]]$Arguments, [switch]$RequireUnit) {
     Write-Host $Label
     $log = & $Tool @Arguments
     if ($LASTEXITCODE) {
         $log | Out-Host
-        throw "构建中止，$Label"
+        throw "Build failed during $Label"
     }
-    $log | Select-String -Pattern 'warning [A-Z]+\d+|警告 [A-Z]+\d+|tests passed' | Out-Host
+    if ($RequireUnit -and ($log -match '\*\*\*(Skipped|Not Run)|\((Skipped|Disabled)\)\s*$' -or
+            !($log -match '100% tests passed, 0 tests failed out of [1-9]\d*'))) {
+        $log | Out-Host
+        throw 'Expected at least one unit test and no skipped or disabled tests.'
+    }
+    $log | Select-String -Pattern 'warning [A-Z]+\d+|\u8B66\u544A [A-Z]+\d+|tests passed|\*\*\*(Skipped|Not Run)' | Out-Host
 }
 
 function Clear-LumeIntermediate {
-    # 只处理脚本自己的临时目录。保留手动构建、调试目录和任何未标记的同名目录。
+    # Only clean a verified temporary build owned by this script.
     if ($KeepBuild -or !(Test-Path -LiteralPath $build)) { return }
     $path = (Resolve-Path -LiteralPath $build).ProviderPath
     if ($path -ne (Join-Path $root 'build-temp') -or
@@ -38,12 +53,12 @@ function Clear-LumeIntermediate {
         !(Test-Path -LiteralPath $marker -PathType Leaf) -or
         [IO.File]::ReadAllText($marker) -ne $root -or
         (Get-ChildItem -LiteralPath $path -Attributes ReparsePoint -Force -Recurse | Select-Object -First 1)) {
-        throw "无法确认临时目录的归属，保留原文件 $path"
+        throw "Cannot verify ownership of the temporary directory. Preserving $path"
     }
     Remove-Item -LiteralPath $path -Recurse -Force
 }
 
-# 锁随进程退出释放，防止同时运行的脚本清理对方的文件。
+# Release the lock on exit so concurrent builds cannot clean each other up.
 $lock = [IO.FileStream]::new((Join-Path $dist '.lume-build.lock'), [IO.FileMode]::CreateNew,
     [IO.FileAccess]::Write, [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
 try {
@@ -54,15 +69,22 @@ try {
     }
     try {
         $testing = if ($SkipTests) { 'OFF' } else { 'ON' }
-        Invoke-LumeBuildStep '配置工程' $cmake @('-S', $root, '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64', "-DBUILD_TESTING=$testing")
-        Invoke-LumeBuildStep '编译微光桌面' $cmake @('--build', $build, '--config', 'Release', '--parallel', '3')
+        $wx = if ($WarningsAsErrors) { 'ON' } else { 'OFF' }
+        $sanitize = if ($Asan) { 'ON' } else { 'OFF' }
+        Invoke-LumeBuildStep 'Configure project' $cmake @(
+            '-S', $root, '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
+            "-DBUILD_TESTING=$testing", "-DLUME_WARNINGS_AS_ERRORS=$wx", "-DLUME_ENABLE_ASAN=$sanitize"
+        )
+        Invoke-LumeBuildStep "Build Lume ($Config)" $cmake @('--build', $build, '--config', $Config, '--parallel', '3')
         if (!$SkipTests) {
-            Invoke-LumeBuildStep '运行测试' $ctest @('--test-dir', $build, '-C', 'Release', '--output-on-failure')
+            $testArgs = @('--test-dir', $build, '-C', $Config, '--output-on-failure')
+            if ($TestLabel) { $testArgs += @('-L', $TestLabel, '--no-tests=error') }
+            Invoke-LumeBuildStep 'Run tests' $ctest $testArgs -RequireUnit:($TestLabel -eq 'unit')
         }
         if ($Package) {
             & "$root\tools\Package.ps1" -PayloadPath "$build\Release\Lume.exe" -MakeNsis $MakeNsis -Verify
-        } else {
-            Invoke-LumeBuildStep '更新主程序' $cmake @('--install', $build, '--config', 'Release', '--prefix', $dist)
+        } elseif (!$NoInstall) {
+            Invoke-LumeBuildStep 'Install executable' $cmake @('--install', $build, '--config', $Config, '--prefix', $dist)
             Write-Host "$dist\Lume.exe"
         }
     } finally { Clear-LumeIntermediate }

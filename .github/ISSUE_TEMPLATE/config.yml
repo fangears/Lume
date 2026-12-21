@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 私密报告安全漏洞
+    url: https://github.com/fangears/Lume/blob/main/SECURITY.md
+    about: 请先阅读安全政策，避免在公开问题中披露漏洞细节。
+  - name: 架构与使用文档
+    url: https://github.com/fangears/Lume/blob/main/docs/architecture.md
+    about: 查看各模块行为、配置、兼容性和构建方法。
+  - name: 桌面恢复指南
+    url: https://github.com/fangears/Lume/blob/main/docs/desktop-0.13.md
+    about: 查看 0.13 系列的系统任务栏、桌面图标与工作区恢复说明。

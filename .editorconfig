@@ -1,0 +1,20 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.{c,cc,cpp,cxx,h,hh,hpp,hxx,inl,ps1,psm1,psd1,nsi,nsh,rc,rc2}]
+indent_size = 4
+
+[*.{yml,yaml,json,cmake}]
+indent_size = 2
+
+[CMakeLists.txt]
+indent_size = 2

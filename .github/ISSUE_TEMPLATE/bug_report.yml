@@ -1,0 +1,91 @@
+name: 报告故障
+description: 帮助复现崩溃、显示异常或桌面交互问题。
+title: "[故障] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        若涉及安全漏洞，请改用[私密报告流程](https://github.com/fangears/Lume/blob/main/SECURITY.md)。公开提交前请遮盖用户名、文件路径、窗口标题和通知。
+  - type: input
+    id: version
+    attributes:
+      label: 微光桌面版本
+      description: 在「设置 → 启动与更新」查看。自行编译请附提交编号。
+      placeholder: 例如 0.19.0
+    validations:
+      required: true
+  - type: dropdown
+    id: edition
+    attributes:
+      label: 发行形式
+      options:
+        - 快捷版（便携版）
+        - 安装版
+        - 自行编译
+        - 不确定
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows（微软桌面操作系统）版本与内部版本号
+      description: 运行 winver（系统版本查看器），只抄录版本信息。
+      placeholder: 例如 Windows 11 24H2，26100.x
+    validations:
+      required: true
+  - type: textarea
+    id: displays
+    attributes:
+      label: 显示器布局
+      description: 逐屏填写分辨率、缩放、横竖屏、主副屏与相对位置，并标明出问题的屏幕。
+      placeholder: 主屏 2560×1440，125% 横屏。左侧副屏 1080×1920，100% 竖屏，问题出在副屏。
+    validations:
+      required: true
+  - type: checkboxes
+    id: modules
+    attributes:
+      label: 当时启用的功能（可多选）
+      options:
+        - label: 程序坞
+        - label: 顶部状态栏
+        - label: 隐藏系统任务栏
+        - label: 台前调度
+        - label: 侧栏预留空间
+        - label: 桌面分区
+        - label: 调度中心或触控板手势
+        - label: 本机智能体
+  - type: input
+    id: apps
+    attributes:
+      label: 涉及的第三方应用
+      description: 请注明应用名称、版本、是否置顶或以管理员身份运行。无关可填「无」。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤与出现频率
+      placeholder: |
+        1. 开启台前调度，在主屏打开两个应用。
+        2. 启动录屏，将控制条放在右下角，点击关闭。
+        3. 重复 5 次，有 3 次无法关闭。
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 如有恢复操作，请说明退出微光后系统桌面是否恢复。
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 诊断输出、日志或截图（可选）
+      description: 可粘贴脱敏后的输出或拖入附件。请勿上传原始内存转储、私人桌面清单或完整配置。

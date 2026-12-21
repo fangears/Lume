@@ -10,6 +10,37 @@ permissions:
   contents: read
 
 jobs:
+  governance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check community files and parse GitHub YAML
+        run: |
+          python3 -m venv "$RUNNER_TEMP/governance"
+          "$RUNNER_TEMP/governance/bin/python" -m pip install --only-binary=:all: PyYAML==6.0.3
+          "$RUNNER_TEMP/governance/bin/python" - <<'PY'
+          from pathlib import Path
+          import yaml
+
+          for name in (
+              "ROADMAP.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
+              "CODE_OF_CONDUCT.md", ".editorconfig", ".github/PULL_REQUEST_TEMPLATE.md",
+              ".github/ISSUE_TEMPLATE/bug_report.yml", ".github/ISSUE_TEMPLATE/feature_request.yml",
+              ".github/ISSUE_TEMPLATE/config.yml", ".github/dependabot.yml",
+          ):
+              if not Path(name).read_text(encoding="utf-8").strip():
+                  raise SystemExit(f"Empty file: {name}")
+          for path in Path(".github").rglob("*"):
+              if path.suffix.lower() in {".yaml", ".yml"}:
+                  print(f"Checking {path}")
+                  if not isinstance(yaml.safe_load(path.read_text(encoding="utf-8")), dict):
+                      raise SystemExit(f"Expected a YAML mapping: {path}")
+          PY
+
   test:
     if: github.event_name != 'workflow_dispatch'
     runs-on: windows-2022
@@ -19,9 +50,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build and run unit tests
+      - name: Build Release with warnings as errors and run all tests
         shell: pwsh
-        run: ./build.ps1
+        run: ./build.ps1 -KeepBuild -WarningsAsErrors -NoInstall
+      - name: Require a non-empty unit suite with no skips
+        shell: pwsh
+        run: ./build.ps1 -KeepBuild -WarningsAsErrors -TestLabel unit -NoInstall
+
+  asan-unit:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Debug unit tests with AddressSanitizer
+        shell: pwsh
+        run: ./build.ps1 -Config Debug -Asan -TestLabel unit -NoInstall
 
   package:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'fangears/Lume' && github.ref == 'refs/heads/main'

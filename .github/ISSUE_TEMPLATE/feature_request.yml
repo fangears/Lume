@@ -1,0 +1,30 @@
+name: 功能建议
+description: 说明遇到的困难、期望行为和验收方法。
+title: "[建议] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与困难
+      description: 你想完成什么？目前需要哪些步骤？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议与验收方式
+      description: 期望怎样操作、看到什么结果？如对应路线图，请附任务编号。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案与兼容性
+      description: 可以说明现有变通方法，以及对多屏、快捷键、隐私或退出恢复的影响。
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: 范围确认
+      options:
+        - label: 我已阅读[路线图](https://github.com/fangears/Lume/blob/main/ROADMAP.md)，确认建议符合范围边界，无需注入系统外壳、永久修改系统文件、账号、遥测、云端收集或重型运行时。
+          required: true

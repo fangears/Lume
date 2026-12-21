@@ -64,4 +64,6 @@ Lume uses C++ and Win32 with live previews from the Windows Desktop Window Manag
 
 [Stage Manager and dock animations (Chinese)](docs/animations.md) · [Performance measurements for 0.5.0 (Chinese)](docs/performance.md) · [Build and test instructions (Chinese)](docs/architecture.md#构建和打包) · [Report an issue](https://github.com/fangears/Lume/issues)
 
+[Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
 [Code signing policy](docs/code-signing.md) · [Privacy](docs/privacy.md) · © 2026 fangears · [Apache-2.0](LICENSE)
