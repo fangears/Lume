@@ -66,15 +66,19 @@ void App::Position(Surface& s,Layout layout,bool force) {
     if ((resize || !visible || force) && s.view!=View::MenuBar) s.Clip(w,h,dpi);
     if (!EqualRect(&r,&old) || !visible || force) {
         HWND after=HWND_TOPMOST;
+        UINT flags=SWP_NOACTIVATE|SWP_SHOWWINDOW;
         // 系统的“显示桌面”会把壁纸层临时抬到普通窗口上方。
         // 此时让分区浮在壁纸上，应用重新获得焦点后再放回桌面底层。
         if (s.view==View::Zone && !active_ && !zonesFront_) {
             if (GetWindowLongPtrW(s.hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST)
                 SetWindowPos(s.hwnd,HWND_NOTOPMOST,0,0,0,0,SWP_NOACTIVATE|SWP_NOMOVE|SWP_NOSIZE);
             after=drag_.source==&s?HWND_TOP:HWND_BOTTOM;
+        } else if (s.view==View::MenuBar && visible && (GetWindowLongPtrW(s.hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST)) {
+            // 已显示且已置顶的状态栏在托盘/时间刷新时保持现有置顶次序，不抢占其他置顶悬浮工具栏之上。
+            flags|=SWP_NOZORDER|SWP_NOOWNERZORDER;
         }
         if (IsIconic(s.hwnd)) ShowWindow(s.hwnd,SW_SHOWNOACTIVATE);
-        SetWindowPos(s.hwnd,after,r.left,r.top,w,h,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+        SetWindowPos(s.hwnd,after,r.left,r.top,w,h,flags);
     }
     if (s.view==View::MenuBar) {
         if ((!same || force || !visible || !EqualRect(&r,&old)) && !PresentStatus())

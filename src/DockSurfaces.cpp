@@ -229,7 +229,8 @@ void App::PlaceDock(Surface& s,Layout layout,bool force) {
     s.layout=std::move(layout);
     PresentDock(s);
     if (!model_.showDock) return;
-    if ((!visible || force) && (!SetWindowPos(s.hwnd,HWND_TOPMOST,0,0,0,0,
+    const bool needTop=!visible || !(GetWindowLongPtrW(s.hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST);
+    if (needTop && (!SetWindowPos(s.hwnd,HWND_TOPMOST,0,0,0,0,
             SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW) || !IsWindowVisible(s.hwnd))) {
         FailDock();
         return;
@@ -263,7 +264,8 @@ void App::DockEdges(bool show) {
         if (GetWindowRect(s.hwnd,&old) && EqualRect(&old,&next) && IsWindowVisible(s.hwnd)) return;
         s.pointer.pressed=-1;
         s.layout.buttons={Button{{0,0,right-left,int(bar.bottom-bar.top)},Action::ShowDesktop}};
-        SetWindowPos(s.hwnd,dock_.hwnd,left,bar.top,right-left,bar.bottom-bar.top,
+        // 两侧空白热区保持在非置顶底层，避免透明窗口覆盖右下角/左下角的置顶悬浮工具栏（如录屏条、画中画）或普通窗口。
+        SetWindowPos(s.hwnd,HWND_BOTTOM,left,bar.top,right-left,bar.bottom-bar.top,
                      SWP_NOACTIVATE|SWP_SHOWWINDOW|SWP_NOOWNERZORDER);
     };
     place(leftEdge_,bar.left,std::min<int>(bar.right,start));

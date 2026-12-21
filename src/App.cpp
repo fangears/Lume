@@ -58,6 +58,7 @@ bool App::Create(Surface& s,LPCWSTR name,LPCWSTR title) {
     // 桌面管理栏也属于工具层。只有显式打开的设置窗口使用独立应用样式。
     DWORD ex=s.view==View::Board?WS_EX_TOPMOST|WS_EX_TOOLWINDOW:WS_EX_TOOLWINDOW;
     if (s.view==View::Control || s.view==View::Calendar || s.view==View::Downloads || s.view==View::TrayPanel) ex|=WS_EX_TOPMOST;
+    else if (s.view==View::DockEdge) ex|=WS_EX_NOACTIVATE;
     else if (s.view!=View::Board && s.view!=View::Zone) ex|=WS_EX_TOPMOST|WS_EX_NOACTIVATE;
     const bool glass=s.view==View::Dock || s.view==View::DockEdge || TraySurface(s.view) || s.view==View::Zone ||
                      s.view==View::Control || s.view==View::Calendar || s.view==View::Downloads;
@@ -2029,6 +2030,12 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         if (s.view==View::Rail) RailTimer(s,w);
         else Timer(w);
         return 0;
+    case WM_WINDOWPOSCHANGING:
+        if (s.view==View::DockEdge && l) {
+            auto* pos=reinterpret_cast<WINDOWPOS*>(l);
+            if (!(pos->flags&SWP_NOZORDER)) pos->hwndInsertAfter=HWND_BOTTOM;
+        }
+        break;
     case WM_WINDOWPOSCHANGED:
         if (&s==&dock_ && l && (reinterpret_cast<WINDOWPOS*>(l)->flags&SWP_HIDEWINDOW)) {
             dockThumbnails_.Clear();

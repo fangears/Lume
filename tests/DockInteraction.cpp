@@ -855,6 +855,7 @@ struct PanelTest {
             if (part==&dock) continue;
             verify(r.top==app.dockBounds_.top && r.bottom==app.dockBounds_.bottom);
             verify(part->layout.buttons[0].action==Action::ShowDesktop);
+            verify(!(GetWindowLongPtrW(part->hwnd,GWL_EXSTYLE)&WS_EX_TOPMOST));
             BYTE alpha{};
             app.SetHot(*part,0);
             verify(GetLayeredWindowAttributes(part->hwnd,nullptr,&alpha,nullptr) && alpha==1);
@@ -914,6 +915,57 @@ struct PanelTest {
         app.SetBarRunning(false,false);
         app.SetBarRunning(true,false);
         verify(app.statusLocation_==App::StatusLocation::Hidden && !m.HasStatus() && !IsWindowVisible(bar.hwnd));
+    }
+    void floatingToolbar() {
+        setup(96);
+        RECT rightEdge{},leftEdge{};
+        verify(GetWindowRect(app.rightEdge_.hwnd,&rightEdge) && GetWindowRect(app.leftEdge_.hwnd,&leftEdge));
+        verify(rightEdge.right-rightEdge.left>=40 && leftEdge.right-leftEdge.left>=40);
+        // 模拟飞书录屏悬浮条（右下角置顶工具栏）和拖入底栏空白区的普通窗口。
+        const int barW=std::min<int>(32,int(rightEdge.right-rightEdge.left)/2);
+        const int barH=std::max<int>(16,int(rightEdge.bottom-rightEdge.top)-8);
+        HWND recorder=CreateWindowExW(WS_EX_TOPMOST|WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"Recorder",
+            WS_POPUP|WS_VISIBLE|SS_NOTIFY,rightEdge.right-barW,rightEdge.top+4,barW,barH,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        HWND normal=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,L"STATIC",L"Normal",
+            WS_POPUP|WS_VISIBLE|SS_NOTIFY,leftEdge.left+4,leftEdge.top+4,24,barH,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        verify(recorder && normal);
+        auto cleanup=[&]{DestroyWindow(normal);DestroyWindow(recorder);};
+        try {
+            // 强制刷新程序坞布局和两侧热区后，置顶录屏条与普通窗口仍必须优先命中，不能被透明热区遮挡。
+            app.PlaceDock(dock,m.Dock(),true);
+            app.DockEdges(true);
+            const POINT onRecorder{rightEdge.right-barW/2,rightEdge.top+4+barH/2};
+            const POINT onEmptyRight{rightEdge.left+4,rightEdge.top+4+barH/2};
+            const POINT onNormal{leftEdge.left+16,leftEdge.top+4+barH/2};
+            verify(WindowFromPoint(onRecorder)==recorder);
+            verify(WindowFromPoint(onEmptyRight)==app.rightEdge_.hwnd);
+            verify(WindowFromPoint(onNormal)==normal);
+            // 已置顶的程序坞和状态栏在强制刷新时不应把自身重新抬到其他置顶悬浮条之上。
+            RECT dockRect{};
+            verify(GetWindowRect(dock.hwnd,&dockRect));
+            verify(SetWindowPos(recorder,HWND_TOPMOST,dockRect.left+16,dockRect.top+8,32,24,SWP_NOACTIVATE|SWP_SHOWWINDOW));
+            app.PlaceDock(dock,m.Dock(),true);
+            const POINT overDock{dockRect.left+32,dockRect.top+20};
+            verify(WindowFromPoint(overDock)==recorder);
+
+            auto& bar=app.bar_;
+            m.dockBottom=480;
+            m.height=412;
+            app.work_.bottom=app.dockBounds_.top;
+            m.barHeight=0;
+            app.SetBarRunning(false,false);
+            app.Render(true);
+            RECT statusRect{};
+            verify(IsWindowVisible(bar.hwnd) && GetWindowRect(bar.hwnd,&statusRect));
+            verify(SetWindowPos(recorder,HWND_TOPMOST,statusRect.left+8,statusRect.top+4,24,24,SWP_NOACTIVATE|SWP_SHOWWINDOW));
+            app.Position(bar,m.MenuBar(),true);
+            const POINT overStatus{statusRect.left+20,statusRect.top+16};
+            verify(WindowFromPoint(overStatus)==recorder);
+        } catch (...) {
+            cleanup();
+            throw;
+        }
+        cleanup();
     }
     void missionButton() {
         setup(120);
@@ -1596,6 +1648,7 @@ int wmain(int argc,wchar_t** argv) {
             for (int dpi:{96,120,144,192}) PanelTest{}.minimizedTiles(dpi);
             std::puts("dock: five minimized windows, zoom, hit testing, clipping, paging and cleanup at four scales");
             for (int dpi:{96,120,144,192}) PanelTest{}.statusArea(dpi);
+            PanelTest{}.floatingToolbar();
             PanelTest{}.missionButton();
             checkMonitorFocus();
             PanelTest{}.screenEdges();
