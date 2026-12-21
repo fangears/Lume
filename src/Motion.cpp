@@ -271,20 +271,51 @@ void Transition::Uncover() {
     wallpaper_=nullptr;
     mapSize_={};
     covered_={};
+    coveredSource_={};
+}
+
+RECT Transition::SourceRect(RECT screen,SIZE mapSize,RECT area) {
+    const LONG sw=width(screen),sh=height(screen);
+    if (sw<=0 || sh<=0 || mapSize.cx<=0 || mapSize.cy<=0) return {};
+    RECT clamped{};
+    if (!IntersectRect(&clamped,&area,&screen)) return {};
+    // 1:1 原生分辨率转场底图：严格整数平移，零缩放、零取整漂移。
+    if (mapSize.cx==sw && mapSize.cy==sh) {
+        return {clamped.left-screen.left,clamped.top-screen.top,
+                clamped.right-screen.left,clamped.bottom-screen.top};
+    }
+    auto mapAxis=[](LONG delta,LONG span,LONG target) -> LONG {
+        return static_cast<LONG>(std::lround(static_cast<double>(delta)*target/span));
+    };
+    RECT src{
+        std::clamp(mapAxis(clamped.left-screen.left,sw,mapSize.cx),0L,std::max(0L,mapSize.cx-1)),
+        std::clamp(mapAxis(clamped.top-screen.top,sh,mapSize.cy),0L,std::max(0L,mapSize.cy-1)),
+        std::clamp(mapAxis(clamped.right-screen.left,sw,mapSize.cx),1L,mapSize.cx),
+        std::clamp(mapAxis(clamped.bottom-screen.top,sh,mapSize.cy),1L,mapSize.cy)
+    };
+    if (src.right<=src.left) src.right=std::min(mapSize.cx,src.left+1);
+    if (src.bottom<=src.top) src.bottom=std::min(mapSize.cy,src.top+1);
+    return src;
 }
 
 void Transition::Cover(const GlassBand& band,RECT area) {
-    if (band.columns<1 || band.rows<1 || band.columns>512 || band.rows>512 ||
+    if (band.columns<1 || band.rows<1 || band.columns>8192 || band.rows>8192 ||
+        static_cast<std::uint64_t>(band.columns)*band.rows>36000000ull ||
         band.pixels.size()!=size_t(band.columns)*band.rows || IsRectEmpty(&band.monitor)) return;
     if (IsRectEmpty(&area) || !EqualRect(&band.monitor,&screen_)) return;
     const int w=band.columns,h=band.rows;
-    // 尺寸固定的小窗口只在转场期间存在，放在虚拟桌面之外且不接收输入。
+    const int vx=GetSystemMetrics(SM_XVIRTUALSCREEN),vy=GetSystemMetrics(SM_YVIRTUALSCREEN);
+    const int vw=GetSystemMetrics(SM_CXVIRTUALSCREEN),vh=GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    // 离屏壁纸宿主放在虚拟桌面之外，避免负坐标越界；超宽场景回退到虚拟桌面下方。
+    int offX=vx-w-32,offY=vy;
+    if (offX<-30000) {
+        offX=vx;
+        offY=vy+vh+32;
+    }
     wallpaper_=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_TOOLWINDOW|WS_EX_LAYERED,
-        L"Lume.Transition",L"",WS_POPUP|WS_DISABLED,GetSystemMetrics(SM_XVIRTUALSCREEN)-w-32,
-        GetSystemMetrics(SM_YVIRTUALSCREEN),w,h,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
-    RECT actual{},desktop{GetSystemMetrics(SM_XVIRTUALSCREEN),GetSystemMetrics(SM_YVIRTUALSCREEN)};
-    desktop.right=desktop.left+GetSystemMetrics(SM_CXVIRTUALSCREEN);
-    desktop.bottom=desktop.top+GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        L"Lume.Transition",L"",WS_POPUP|WS_DISABLED,offX,offY,w,h,
+        nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    RECT actual{},desktop{vx,vy,vx+vw,vy+vh};
     RECT overlap{};
     if (!wallpaper_ || !GetWindowRect(wallpaper_,&actual) || IntersectRect(&overlap,&desktop,&actual) ||
         width(actual)!=w || height(actual)!=h) {Uncover();return;}
@@ -337,17 +368,16 @@ bool Transition::Enclose(RECT area) {
     RECT combined{};
     UnionRect(&combined,&covered_,&padded);
     if (EqualRect(&combined,&covered_)) return true;
-    auto x=[&](LONG v){return MulDiv(v-screen_.left,mapSize_.cx,width(screen_));};
-    auto y=[&](LONG v){return MulDiv(v-screen_.top,mapSize_.cy,height(screen_));};
     DWM_THUMBNAIL_PROPERTIES p{};
     p.dwFlags=DWM_TNP_VISIBLE|DWM_TNP_OPACITY|DWM_TNP_RECTSOURCE|DWM_TNP_RECTDESTINATION;
-    p.rcSource={x(combined.left),y(combined.top),x(combined.right),y(combined.bottom)};
+    p.rcSource=SourceRect(screen_,mapSize_,combined);
     p.rcDestination=combined;
     OffsetRect(&p.rcDestination,-bounds_.left,-bounds_.top);
     p.fVisible=TRUE;
     p.opacity=255;
     if (IsRectEmpty(&p.rcSource) || FAILED(DwmUpdateThumbnailProperties(curtain_,&p))) return false;
     covered_=combined;
+    coveredSource_=p.rcSource;
     return true;
 }
 

@@ -88,6 +88,8 @@ public:
     bool Active() const {return host_!=nullptr;}
     bool Backed() const {return curtain_!=nullptr;}
     RECT CoveredArea() const {return covered_;}
+    RECT CoveredSource() const {return coveredSource_;}
+    static RECT SourceRect(RECT screen,SIZE mapSize,RECT area);
     RECT TargetFrame() const {return in_.to;}
     RECT ClippedOutgoing() const {return out_.drawn;}
     RECT ClippedIncoming() const {return in_.drawn;}
@@ -123,7 +125,7 @@ private:
     HWND host_{},wallpaper_{},shellFloor_{};
     HTHUMBNAIL curtain_{};
     SIZE mapSize_{};
-    RECT screen_{},work_{},covered_{};
+    RECT screen_{},work_{},covered_{},coveredSource_{};
     bool trackArrival_{},awaitingRestore_{},coverBottom_{};
     std::array<Layer,tailCapacity> tails_{};
     void Cover(const GlassBand&,RECT area);

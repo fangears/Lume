@@ -63,4 +63,36 @@ void TestGlassSource() {
         CHECK_GLASS((wave.pixels[i] & 0xffff) == 0);
     }
     CHECK_GLASS(wave.pixels.front() == 0xff000000 && wave.pixels[15] > 0xff000000);
+
+    // 验证 1:1 原生分辨率转场底图：固定图案无模糊、无偏移，支持负坐标与多屏 SPAN。
+    {
+        constexpr UINT w = 160, h = 90;
+        std::vector<Pixel> pattern(w * h, 0xff102030);
+        // 在 (40,20) 处画精确 1px 红线与 (120,60) 处画绿点
+        for (UINT x = 0; x < w; ++x) pattern[20 * w + x] = 0xffe03030;
+        pattern[60 * w + 120] = 0xff20d060;
+        const RECT screen{0, 0, static_cast<LONG>(w), static_cast<LONG>(h)};
+        const auto exact = GlassSource::SampleStage(screen, screen, w, h, w, h, pattern.data(), 4 /*DWPOS_FILL*/, 0xff000000);
+        CHECK_GLASS(exact.step == 1 && exact.columns == static_cast<int>(w) && exact.rows == static_cast<int>(h));
+        CHECK_GLASS(exact.pixels[20 * w + 40] == 0xffe03030);
+        CHECK_GLASS(exact.pixels[19 * w + 40] == 0xff102030 && exact.pixels[21 * w + 40] == 0xff102030);
+        CHECK_GLASS(exact.pixels[60 * w + 120] == 0xff20d060);
+
+        // 跨屏 SPAN（左屏为负坐标 [-160,0,0,90]，右屏 [0,0,160,90]，总宽 320x90）
+        constexpr UINT sw = 320, sh = 90;
+        std::vector<Pixel> spanImg(sw * sh, 0xff223344);
+        for (UINT y = 0; y < sh; ++y) {
+            spanImg[y * sw + 159] = 0xffff4444; // 左屏最右列
+            spanImg[y * sw + 160] = 0xff44ff44; // 右屏最左列
+        }
+        const RECT leftMon{-160, 0, 0, 90}, rightMon{0, 0, 160, 90}, desktop{-160, 0, 160, 90};
+        const auto leftBand = GlassSource::SampleStage(leftMon, desktop, sw, sh, sw, sh, spanImg.data(), 5 /*DWPOS_SPAN*/, 0xff000000);
+        const auto rightBand = GlassSource::SampleStage(rightMon, desktop, sw, sh, sw, sh, spanImg.data(), 5 /*DWPOS_SPAN*/, 0xff000000);
+        CHECK_GLASS(leftBand.step == 1 && rightBand.step == 1);
+        CHECK_GLASS(leftBand.pixels[45 * 160 + 159] == 0xffff4444);
+        CHECK_GLASS(rightBand.pixels[45 * 160 + 0] == 0xff44ff44);
+        // 平铺模式（TILE）负坐标不越界且无缝重复
+        const auto tiled = GlassSource::SampleStage(leftMon, desktop, w, h, w, h, pattern.data(), 1 /*DWPOS_TILE*/, 0xff000000);
+        CHECK_GLASS(tiled.step == 1 && tiled.pixels[60 * w + 120] == 0xff20d060);
+    }
 }

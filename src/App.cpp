@@ -815,6 +815,9 @@ void App::ChangeSpace() {
         TrayPanel(false);
         ClearPreviews();
         StopTransition();
+        // Windows 11 允许每个虚拟桌面设置不同壁纸；切换桌面时先清空旧转场底图，并延时刷新新桌面壁纸。
+        stageBackgrounds_.clear();
+        SetTimer(board_.hwnd,GlassRefresh,160,nullptr);
         active_=false;
         SyncDesktop();
         framedWindow_={};

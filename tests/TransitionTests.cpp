@@ -365,4 +365,26 @@ void TestTransition() {
         effect.Stop();
         DestroyWindow(mockDock);
     }
+
+    // M1-2：1:1 原生分辨率转场底图与跨屏负坐标源矩形零漂移验证。
+    {
+        const RECT negScreen{-2560,-360,0,1080};
+        const SIZE nativeSize{2560,1440};
+        const RECT sub{-1800,-120,-420,900};
+        const auto exact=Transition::SourceRect(negScreen,nativeSize,sub);
+        ExpectFrame(exact.left==760 && exact.top==240 && exact.right==2140 && exact.bottom==1260);
+        ExpectFrame((exact.right-exact.left)==(sub.right-sub.left) && (exact.bottom-exact.top)==(sub.bottom-sub.top));
+        // 超过 512 宽/高的 1:1 真实显示器底图必须被 Transition::Cover 接受，且源矩形与覆盖区完全 1:1 对齐。
+        const int monW=r.right-r.left,monH=r.bottom-r.top;
+        if (monW>0 && monH>0 && monW<=4096 && monH<=4096) {
+            Fixture nativeA(a),nativeB(b);
+            GlassBand nativeCover{r,1,monH,monW,std::vector<std::uint32_t>(static_cast<size_t>(monW)*monH,0xff1e3a5f)};
+            ExpectFrame(effect.Start(nativeA.window,left,nativeB.window,right,{},&nativeCover) && effect.Backed());
+            const auto cov=effect.CoveredArea();
+            const auto src=effect.CoveredSource();
+            ExpectFrame(src.left==cov.left-r.left && src.top==cov.top-r.top &&
+                        src.right==cov.right-r.left && src.bottom==cov.bottom-r.top);
+            effect.Stop();
+        }
+    }
 }
