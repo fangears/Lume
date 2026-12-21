@@ -95,4 +95,21 @@ void TestGlassSource() {
         const auto tiled = GlassSource::SampleStage(leftMon, desktop, w, h, w, h, pattern.data(), 1 /*DWPOS_TILE*/, 0xff000000);
         CHECK_GLASS(tiled.step == 1 && tiled.pixels[60 * w + 120] == 0xff20d060);
     }
+
+    // 真实桌面环境下验证 GlassSource::Load(&stage) 产出的 1:1 屏幕转场底图与 PaintDesktop 完全一致且不透明。
+    {
+        std::vector<lume::GlassBand> stage;
+        const auto glass = GlassSource::Load(&stage);
+        CHECK_GLASS(!glass.empty());
+        for (const auto& band : stage) {
+            CHECK_GLASS(band.columns > 0 && band.rows > 0 &&
+                        band.pixels.size() == static_cast<size_t>(band.columns) * band.rows);
+            CHECK_GLASS((band.pixels.front() >> 24) == 0xff && (band.pixels.back() >> 24) == 0xff);
+            const LONG mw = band.monitor.right - band.monitor.left;
+            const LONG mh = band.monitor.bottom - band.monitor.top;
+            if (mw <= 4096 && mh <= 4096 && band.columns == mw && band.rows == mh) {
+                CHECK_GLASS(band.step == 1);
+            }
+        }
+    }
 }

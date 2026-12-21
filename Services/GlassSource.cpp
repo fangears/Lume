@@ -256,6 +256,51 @@ GlassBand Sample(const Display& screen, const RECT& desktop, const Image& image,
     }
     return GlassSource::Blur(r, step, rows, columns, std::move(pixels));
 }
+GlassBand CaptureDesktopWallpaper(RECT monitor) {
+    const LONG w = monitor.right - monitor.left;
+    const LONG h = monitor.bottom - monitor.top;
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096 ||
+        static_cast<std::uint64_t>(w) * static_cast<std::uint64_t>(h) > 36000000ull) return {};
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return {};
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(dc);
+        return {};
+    }
+    const size_t count = static_cast<size_t>(w) * static_cast<size_t>(h);
+    auto* raw = static_cast<Pixel*>(bits);
+    // 预填哨兵高字节 0x01：PaintDesktop 实际绘制后会覆写高字节为 0x00（或 0xFF），
+    // 即便纯黑壁纸也能准确判断是否绘制成功，且不捕获任何应用窗口或桌面图标。
+    std::fill_n(raw, count, 0x01000000u);
+    HGDIOBJ old = SelectObject(dc, bmp);
+    SetWindowOrgEx(dc, monitor.left, monitor.top, nullptr);
+    IntersectClipRect(dc, monitor.left, monitor.top, monitor.right, monitor.bottom);
+    const BOOL painted = PaintDesktop(dc);
+    GdiFlush();
+    const bool ok = painted != FALSE && (raw[0] >> 24) != 1 && (raw[count / 2] >> 24) != 1 &&
+                    (raw[count - 1] >> 24) != 1;
+    std::vector<Pixel> pixels;
+    if (ok) {
+        pixels.resize(count);
+        for (size_t i = 0; i < count; ++i) pixels[i] = raw[i] | 0xff000000u;
+    }
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    if (!ok) return {};
+    return {monitor, 1, static_cast<int>(h), static_cast<int>(w), std::move(pixels)};
+}
+
 } // namespace
 
 GlassBand GlassSource::SampleStage(RECT monitor, RECT desktop, UINT nativeW, UINT nativeH,
@@ -355,6 +400,8 @@ std::vector<GlassBand> GlassSource::Load(std::vector<GlassBand>* stage) {
     result.push_back(Sample(primary, desktop, image, mode, background));
     if (!stage) return result;
     // 仅台前调度动效开启时构建原生 1:1 转场底图，与毛玻璃低分辨率采样完全解耦。
+    // 优先使用系统 PaintDesktop 按各屏物理坐标直接绘制真实壁纸（零尺寸/零位置偏差，兼容 Spotlight/混合缩放/虚拟桌面）；
+    // 若系统未能绘制（如超 4096 边长或无桌面会话），再回退到 WIC 原生分辨率采样。
     std::vector<RECT> monitors;
     EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR,HDC,LPRECT rect,LPARAM value)->BOOL {
         try {
@@ -373,14 +420,20 @@ std::vector<GlassBand> GlassSource::Load(std::vector<GlassBand>* stage) {
         maxSpan = std::max(maxSpan, static_cast<UINT>(std::max(desktop.right - desktop.left, desktop.bottom - desktop.top)));
     const UINT stageExtent = std::clamp(maxSpan, 1920u, 4096u);
     Image primaryStage;
-    if (!primary.path.empty()) {
-        if (!factory) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-        primaryStage = Decode(factory.Get(), primary.path, stageExtent, true);
-        if (primaryStage.pixels.empty() && primary.shared) {
-            const auto cache = WallpaperCache();
-            if (cache != primary.path) primaryStage = Decode(factory.Get(), cache, stageExtent, true);
+    bool primaryDecoded = false;
+    auto ensurePrimaryStage = [&]() -> const Image& {
+        if (primaryDecoded) return primaryStage;
+        primaryDecoded = true;
+        if (!primary.path.empty()) {
+            if (!factory) CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+            primaryStage = Decode(factory.Get(), primary.path, stageExtent, true);
+            if (primaryStage.pixels.empty() && primary.shared) {
+                const auto cache = WallpaperCache();
+                if (cache != primary.path) primaryStage = Decode(factory.Get(), cache, stageExtent, true);
+            }
         }
-    }
+        return primaryStage;
+    };
     auto emitStage = [&](const RECT& area, const Image& img, bool hasPath, DESKTOP_WALLPAPER_POSITION fit, Pixel bg) {
         if (!img.pixels.empty()) {
             stage->push_back(SampleStage(area, desktop, img.nativeW, img.nativeH, img.width, img.height,
@@ -390,9 +443,17 @@ std::vector<GlassBand> GlassSource::Load(std::vector<GlassBand>* stage) {
             stage->push_back({area, 1, 16, 16, std::vector<Pixel>(16 * 16, bg)});
         }
     };
-    emitStage(primary.area, primaryStage, !primary.path.empty(), mode, background);
+    if (auto exact = CaptureDesktopWallpaper(primary.area); !exact.pixels.empty()) {
+        stage->push_back(std::move(exact));
+    } else {
+        emitStage(primary.area, ensurePrimaryStage(), !primary.path.empty(), mode, background);
+    }
     for (const auto& rect : monitors) {
         if (IsRectEmpty(&rect) || EqualRect(&rect, &primary.area)) continue;
+        if (auto exact = CaptureDesktopWallpaper(rect); !exact.pixels.empty()) {
+            stage->push_back(std::move(exact));
+            continue;
+        }
         Display side;
         side.area = rect;
         auto style = mode;
@@ -407,7 +468,7 @@ std::vector<GlassBand> GlassSource::Load(std::vector<GlassBand>* stage) {
             const UINT sideSpan = std::clamp(static_cast<UINT>(std::max(rect.right - rect.left, rect.bottom - rect.top)), 1920u, 4096u);
             otherStage = Decode(factory.Get(), side.path, style == DWPOS_SPAN ? stageExtent : sideSpan, true);
         }
-        const auto& input = shared ? primaryStage : otherStage;
+        const auto& input = shared ? ensurePrimaryStage() : otherStage;
         const Pixel sideBg = 0xff000000u | (GetRValue(tint) << 16) | (GetGValue(tint) << 8) | GetBValue(tint);
         emitStage(side.area, input, !side.path.empty(), style, sideBg);
     }
