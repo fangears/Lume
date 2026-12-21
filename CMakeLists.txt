@@ -26,10 +26,10 @@ add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp
   Services/StageManager.cpp Services/SnapLayout.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/SystemStatus.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp Services/AutoStart.cpp Services/TouchpadGesture.cpp
   Services/FileContextMenu.cpp src/FileRename.cpp Services/BrowserTabs.cpp src/DockHover.cpp
-  Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
+  Services/UpdateFeed.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp Services/Diagnostics.cpp
   src/Model.cpp src/MissionKey.cpp src/MissionLayout.cpp src/MissionView.cpp src/MissionControl.cpp src/Zones.cpp src/Motion.cpp src/Genie.cpp src/DockMotion.cpp src/DockItems.cpp src/DockReorder.cpp src/DockPreview.cpp src/FrameClock.cpp src/DockGlass.cpp src/DockArt.cpp src/StageView.cpp
   src/Paint.cpp src/StatusBar.cpp src/ZoneMaterial.cpp src/ZoneSnap.cpp src/TopPanels.cpp src/TaskMenu.cpp src/ContextMenu.cpp src/SettingsView.cpp)
-set_source_files_properties(src/SettingsView.cpp Services/Agent.cpp Services/AgentHelp.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp
+set_source_files_properties(src/SettingsView.cpp Services/Agent.cpp Services/AgentHelp.cpp Services/UpdateInstall.cpp Services/UpdateService.cpp Services/Diagnostics.cpp
   PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION_TEXT=L\"${PROJECT_VERSION}\"")
 set_source_files_properties(src/App.cpp PROPERTIES COMPILE_DEFINITIONS "LUME_VERSION=\"${PROJECT_VERSION}\"")
 target_include_directories(core PUBLIC .)
@@ -57,6 +57,9 @@ if(BUILD_TESTING)
   add_executable(LumeBrowserTabTests tests/BrowserTabTests.cpp)
   target_link_libraries(LumeBrowserTabTests PRIVATE core)
   add_test(NAME browser-tab-cache COMMAND LumeBrowserTabTests)
+  add_executable(LumeDiagnosticsTests tests/DiagnosticsTests.cpp)
+  target_link_libraries(LumeDiagnosticsTests PRIVATE core)
+  add_test(NAME diagnostics COMMAND LumeDiagnosticsTests)
   add_executable(LumeMissionTests tests/MissionLifecycle.cpp src/Lume.rc)
   target_link_options(LumeMissionTests PRIVATE /MANIFEST:NO)
   target_link_libraries(LumeMissionTests PRIVATE core imm32)
@@ -176,7 +179,7 @@ if(BUILD_TESTING)
   set_tests_properties(gestures PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 
   # Only deterministic logic and simulated desktops belong in the no-skip gate.
-  set_tests_properties(browser-tab-cache virtual-desktop-isolation stage-space startup-space
+  set_tests_properties(browser-tab-cache diagnostics virtual-desktop-isolation stage-space startup-space
     PROPERTIES LABELS "unit")
   set_tests_properties(system-status taskbar-menu update update-portable auto-start panels agent-live
     desktop-plan agent PROPERTIES LABELS "integration")

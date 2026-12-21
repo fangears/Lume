@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Services/Diagnostics.h"
 #include "Services/AutoStart.h"
 #include "Services/Dpi.h"
 #include <algorithm>
@@ -123,6 +124,7 @@ void App::OpenSettings(std::optional<SettingsView::Page> page,bool setup) {
 void App::RefreshSettings() {
     if (!settingsWindow_ || !preferences_ || IsIconic(settingsWindow_)) return;
     auto& v=*preferences_;
+    v.safeMode=safeMode_;
     v.update=updates_.Status();
     v.touchpad=touchpad_.State();
     for (int i=0;i<int(missionHotkeys_.size());++i)
@@ -257,6 +259,27 @@ void App::ResetSettings(ResetMode mode,bool openSetup) {
     Save();
     if (openSetup) OpenSettings(std::nullopt,true);
     else RefreshSettings();
+}
+
+void App::ExportDiagnostics() {
+    DiagnosticsSummary summary{};
+    summary.safeMode=safeMode_;
+    summary.crashCount=Diagnostics::Instance().CrashCount();
+    summary.showDock=model_.showDock;
+    summary.showMenuBar=model_.showMenuBar;
+    summary.hideTaskbar=model_.hideTaskbar;
+    summary.showZones=model_.showZones;
+    summary.stageMode=model_.stageMode;
+    summary.displayCount=static_cast<int>(model_.displays.size());
+    const auto exported=Diagnostics::Instance().ExportBundle(summary);
+    if (!exported.ok) {
+        NotifyBalloon(board_.hwnd,L"导出诊断包失败",L"无法写入本地诊断目录，请检查磁盘空间和权限。");
+        return;
+    }
+    const auto selectArg=L"/select,\""+exported.path.wstring()+L"\"";
+    ShellExecuteW(settingsWindow_?settingsWindow_:board_.hwnd,L"open",L"explorer.exe",selectArg.c_str(),nullptr,SW_SHOWNORMAL);
+    NotifyBalloon(board_.hwnd,L"已导出脱敏诊断包",
+                  L"诊断包已保存并定位到文件夹（默认不含原始转储文件）。",NIIF_INFO);
 }
 
 void App::ConfirmReset(ResetMode mode) {
@@ -406,6 +429,7 @@ void App::ApplySetting(SettingsView::Row row) {
     case Opt::EnterSettings: v.Navigate(SettingsView::Page::Dock);RefreshSettings();return;
     case Opt::ResetDefaults: ConfirmReset(ResetMode::Defaults);return;
     case Opt::ResetAll: ConfirmReset(ResetMode::Full);return;
+    case Opt::ExportDiagnostics: ExportDiagnostics();return;
     case Opt::AutoStart: {
         if (!v.autoStart) return;
         const bool desired=!*v.autoStart;

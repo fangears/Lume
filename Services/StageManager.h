@@ -56,6 +56,8 @@ public:
     void EndTraySwitch();
     UINT SnapDelay() const;
     using ReadFocus = HWND (WINAPI*)();
+    using DecisionLogger = void (*)(const char* event, const char* reason);
+    static void SetDecisionLogger(DecisionLogger logger);
     void Focus(const std::vector<WindowItem>& current, HWND target, const GUID& desktop,
                ReadFocus foreground=GetForegroundWindow);
     // 仅由已经确认的桌面空白点击触发。前台改变后立即停止，返回是否提交了收起请求。

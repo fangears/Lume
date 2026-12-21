@@ -35,7 +35,7 @@ void layouts() {
         view.update.detail=phase==Failed?L"暂时无法完成操作，请稍后重试。":L"";
         for (int w:{480,609,610,761,762,824,1280}) for (int h:{370,419,420,519,520,540,610,900}) {
             view.Arrange(m,w,h);
-            expect(view.rows.size()==action+7 && view.rows[int(Page::Updates)].checked);
+            expect(view.rows.size()==action+8 && view.rows[int(Page::Updates)].checked);
             expect(view.groups.size()==4 && view.groups.front().area==view.hero);
             expect(view.hero.bottom()<view.groups[1].area.y && view.groups[1].area.bottom()<view.groups[2].area.y &&
                    view.groups[2].area.bottom()<view.groups[3].area.y);
@@ -44,7 +44,7 @@ void layouts() {
             expect(view.rows[action+2].option==Option::AutoUpdate && view.rows[action+2].checked==view.update.automatic);
             expect(view.rows[action+3].option==Option::ReleaseNotes);
             expect(view.rows[action+4].option==Option::OpenSetup && view.rows[action+5].option==Option::ResetDefaults &&
-                   view.rows[action+6].option==Option::ResetAll);
+                   view.rows[action+6].option==Option::ResetAll && view.rows[action+7].option==Option::ExportDiagnostics);
             if (h>=900) expect(!view.limit);
             for (int i=0;i<int(view.rows.size());++i) {
                 const auto& row=view.rows[i];

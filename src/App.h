@@ -67,7 +67,7 @@ class App {
 #endif
 public:
     enum class Startup { Normal,Settings,Updates,UpdateFailed,Setup };
-    int Run(bool quiet,bool profile,Clock::time_point started,Startup startup=Startup::Normal);
+    int Run(bool quiet,bool profile,Clock::time_point started,Startup startup=Startup::Normal,bool safeMode=false);
     ~App();
     static void NotifyBalloon(HWND board,const wchar_t* title,const wchar_t* message,
                               DWORD infoFlags=NIIF_WARNING,UINT extraFlags=0);
@@ -86,7 +86,7 @@ private:
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
         TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
         StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled,RecordTab,PreviewLeave,ForgetAgentLookup,
-        QuickSettingsReady
+        QuickSettingsReady,HealthSettled
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -213,7 +213,7 @@ private:
     int stackCenter_{};
     int dpi_{96};
     RECT work_{},menuBounds_{},dockBounds_{};
-    bool active_{},desktopFront_{},zonesFront_{},fullScreen_{},menuOpen_{},reserved_{},dirty_{};
+    bool active_{},desktopFront_{},zonesFront_{},fullScreen_{},menuOpen_{},reserved_{},dirty_{},safeMode_{};
     bool watchingFiles_{},scanAgain_{},inLayout_{},closing_{},switchingSpace_{};
     bool agentBusy_{};
     bool agentInstall_{};
@@ -457,6 +457,7 @@ private:
     void RefreshSettings();
     void ResetSettings(ResetMode mode,bool openSetup=false);
     void ConfirmReset(ResetMode mode);
+    void ExportDiagnostics();
     void RefreshUpdate();
     void UpdateChanged();
     void ConfirmUpdate(bool requireConfirmation=false);

@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Services/Diagnostics.h"
 #include "Services/Dpi.h"
 #include "Services/DesktopPlan.h"
 #include "Services/StartupSettings.h"
@@ -71,10 +72,14 @@ bool App::Create(Surface& s,LPCWSTR name,LPCWSTR title) {
     return s.hwnd!=nullptr;
 }
 
-int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) {
+int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup,bool safeMode) {
     started_=started;
     profile_=profile;
+    safeMode_=safeMode;
     owner=this;
+    StageManager::SetDecisionLogger([](const char* event,const char* reason) {
+        Diagnostics::LogDecision("stage",event?event:"decision",reason?reason:"");
+    });
     logo_=LoadIconW(instance_,MAKEINTRESOURCEW(1));
     settings_=DesktopSettingsPath();
     if (!Create(board_,mainClass,L"Lume · 桌面分区") ||
@@ -83,6 +88,13 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) 
         !Create(control_,L"Lume.Control",L"Lume · 控制中心") ||
         !Create(rail_,L"Lume.Rail",L"Lume · 台前调度")) return 3;
     const auto preferences=LoadStartupSettings(model_,settings_,profile);
+    if (safeMode_) {
+        // 安全模式仅在内存中暂停外壳接管与自动调度，不改写用户原有配置文件。
+        model_.hideTaskbar=false;
+        model_.showZones=false;
+        model_.stageMode=false;
+        if (startup==Startup::Normal) startup=Startup::Updates;
+    }
     tip_=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,TOOLTIPS_CLASSW,nullptr,
         WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,0,0,0,0,board_.hwnd,nullptr,instance_,nullptr);
     auto t=tooltip(board_.hwnd);
@@ -152,7 +164,10 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup) 
     updates_.Initialize(board_.hwnd,settings_,model_.autoUpdate);
     if (startup==Startup::UpdateFailed)
         updates_.Fail(L"更新未完成，已恢复原版本。若程序文件被安全软件或残留进程占用，请稍后重试。");
+    if (safeMode_)
+        NotifyProblem(L"检测到连续异常退出，微光已进入安全模式并恢复系统桌面。可在“启动与更新”中导出脱敏诊断包或恢复默认设置。");
     if (model_.autoUpdate && !profile) SetTimer(board_.hwnd,FirstUpdate,30000,nullptr);
+    if (!profile) SetTimer(board_.hwnd,HealthSettled,60000,nullptr);
     MSG msg{};
     while (clock_.Next(msg)) {
         if (!msg.hwnd && msg.message==FrameClock::Pulse) {Frame();continue;}
@@ -765,15 +780,24 @@ void App::RememberDesktopTap(DWORD eventTime) {
                      (GetAsyncKeyState(VK_ESCAPE)&0x8000);
     LASTINPUTINFO input{sizeof(input)};
     const bool known=!(button&0x8000) && (button&1) && GetLastInputInfo(&input);
-    if (!DesktopTap::Recent(GetTickCount(),eventTime,button,other,known,input.dwTime)) return;
+    if (!DesktopTap::Recent(GetTickCount(),eventTime,button,other,known,input.dwTime)) {
+        Diagnostics::LogDecision("desktop_tap","tap_reject",other?"modifier_or_other_key":"stale_or_unpressed");
+        return;
+    }
     POINT point{};
     if (!GetCursorPos(&point)) return;
     // 指针位于程序坞底栏或顶栏预留区时，不得当作空白桌面点击收起前台。
     if ((!IsRectEmpty(&dockBounds_) && PtInRect(&dockBounds_,point)) ||
-        (!IsRectEmpty(&menuBounds_) && PtInRect(&menuBounds_,point))) return;
+        (!IsRectEmpty(&menuBounds_) && PtInRect(&menuBounds_,point))) {
+        Diagnostics::LogDecision("desktop_tap","tap_reject","in_bar_bounds");
+        return;
+    }
     const auto screen=WindowService::DesktopPoint(point);
     const auto shell=GetForegroundWindow();
-    if (!screen || !windows_.IsDesktopForeground(shell)) return;
+    if (!screen || !windows_.IsDesktopForeground(shell)) {
+        Diagnostics::LogDecision("desktop_tap","tap_reject","not_blank_desktop");
+        return;
+    }
     desktopTap_={shell,screen,eventTime,point,true};
     QueueRefresh(true);
 }
@@ -866,8 +890,10 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     if (clicked && click.hasPoint) {
         POINT nowPoint{};
         if (!GetCursorPos(&nowPoint) || !DesktopTap::Steady(click.point,nowPoint) ||
-            WindowService::DesktopPoint(nowPoint)!=clicked)
+            WindowService::DesktopPoint(nowPoint)!=clicked) {
+            Diagnostics::LogDecision("desktop_tap","tap_reject","cursor_drift_or_covered");
             clicked=nullptr;
+        }
     }
     const bool nativeFull=windows_.IsFullScreen();
     const auto current=fg?MonitorFromWindow(fg,MONITOR_DEFAULTTONULL):nullptr;
@@ -1395,6 +1421,10 @@ void App::Timer(UINT_PTR timer) {
         [[fallthrough]];
     case FirstUpdate:
         if (model_.autoUpdate && !updatePrompt_ && updates_.Check(true)) RefreshUpdate();
+        break;
+    case HealthSettled:
+        KillTimer(board_.hwnd,HealthSettled);
+        if (!closing_ && !profile_) Diagnostics::Instance().MarkHealthy();
         break;
     case SaveLayout: Save(); break;
     case DesktopChanged: ChangeSpace(); break;

@@ -17,7 +17,7 @@ struct SettingsView {
         Stage, StageMotion, DesktopTap, Position, Reserve, RetryReserve,
         Zones, Appearance, ZoneDensity, Counts, Manage, NewZone, ArrangeZones, Genie, MissionKey, MissionPinned, MissionGestures, MissionMotion, TryMission,
         CopyAgentPrompt, AutoStart, AutoUpdate, CheckUpdate, InstallUpdate, CancelUpdate, ReleaseNotes,
-        OpenSetup, ResetDefaults, ResetAll, FinishSetup, EnterSettings
+        OpenSetup, ResetDefaults, ResetAll, ExportDiagnostics, FinishSetup, EnterSettings
     };
     struct Row {
         Box area;
@@ -36,6 +36,7 @@ struct SettingsView {
     UpdateStatus update;
     std::optional<bool> autoStart;
     bool autoStartError{};
+    bool safeMode{};
     std::vector<Row> rows;
     std::vector<Group> groups;
     Box hero;

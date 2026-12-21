@@ -1,5 +1,6 @@
 #include "App.h"
 #include "Services/DesktopPlan.h"
+#include "Services/Diagnostics.h"
 #include <objidl.h>
 #include <gdiplus.h>
 #include <commctrl.h>
@@ -25,11 +26,26 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
         if (requested) return DesktopPlanCommand(mainClass);
     }
     if (option==L"--restore-shell") return ShellVisibility::Recover();
+    if (option==L"--export-diagnostics") {
+        Model model;
+        const auto path=DesktopSettingsPath(false);
+        if (!path.empty() && GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES) model.Load(path);
+        DiagnosticsSummary summary{};
+        summary.showDock=model.showDock;
+        summary.showMenuBar=model.showMenuBar;
+        summary.hideTaskbar=model.hideTaskbar;
+        summary.showZones=model.showZones;
+        summary.stageMode=model.stageMode;
+        summary.displayCount=GetSystemMetrics(SM_CMONITORS);
+        const auto exported=Diagnostics::Instance().ExportBundle(summary);
+        return exported.ok?0:5;
+    }
     if (option.starts_with(update::applyOption)) return update::Apply(option.substr(std::size(update::applyOption)-1));
     App::Startup startup=App::Startup::Normal;
     if (option==L"--settings") startup=App::Startup::Settings;
     if (option==L"--updates") startup=App::Startup::Updates;
     if (option==L"--setup") startup=App::Startup::Setup;
+    const bool forceSafeMode=option==L"--safe-mode";
     const bool requestReset=option==L"--reset-defaults";
     for (const std::wstring_view prefix:{update::successOption,update::failureOption}) {
         if (!option.starts_with(prefix)) continue;
@@ -138,9 +154,21 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
         return 2;
     }
     int code;
+    const bool profiling=option==L"--profile";
+    auto& diagnostics=Diagnostics::Instance();
+    SessionOutcome session{};
+    if (!profiling) {
+        session=diagnostics.BeginSession(Diagnostics::NowEpochSeconds(),GetCurrentProcessId(),forceSafeMode);
+        if (session.recoveredFromUnclean || session.safeMode) ShellVisibility::Recover();
+        Diagnostics::InstallCrashHandler(diagnostics,[] { ShellVisibility::Recover(); });
+    }
     {
         App app;
-        code = app.Run(option==L"--quiet" || requestSettings,option==L"--profile",started,startup);
+        code = app.Run(option==L"--quiet" || requestSettings,profiling,started,startup,session.safeMode);
+    }
+    if (!profiling) {
+        Diagnostics::UninstallCrashHandler();
+        diagnostics.EndSession();
     }
     Gdiplus::GdiplusShutdown(token);
     if (SUCCEEDED(com)) OleUninitialize();

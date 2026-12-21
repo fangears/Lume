@@ -349,10 +349,13 @@ void SettingsView::Arrange(const Model& m,int w,int h,int dpi,FontCache* fonts) 
         group(L"更新选项");
         row(Option::AutoUpdate,L"自动检查更新",L"每 24 小时检查一次，由你决定何时更新。",update.automatic,enabled);
         row(Option::ReleaseNotes,L"版本说明",{},false,enabled);
-        group(L"初始化与重置");
+        group(L"初始化、重置与诊断");
         row(Option::OpenSetup,L"打开初始化向导",L"重新选择程序坞、桌面分区和台前调度组合。",false,enabled);
         row(Option::ResetDefaults,L"恢复默认设置",L"默认开启程序坞，关闭桌面分区和台前调度；保留常驻应用与归类。",false,enabled);
         row(Option::ResetAll,L"完全初始化微光",L"清除全部个人配置并回到初始状态，不改动桌面文件。",false,enabled);
+        row(Option::ExportDiagnostics,L"导出脱敏诊断包",
+            safeMode?L"当前处于安全模式（已暂停隐藏任务栏与调度）。导出日志与状态，默认不含原始转储。"
+                    :L"导出近期结构化日志与状态（自动脱敏本机路径，默认不含原始转储）。",false,enabled);
     }
     limit=std::max(0,y+padding-height);
     scroll=std::clamp(scroll,0,limit);
@@ -968,7 +971,8 @@ void SettingsView::Draw(HDC dc,int dpi,const Model& m,HICON logo,FontCache& font
                 const bool action=row.option==Option::Manage || row.option==Option::NewZone ||
                     row.option==Option::ArrangeZones || row.option==Option::TryMission ||
                     row.option==Option::ReleaseNotes || row.option==Option::OpenSetup ||
-                    row.option==Option::ResetDefaults || row.option==Option::ResetAll;
+                    row.option==Option::ResetDefaults || row.option==Option::ResetAll ||
+                    row.option==Option::ExportDiagnostics;
                 if (!display && row.option!=Option::Magnify) {
                     const int span=r.w-(action?55:86);
                     const DWORD titleInk=!row.enabled?faint:row.option==Option::ResetAll?(dark?0xffff7d75:0xffc62828):ink;
