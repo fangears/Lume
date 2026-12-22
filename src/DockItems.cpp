@@ -94,6 +94,12 @@ const WindowItem* Model::DockItem(int index) const {
     return &otherWindows[index-windows.size()];
 }
 
+const WindowItem* Model::DockItem(const Button& button) const {
+    if (button.action==Action::Switch || button.action==Action::RestoreWindow) return DockItem(button.index);
+    if (button.action==Action::LaunchPin && Pinned(button.index)) return DockItem(pins[button.index].window);
+    return nullptr;
+}
+
 bool Model::DockIncludes(int index) const {
     const auto* w=DockItem(index);
     return w && (dockDesktops || size_t(index)<windows.size()) &&

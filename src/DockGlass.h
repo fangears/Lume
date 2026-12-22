@@ -64,7 +64,7 @@ private:
         Action action{};
         HICON image{};
         int divider{-1};
-        bool down{},active{},mark{};
+        bool down{},active{},mark{},alert{};
         bool operator==(const Glyph&) const=default;
     };
     std::vector<Glyph> previousGlyphs_,glyphs_;
@@ -81,6 +81,7 @@ private:
                        const DockPalette&,const RECT* dirty);
     void RestorePlate(RECT plate);
     void DrawPreview(const Glyph& g,int dpi);
+    void DrawAlert(const Glyph& g,int dpi);
     bool Compose(POINT origin,int dpi,const Model&,const Layout&,PointerState,DockPalette&,bool full,int footer=0,
                  const DockThumbnails* previews=nullptr);
 };

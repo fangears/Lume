@@ -8,6 +8,48 @@
 #include <stdexcept>
 #include <string>
 
+namespace lume {
+// 模拟系统缩略图占据的上层矩形，只统计实际露在外框右侧的像素。
+struct PreviewSample {
+    static void Alert(int dpi) {
+        Model model;
+        WindowItem item;
+        item.handle=reinterpret_cast<HWND>(UINT_PTR{1});
+        item.processId=1;
+        item.isMinimized=true;
+        item.previewSize={800,600};
+        model.SetWindows({item});
+        auto layout=model.Dock();
+        auto it=std::ranges::find(layout.buttons,Action::RestoreWindow,&Button::action);
+        if (it==layout.buttons.end()) throw std::runtime_error("缺少缩略图");
+        DockMotion motion;
+        motion.SetBase(layout,model.width);
+        it->bounce64=15*64;
+        motion.Tick(layout,{},true);
+        const auto icon=it->icon.pixels(dpi);
+        DockThumbnails previews;
+        auto& card=previews.cards_.emplace_back();
+        card.source=item.Identity();
+        card.tile=DockThumbnails::Fit({icon.left,icon.top,icon.right-icon.left,icon.bottom-icon.top},{800,600});
+        const auto frame=card.tile.frame;
+        DockGlass glass;
+        DockPalette palette;
+        auto draw=[&](bool alert,bool full) {
+            it->alert=alert;
+            if (!glass.Compose({},dpi,model,layout,{},palette,full,0,&previews))
+                throw std::runtime_error("缩略图通知绘制失败");
+            int red=0;
+            for (int y=frame.y;y<frame.y+MulDiv(12,dpi,96);++y)
+                for (int x=frame.right();x<frame.right()+MulDiv(10,dpi,96);++x)
+                    red+=glass.canvas_[y*glass.stride_+x]==0xffff3b30u;
+            return red;
+        };
+        if (draw(false,true) || draw(true,false)<10 || draw(false,false))
+            throw std::runtime_error("缩略图通知点被遮挡或未清除");
+    }
+};
+}
+
 namespace {
 using namespace lume;
 struct Host {
@@ -240,6 +282,24 @@ void compare(int dpi,bool crowded) {
         }
         if (lines!=1) throw std::runtime_error("程序坞拖动时应只展示常驻区分隔线");
     };
+    auto app=std::ranges::find(layout.buttons,Action::Switch,&Button::action);
+    if (app==layout.buttons.end()) throw std::runtime_error("未找到提醒测试图标");
+    auto reds=[&] {return std::count(cache.pixels,cache.pixels+cache.count,0xffff3b30u);};
+    check(layout,-4);
+    const auto baseline=reds();
+    app->alert=true;
+    check(layout,-3);
+    if (reds()<=baseline+8) throw std::runtime_error("通知红点未绘制");
+    app->alert=false;
+    check(layout,-2);
+    if (reds()!=baseline) throw std::runtime_error("局部刷新残留通知红点");
+    app->alert=true;
+    app->bounce64=15*64;
+    motion.Tick(layout,time,true);
+    check(layout,-1);
+    if (reds()<=baseline+8) throw std::runtime_error("跳跃时红点被裁切");
+    app->bounce64=0;
+    motion.Tick(layout,time,true);
     for (int i=0;i<=42;++i) {
         if (i==29) motion.Leave(true,time);
         else if (i<29) motion.Aim(bounds.x+14+(bounds.w-28)*(i<22?i:43-i)/21.,true,time);
@@ -371,6 +431,7 @@ void TestDockGlass() {
     try {
         for (int dpi:{96,120,144,192}) {
             appearance(dpi);
+            PreviewSample::Alert(dpi);
             for (bool dark:{false,true}) dots(dpi,dark);
         }
         compare(96,false);

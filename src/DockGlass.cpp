@@ -263,6 +263,31 @@ void DockGlass::DrawPreview(const Glyph& g,int dpi) {
     well(tile.frame,tile.corner,0xff363c47);
 }
 
+void DockGlass::DrawAlert(const Glyph& g,int dpi) {
+    const double scale=dpi/96.;
+    const auto& frame=g.preview.frame;
+    const bool preview=frame.w>0;
+    // 系统缩略图在独立的上层窗口。将圆心放在外框右侧，避免被缩略图遮挡。
+    const double radius=preview?std::clamp(frame.h*.058,3.3*scale,4.2*scale):
+        std::clamp(g.icon.side/64.*.108,3.6*scale,6.5*scale);
+    const double cx=preview?frame.right()+radius*.9:(g.icon.x+g.icon.side)/64.-radius*.68;
+    const double cy=preview?frame.y+radius+1.5*scale:g.icon.y/64.+radius*.68;
+    const double extent=radius+4.*scale+1.;
+    const int left=std::max(left_,int(std::floor(cx-extent))),right=std::min(right_,int(std::ceil(cx+extent)));
+    if (left>=right) return;
+    const int top=std::max(0,int(std::floor(cy-extent))),bottom=std::min(h_,int(std::ceil(cy+extent)));
+    const Pixel rim=bright_?0xfffff8f6:0xff38272c;
+    for (int y=top;y<bottom;++y) for (int x=left;x<right;++x) {
+        const double dx=x+.5-cx,dy=y+.5-cy;
+        const double distance=std::sqrt(dx*dx+dy*dy)-radius;
+        const double shadow=std::sqrt(dx*dx+(dy-scale)*(dy-scale))-radius;
+        auto& p=canvas_[y*stride_+x];
+        p=over(p,Pixel(tone(88.*(1.-shadow/(3.*scale))))<<24);
+        p=mix(p,rim,tone(255*(.5+1.14*scale-distance)));
+        p=distance<=-.5?0xffff3b30u:mix(p,0xffff3b30u,tone(255*(.5-distance)));
+    }
+}
+
 bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,PointerState state,DockPalette& palette,bool full,
                         int footer,const DockThumbnails* previews) {
     const auto rect=l.bounds.pixels(dpi);
@@ -286,7 +311,8 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
     // 上一帧和本帧变化区域的并集包括图标外的阴影、指示点及分隔线。
     left_=full?0:w_;
     right_=full?w_:0;
-    const int margin=MulDiv(15,dpi,96);
+    // 覆盖缩略图右上角外伸的通知点、描边和阴影，旧帧和新帧使用相同边距。
+    const int margin=MulDiv(16,dpi,96)+1;
     auto dirty=[&](const Glyph& g) {
         left_=std::min(left_,std::max(0,std::min(g.hit.x,g.icon.x/64)-margin));
         right_=std::max(right_,std::min(w_,std::max(g.hit.right(),(g.icon.x+g.icon.side)/64)+margin));
@@ -305,6 +331,7 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         if (!placing && previous>=0 && hit.left-previous>=MulDiv(9,dpi,96)) g.divider=(hit.left+previous)/2;
         previous=hit.right;
         g.action=b.action;
+        g.alert=b.alert;
         g.down=i==state.pressed;
         if (g.action==Action::RestoreWindow) {
             const auto* item=m.DockItem(b.index);
@@ -431,6 +458,7 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
         else Stamp(palette.art.Get(g.action,g.image,dpi),icon,g.down);
         if (g.mark) indicator((icon.x+icon.side/2+32)/64,g.active);
     }
+    for (const auto& g:previousGlyphs_) if (g.alert && !gap(g.action)) DrawAlert(g,dpi);
     return true;
 }
 

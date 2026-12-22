@@ -55,6 +55,8 @@ struct Button {
         bool operator==(const Residual&) const=default;
     } fine;
     int dockSlot{-1}; // 只对可排序的应用有效，左侧常驻项目排在临时应用之前。
+    bool alert{},bouncing{};
+    short bounce64{}; // 向上位移，单位为 1/64 逻辑像素。
     bool operator==(const Button&) const = default;
 };
 
@@ -211,6 +213,8 @@ struct Model {
     int DockWindow(int slot) const;
     int WindowCount() const { return static_cast<int>(windows.size()+otherWindows.size()); }
     const WindowItem* DockItem(int index) const;
+    const WindowItem* DockItem(const Button&) const;
+    bool DockIncludes(int index) const;
     std::vector<int> DockMembers(int index) const;
     std::wstring DockLocation(int index) const;
     HICON DockIcon(int slot) const;
@@ -249,7 +253,6 @@ private:
     void ResetZones();
     HMONITOR primaryDock_{};
     bool dockScreensApplied_{true},dockDesktopsApplied_{true},dockVisibleApplied_{true};
-    bool DockIncludes(int index) const;
     struct StageCard {
         int index{},members{1};
         bool singleApp{true};

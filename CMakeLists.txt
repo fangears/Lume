@@ -22,7 +22,7 @@ if(LUME_ENABLE_ASAN)
 endif()
 
 add_library(core STATIC Services/DesktopPlan.cpp Services/DesktopPlanCommand.cpp Services/Agent.cpp Services/AgentSettings.cpp Services/AgentHelp.cpp
-  Services/DesktopService.cpp Services/WindowService.cpp Services/WindowIcon.cpp Services/DockTarget.cpp
+  Services/DesktopService.cpp Services/WindowService.cpp Services/WindowIcon.cpp Services/DockTarget.cpp Services/DockAlertService.cpp
   Services/StageManager.cpp Services/SnapLayout.cpp Services/StageSpace.cpp Services/ShellVisibility.cpp Services/BarSpace.cpp Services/GlassSource.cpp
   Services/TrayService.cpp Services/SystemStatus.cpp Services/TrayRegistration.cpp Services/TaskbarMenu.cpp Services/AutoStart.cpp Services/TouchpadGesture.cpp
   Services/FileContextMenu.cpp src/FileRename.cpp Services/BrowserTabs.cpp src/DockHover.cpp
@@ -50,6 +50,11 @@ if(BUILD_TESTING)
   set_property(TARGET LumeTests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ${lume_release_ipo})
   target_link_libraries(LumeTests PRIVATE core)
   add_test(NAME core COMMAND LumeTests)
+  add_executable(LumeDockAlertTests tests/DockAlertTests.cpp)
+  set_property(TARGET LumeDockAlertTests PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELEASE ${lume_release_ipo})
+  target_link_libraries(LumeDockAlertTests PRIVATE core)
+  add_test(NAME dock-alerts COMMAND LumeDockAlertTests)
+  set_tests_properties(dock-alerts PROPERTIES TIMEOUT 20)
   add_executable(LumeStatusTests tests/SystemStatusTests.cpp)
   target_link_libraries(LumeStatusTests PRIVATE core)
   add_test(NAME system-status COMMAND LumeStatusTests)
@@ -179,7 +184,7 @@ if(BUILD_TESTING)
   set_tests_properties(gestures PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 20)
 
   # Only deterministic logic and simulated desktops belong in the no-skip gate.
-  set_tests_properties(browser-tab-cache diagnostics virtual-desktop-isolation stage-space startup-space
+  set_tests_properties(dock-alerts browser-tab-cache diagnostics virtual-desktop-isolation stage-space startup-space
     PROPERTIES LABELS "unit")
   set_tests_properties(system-status taskbar-menu update update-portable auto-start panels agent-live
     desktop-plan agent PROPERTIES LABELS "integration")

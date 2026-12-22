@@ -188,6 +188,7 @@ App::~App() {
     owner=nullptr;
     taskMenu_.canceled=true;
     ReleaseShell();
+    alerts_.Stop();
     if (taskMenu_.worker.joinable()) taskMenu_.worker.join();
     trayService_.Stop();
     statusService_.Stop();
@@ -580,6 +581,13 @@ void App::SyncBarRunning(bool dock) {
 
 void App::SyncStatus() {
     if (closing_ || preparing_!=Preparing::Ready || !bar_.hwnd) return;
+    if (model_.showDock!=alerts_.Running()) {
+        if (model_.showDock) alerts_.Start(board_.hwnd);
+        else {
+            KillTimer(board_.hwnd,DockAlertRefresh);
+            alerts_.Stop();
+        }
+    }
     const auto next=model_.showMenuBar?StatusLocation::Top:
         model_.StatusAtDock()?StatusLocation::Bottom:StatusLocation::Hidden;
     if (statusLocation_==next) return;
@@ -878,6 +886,11 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     // 预览层在前台时推迟了分区、程序坞和状态栏的重绘，取消预览时也要补一次。
     if (refreshAfterMission_) {force=true;refreshAfterMission_=false;}
     const auto fg=GetForegroundWindow();
+    if (alerts_.Running() && fg!=alertForeground_) {
+        alertForeground_=fg;
+        if (alerts_.Shell(model_,HSHELL_WINDOWACTIVATED,DockAlertService::Inspect(model_,fg),{},Clock::now()))
+            dockDirty_=true;
+    }
     const bool keepDesktop=desktopFront_ && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd ||
         fg==bar_.hwnd || fg==trayPanel_.hwnd || fg==dock_.hwnd ||
         std::ranges::any_of(zones_,[&](auto& pair){return fg==pair.second->hwnd;}));
@@ -1017,6 +1030,7 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
         else if (app.Identity()==priorWindow) shrinkFrame=priorRect;
     }
     model_.SetWindows(std::move(next),std::move(others));
+    alerts_.Reconcile(model_);
     if (localChanged) dockPreview_.Refresh(model_);
     if (shrinking>=0) model_.RevealMinimized(shrinking);
     if (dockDirty_) palette_.art.Retain(model_);
@@ -1343,6 +1357,8 @@ void App::CompleteTaskMenu(bool shown,bool timeout) {
 void App::Timer(UINT_PTR timer) {
     KillTimer(board_.hwnd,timer);
     switch (timer) {
+    case DockAlertRefresh: alerts_.Refresh();break;
+    case DockAlertWake: alertFrame_.wake={};AlertChanged();break;
     case ForgetAgentLookup:
         if (agentLookup_) {
             const auto now=GetTickCount64();
@@ -1696,7 +1712,16 @@ LRESULT CALLBACK App::Procedure(HWND hwnd,UINT message,WPARAM w,LPARAM l) {
 }
 
 LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
+    if (&s==&board_ && message && message==alerts_.ShellMessage()) {
+        if (w==HSHELL_FLASH || w==HSHELL_WINDOWACTIVATED || w==HSHELL_RUDEAPPACTIVATED) {
+            const auto source=DockAlertService::Inspect(model_,reinterpret_cast<HWND>(l));
+            const auto front=w==HSHELL_FLASH?DockAlertService::Inspect(model_,GetForegroundWindow()):DockAlertService::Source{};
+            if (alerts_.Shell(model_,w,source,front,Clock::now())) AlertChanged();
+        }
+        return 0;
+    }
     if (taskbarCreated_ && message==taskbarCreated_ && s.view==View::Board) {
+        if (alerts_.ShellMessage()) RegisterShellHookWindow(board_.hwnd);
         bars_.Restore();
         if (preparing_!=Preparing::Ready) startupAreaChanged_=true;
         AddTrayIcon();
@@ -2254,6 +2279,13 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         return 0;
     case nameDone: if (input_.finished) AcceptZoneName(); return 0;
     case downloadsReady: DownloadsReady(); return 0;
+    case dockAlertChanged:
+        if (&s==&board_ && alerts_.Running()) {
+            if (!w) {
+                if (!SetTimer(board_.hwnd,DockAlertRefresh,160,nullptr)) alerts_.Refresh();
+            } else if (alerts_.Receive(model_,Clock::now())) AlertChanged();
+        }
+        return 0;
     case spaceChanged: SetTimer(board_.hwnd,DesktopChanged,24,nullptr); return 0;
     case filesChanged:
         // 持续复制文件时以第一条通知为准，后续变化合并到同一批，不无限推迟。

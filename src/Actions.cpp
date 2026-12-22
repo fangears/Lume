@@ -900,6 +900,11 @@ bool App::ShowDesktop() {
 
 void App::Fire(Surface& s,Button button) {
     int i=button.index;
+    if (&s==&dock_ && alerts_.Click(model_,button)) {
+        const int top=s.layout.bounds.y;
+        AlertChanged();
+        button.box.y+=top-s.layout.bounds.y;
+    }
     if (&s!=&trayPanel_ && button.action!=Action::TrayMore) TrayPanel(false);
     if (&s!=&downloads_ && button.action!=Action::Downloads) StackDownloads(false);
     if (&s==&downloads_ && button.action==Action::Close) {StackDownloads(false); return;}

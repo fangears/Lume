@@ -14,6 +14,7 @@
 #include "StageView.h"
 #include "ZoneSnap.h"
 #include "Services/StageManager.h"
+#include "Services/DockAlertService.h"
 #include "Services/DesktopPlan.h"
 #include "Services/TouchpadGesture.h"
 #include "Services/ShellVisibility.h"
@@ -86,7 +87,7 @@ private:
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
         TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
         StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled,RecordTab,PreviewLeave,ForgetAgentLookup,
-        QuickSettingsReady,HealthSettled
+        QuickSettingsReady,HealthSettled,DockAlertRefresh,DockAlertWake
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -178,6 +179,9 @@ private:
     void CheckPreview();
     void PickPreview(UINT_PTR token);
     DockThumbnails dockThumbnails_;
+    DockAlertService alerts_;
+    DockAlertService::Frame alertFrame_;
+    HWND alertForeground_{};
     Genie genie_;
     MissionControl mission_;
     TouchpadGesture touchpad_;
@@ -446,7 +450,9 @@ private:
     RECT MinimizedIcon(HWND source) const;
     void AnimateMinimize(int index,RECT frame);
     void AimDock(Surface&,const POINT* client=nullptr);
-    void AdvanceDock(Surface&,Clock::time_point);
+    void AdvanceDock(Surface&,Clock::time_point,bool alertChanged=false);
+    bool UpdateAlerts(Layout&,Clock::time_point);
+    void AlertChanged();
     bool Animating() const;
     void Flyout();
     void Calendar(bool show);

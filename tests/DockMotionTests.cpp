@@ -120,6 +120,47 @@ void CheckContinuousWave(const Layout& base, int width, int zoom = defaultDockZo
         }
     }
 }
+void Bounce() {
+    Model m;
+    WindowItem app;
+    app.handle=reinterpret_cast<HWND>(UINT_PTR{42});
+    app.processId=42;
+    app.previewSize={1100,1500};
+    for (bool preview:{false,true}) for (int zoom:{0,125,200}) {
+        app.isMinimized=preview;
+        m.SetWindows({app});
+        m.dockMagnify=zoom!=0;
+        const auto base=m.Dock();
+        auto frame=base;
+        const auto it=std::ranges::find(frame.buttons,preview?Action::RestoreWindow:Action::Switch,&Button::action);
+        EXPECT_DOCK(it!=frame.buttons.end());
+        const size_t i=size_t(it-frame.buttons.begin());
+        const auto reserve=DockMotion::BufferSize(base,zoom);
+        DockMotion motion;
+        motion.SetBase(frame,m.width,zoom);
+        for (bool hover:{false,true}) {
+            if (hover && zoom) motion.Aim(X(base,i),false,{});
+            motion.Tick(frame,{});
+            const auto rest=frame;
+            for (short step:{short(1),short(855),short(960),short(0)}) {
+                it->bounce64=step;
+                it->bouncing=step!=0;
+                EXPECT_DOCK(motion.Tick(frame,{},true));
+                CheckFrame(base,frame,m.width);
+                EXPECT_DOCK(frame.bounds.h+6<=reserve.cy);
+                EXPECT_DOCK(it->icon.y>=0 && frame.bounds.y+frame.viewport.y==base.bounds.y);
+                const auto& prior=rest.buttons[i];
+                EXPECT_DOCK((frame.bounds.y+it->icon.y)*64+it->fine.y+step==
+                    (rest.bounds.y+prior.icon.y)*64+prior.fine.y);
+                if (!hover && step) {
+                    EXPECT_DOCK(frame.viewport.y>=18);
+                    EXPECT_DOCK(frame.buttons.front().box.y>=frame.viewport.y);
+                }
+            }
+            EXPECT_DOCK(frame==rest);
+        }
+    }
+}
 void VariableTiles() {
     Model m;
     std::vector<WindowItem> windows;
@@ -149,6 +190,7 @@ void VariableTiles() {
 } // namespace
 
 void TestDockMotion() {
+    Bounce();
     VariableTiles();
     Model model;
     const auto screen = reinterpret_cast<HMONITOR>(UINT_PTR{7});

@@ -218,6 +218,9 @@ void App::PresentDock(Surface& s) {
 void App::PlaceDock(Surface& s,Layout layout,bool force) {
     const bool visible=IsWindowVisible(s.hwnd);
     if (drag_.source==&s) return;
+    alerts_.Reconcile(model_);
+    UpdateAlerts(layout,Clock::now());
+    if (alertFrame_.moving) clock_.Request();
     s.motion.SetBase(layout,model_.DockWidth(),model_.dockZoom);
     const bool changed=layout!=s.layout;
     if (changed) {
@@ -274,6 +277,8 @@ void App::DockEdges(bool show) {
 }
 
 void App::HideDock(Surface& s) {
+    if (alertFrame_.wake!=Clock::time_point{}) KillTimer(board_.hwnd,DockAlertWake);
+    alertFrame_={};
     if (model_.StatusAtDock() && IsWindowVisible(bar_.hwnd)) {
         SetHot(bar_,-1);
         bar_.pointer={};
@@ -310,12 +315,35 @@ void App::AimDock(Surface& s,const POINT* client) {
     clock_.Request();
 }
 
-void App::AdvanceDock(Surface& s,Clock::time_point now) {
+bool App::UpdateAlerts(Layout& layout,Clock::time_point now) {
+    const auto previous=alertFrame_.wake;
+    alertFrame_=alerts_.Apply(model_,layout,now,animations_);
+    if (previous!=alertFrame_.wake) {
+        if (previous!=Clock::time_point{}) KillTimer(board_.hwnd,DockAlertWake);
+        if (alertFrame_.wake>now) {
+            const auto delay=std::chrono::ceil<std::chrono::milliseconds>(alertFrame_.wake-now);
+            SetTimer(board_.hwnd,DockAlertWake,UINT(delay.count()),nullptr);
+        }
+    }
+    return alertFrame_.changed;
+}
+
+void App::AlertChanged() {
+    if (closing_ || drag_.dock || !IsWindowVisible(dock_.hwnd)) return;
+    AdvanceDock(dock_,Clock::now(),true);
+    if (alertFrame_.moving) clock_.Request();
+}
+
+void App::AdvanceDock(Surface& s,Clock::time_point now,bool alertChanged) {
     if (drag_.dock) {
         if (drag_.dock->Tick(now)) PresentDock(s);
         return;
     }
-    if (!s.motion.Active() || !s.motion.Tick(s.layout,now)) return;
+    const bool sample=alertChanged || alertFrame_.moving;
+    if (!sample && !s.motion.Active()) return;
+    if (!IsWindowVisible(s.hwnd)) {s.motion.Clear();alertFrame_.moving=false;return;}
+    const bool changed=sample && UpdateAlerts(s.layout,now);
+    if (!s.motion.Tick(s.layout,now,changed) && !changed) return;
     PresentDock(s);
     if (s.tracking && s.pointer.pressed<0) {
         POINT p{};
@@ -337,6 +365,7 @@ void App::AdvancePanel(Surface& panel,Clock::time_point now) {
 }
 
 bool App::Animating() const {
+    if (alertFrame_.moving && !drag_.dock && IsWindowVisible(dock_.hwnd)) return true;
     if (genie_.Active() || mission_.Moving()) return true;
     if (drag_.dock && drag_.dock->Moving()) return true;
     if (control_.appear.duration || calendar_.appear.duration) return true;

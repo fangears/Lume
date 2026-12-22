@@ -35,6 +35,7 @@ inline constexpr UINT tabsReady=WM_APP+28;
 inline constexpr UINT statusChanged=WM_APP+29;
 inline constexpr UINT agentConfirm=WM_APP+30;
 inline constexpr UINT resetDefaults=WM_APP+31;
+inline constexpr UINT dockAlertChanged=WM_APP+32;
 // WM_APP+50: FrameClock::Pulse (FrameClock.h)
 
 } // namespace lume

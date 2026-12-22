@@ -17,7 +17,7 @@ public:
     void SetBase(Layout& dock, int availableWidth, int zoom = defaultDockZoom);
     void Aim(double x, bool animate = true, Time now = std::chrono::steady_clock::now());
     void Leave(bool animate = true, Time now = std::chrono::steady_clock::now());
-    bool Tick(Layout& dock, Time now);
+    bool Tick(Layout& dock, Time now, bool reshape=false);
     bool Active() const { return active_; }
     void Clear();
 

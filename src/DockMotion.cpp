@@ -7,7 +7,10 @@ namespace {
 double Center(Box r) { return r.x + r.w * 0.5; }
 int Round(double n) { return static_cast<int>(std::round(n)); }
 int Lift(int extra) { return Round(extra * .28); }
-constexpr int wingPadding=4, iconInset=14;
+constexpr int wingPadding=4, iconInset=14, bounceHeadroom=18;
+bool Bouncing(const Layout& dock) {
+    return std::ranges::any_of(dock.buttons,[](const Button& b){return b.bouncing || b.bounce64>0;});
+}
 double Magnification(int zoom) {
     return (std::clamp(zoom, dockZoomLevels.front(), dockZoomLevels.back()) - 100) * .01;
 }
@@ -16,7 +19,7 @@ double Magnification(int zoom) {
 SIZE DockMotion::BufferSize(const Layout& dock, int zoom) {
     // 从静止底板计算，第一次移入前即可预留两翼、上移、底边和缩放取整的余量。
     const int peak=zoom?Round((56-iconInset)*Magnification(zoom)):0;
-    return {dock.viewport.w+2*(peak+wingPadding)+2,dock.viewport.h+peak+Lift(peak)+6+2};
+    return {dock.viewport.w+2*(peak+wingPadding)+2,dock.viewport.h+peak+Lift(peak)+bounceHeadroom+6+2};
 }
 
 void DockMotion::Prepare(Layout& dock, int width, double amount, double peak, int zoom) {
@@ -92,7 +95,7 @@ void DockMotion::SetBase(Layout& dock, int availableWidth, int zoom) {
     }
     target_ = std::clamp(target_, first_, last_);
     focus_ = std::clamp(focus_, first_, last_);
-    if (strength_ > 0.) Shape(dock);
+    if (strength_ > 0. || Bouncing(dock)) Shape(dock);
 }
 
 void DockMotion::Aim(double x, bool animate, Time now) {
@@ -114,11 +117,12 @@ void DockMotion::Leave(bool animate, Time now) {
     instant_ = !animate;
 }
 
-bool DockMotion::Tick(Layout& dock, Time now) {
-    if (!active_) return false;
+bool DockMotion::Tick(Layout& dock, Time now, bool reshape) {
+    if (cells_.empty()) return false;
     if (cells_.size() != dock.buttons.size()) { Clear(); return false; }
+    if (!active_) return reshape && Shape(dock);
     const double dt = std::chrono::duration<double>(now - previous_).count();
-    if (dt <= 0 && !instant_) return false;
+    if (dt <= 0 && !instant_) return reshape && Shape(dock);
     previous_ = now;
     const double goal = hovered_ ? 1. : 0.;
     if (instant_ || dt >= .25) {
@@ -177,7 +181,8 @@ bool DockMotion::Shape(Layout& dock) {
         cell.right = std::max(0., cell.left + expansion(cell));
     }
     const int wing = strength > 0. ? wing_ : 0;
-    const int rise = strength > 0. ? rise_ : 0;
+    // 两跳之间保留同一个透明外框，仅跳起的图标向上扩展命中区。
+    const int rise = (strength > 0. ? rise_ : 0) + (Bouncing(dock)?bounceHeadroom:0);
     const Box frame{base_.x - wing, base_.y - rise, base_.w + 2 * wing, base_.h + rise};
     const auto& first = cells_.front();
     const auto& last = cells_.back();
@@ -201,7 +206,7 @@ bool DockMotion::Shape(Layout& dock) {
         const int extra = Round(cell.extra * scale);
         const double growY=cell.icon.w?cell.extra*scale*cell.icon.h/cell.icon.w:0.;
         const int taller=Round(growY);
-        const int jump = taller + Lift(taller);
+        const int jump = taller + Lift(taller) + Round(b.bounce64/64.);
         const Box hit{cell.hit.x + wing + left, cell.hit.y + rise - jump,
                       cell.hit.w + right - left, cell.hit.h + jump};
         Box icon{};
@@ -213,7 +218,7 @@ bool DockMotion::Shape(Layout& dock) {
             const auto preciseX=(cell.left+cell.right-cell.extra)*scale*.5;
             const auto preciseSize=cell.extra*scale;
             fine.x=static_cast<short>(Round((preciseX-Round(preciseX))*64));
-            fine.y=static_cast<short>(Round((jump-1.28*growY)*64));
+            fine.y=static_cast<short>(Round((jump-1.28*growY)*64)-b.bounce64);
             fine.size=static_cast<short>(Round((preciseSize-extra)*64));
         }
         changed |= b.box != hit || b.icon != icon || b.fine != fine;
