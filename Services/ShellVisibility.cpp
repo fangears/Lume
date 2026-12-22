@@ -15,6 +15,11 @@ constexpr wchar_t ownerKey[] = L"Lume.ShellVisibility.Owner.2";
 constexpr wchar_t bottomKey[] = L"Lume.ShellVisibility.Bottom.3";
 constexpr wchar_t leftKey[] = L"Lume.ShellVisibility.Left.5";
 constexpr wchar_t rightKey[] = L"Lume.ShellVisibility.Right.8";
+constexpr wchar_t styleKey[] = L"Lume.ShellVisibility.Style.1";
+constexpr wchar_t layerKey[] = L"Lume.ShellVisibility.Layer.1";
+constexpr wchar_t colorKey[] = L"Lume.ShellVisibility.Color.1";
+constexpr LONG_PTR barMask = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+constexpr UINT positionFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
 constexpr std::wstring_view guardPrefix = L"--shell-guard=";
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
 using shell::Release;
@@ -87,8 +92,15 @@ Targets Locate() {
     return result;
 }
 
-bool Hidden(HWND window) {
-    return window && IsWindow(window) && !IsWindowVisible(window);
+bool IsBar(HWND window) {
+    return ClassIs(window,L"Shell_TrayWnd") || ClassIs(window,L"Shell_SecondaryTrayWnd");
+}
+
+bool TransparentBar(HWND window) {
+    BYTE alpha{};
+    DWORD flags{};
+    return (GetWindowLongPtrW(window,GWL_EXSTYLE)&barMask)==barMask &&
+           GetLayeredWindowAttributes(window,nullptr,&alpha,&flags) && (flags&LWA_ALPHA) && alpha==0;
 }
 
 HANDLE Marker(DWORD pid) {
@@ -244,16 +256,89 @@ bool RestoreBottom(HWND window) {
     return true;
 }
 
-bool Visibility(HWND window, bool show) {
-    constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE;
-    // 外壳无响应时跳过接管。异步显示只代表消息已投递，不能据此撤销恢复标记。
+bool Responsive(HWND window) {
     DWORD_PTR unused{};
-    if (SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 120, &unused) &&
-        SetWindowPos(window, nullptr, 0, 0, 0, 0, flags | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)) &&
+    return SendMessageTimeoutW(window, WM_NULL, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 120, &unused)!=0;
+}
+
+bool Visibility(HWND window, bool show) {
+    // 外壳无响应时跳过接管。异步显示只代表消息已投递，不能据此撤销恢复标记。
+    if (Responsive(window) &&
+        SetWindowPos(window, nullptr, 0, 0, 0, 0, positionFlags | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW)) &&
         ((GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) != 0) == show)
         return !show || IsWindowVisible(window);
     if (show) ShowWindowAsync(window, SW_SHOWNOACTIVATE);
     return show && IsWindowVisible(window);
+}
+
+// 属性只存数值，守护进程无需访问主进程内存。最后写入样式标记，之后才能改窗口。
+// 只保存接管的两位，保留外壳期间对其他样式的修改。最低位区分原样式为零与尚未保存。
+bool SaveBar(HWND window,LONG_PTR style) {
+    if (GetPropW(window,styleKey)) return true;
+    COLORREF color{};
+    BYTE alpha{};
+    DWORD flags{};
+    if ((style&WS_EX_LAYERED) && GetLayeredWindowAttributes(window,&color,&alpha,&flags)) {
+        if (color && !SetPropW(window,colorKey,Marker(color))) return false;
+        if (!SetPropW(window,layerKey,Marker((flags<<8)|alpha))) return false;
+    }
+    return SetPropW(window,styleKey,Marker(static_cast<DWORD>(style&barMask)|1u))!=FALSE;
+}
+
+bool SetBarStyle(HWND window,LONG_PTR style) {
+    SetLastError(ERROR_SUCCESS);
+    return SetWindowLongPtrW(window,GWL_EXSTYLE,style)!=0 || GetLastError()==ERROR_SUCCESS;
+}
+
+bool HideBar(HWND window,DWORD pid) {
+    if (IsWindowVisible(window) && TransparentBar(window)) return true;
+    if (!Responsive(window) || !Owns(window,pid)) return false;
+    const auto style=GetWindowLongPtrW(window,GWL_EXSTYLE);
+    if (!SaveBar(window,style)) return false;
+    // Windows 11 依赖任务栏的可见位处理系统快捷键。先透明再修复丢失的可见位。
+    if ((style&barMask)!=barMask && !SetBarStyle(window,style|barMask)) return false;
+    if (!SetLayeredWindowAttributes(window,0,0,LWA_ALPHA)) return false;
+    if (!IsWindowVisible(window) && !Visibility(window,true)) return false;
+    return TransparentBar(window);
+}
+
+bool RestoreBar(HWND window,DWORD pid) {
+    const auto saved=reinterpret_cast<LONG_PTR>(GetPropW(window,styleKey));
+    if (saved) {
+        if (!Responsive(window)) return false;
+        const auto layer=static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(GetPropW(window,layerKey)));
+        const auto color=static_cast<COLORREF>(reinterpret_cast<ULONG_PTR>(GetPropW(window,colorKey)));
+        if (!Owns(window,pid) || !GetPropW(window,styleKey)) return false;
+        const auto current=GetWindowLongPtrW(window,GWL_EXSTYLE);
+        const auto original=(current&~barMask)|(saved&barMask);
+        // 原先有分层样式但未设置全局透明度时，重置分层位以清除本次透明度。
+        if (!layer && (original&WS_EX_LAYERED) && !SetBarStyle(window,original&~WS_EX_LAYERED)) return false;
+        if (!SetBarStyle(window,original)) return false;
+        if (layer && !SetLayeredWindowAttributes(window,color,LOBYTE(layer),layer>>8)) return false;
+        if (!SetWindowPos(window,nullptr,0,0,0,0,positionFlags|SWP_FRAMECHANGED) ||
+            !RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_FRAME|RDW_ALLCHILDREN)) return false;
+        if ((GetWindowLongPtrW(window,GWL_EXSTYLE)&barMask)!=(original&barMask) || !Owns(window,pid)) return false;
+        if (layer) {
+            COLORREF actualColor{};
+            BYTE actualAlpha{};
+            DWORD actualFlags{};
+            if (!GetLayeredWindowAttributes(window,&actualColor,&actualAlpha,&actualFlags) ||
+                actualFlags!=(layer>>8) || ((actualFlags&LWA_ALPHA) && actualAlpha!=LOBYTE(layer)) ||
+                ((actualFlags&LWA_COLORKEY) && actualColor!=color)) return false;
+        }
+        RemovePropW(window,styleKey);
+    }
+    // 也清理写入快照途中异常退出留下的字段。
+    RemovePropW(window,layerKey);
+    RemovePropW(window,colorKey);
+    return true;
+}
+
+bool RestoreVisibility(HWND window,DWORD pid) {
+    if (IsBar(window) && !RestoreBar(window,pid)) return false;
+    // 旧版任务栏与桌面图标只有可见位被清除。父窗口尚未显示时保留标记供重试。
+    if (!(GetWindowLongPtrW(window,GWL_STYLE)&WS_VISIBLE)) Visibility(window,true);
+    return IsWindowVisible(window)!=FALSE;
 }
 
 std::wstring AliveMutex(DWORD pid) {
@@ -272,14 +357,16 @@ std::wstring ImagePathOf(HANDLE process) {
 
 namespace shell {
 
+bool IsHidden(HWND window) {
+    return window && IsWindow(window) && (!IsWindowVisible(window) || (IsBar(window) && TransparentBar(window)));
+}
+
 bool Release(HWND window, DWORD pid) {
     if (!pid || !Owns(window, pid)) return true;
     const bool inset=SetInset(window,MonitorFromWindow(window,MONITOR_DEFAULTTONULL),0);
     const bool restored=RestoreBottom(window);
     if (!Owns(window,pid)) return true;
-    if (!(GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE)) Visibility(window,true);
-    // 确认父窗口链也已显示。桌面列表恢复后请求重绘，避免壁纸宿主保留空白画面。
-    if (!IsWindowVisible(window) || !restored || !inset) return false;
+    if (!RestoreVisibility(window,pid) || !restored || !inset) return false;
     if (ClassIs(window,L"SysListView32"))
         RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
     if (Owns(window,pid)) RemovePropW(window,ownerKey);
@@ -317,11 +404,13 @@ Recovery Reclaim(HWND window) {
 
 bool Hide(HWND window, DWORD pid) {
     if (!window || !pid || !IsWindow(window)) return false;
-    if (Hidden(window)) return true;
+    const bool bar=IsBar(window);
+    if (bar && Owns(window,pid)) return HideBar(window,pid);
+    if (IsHidden(window)) return true;
     // 先登记后隐藏。主进程在任意一步中止时，守护进程都能按所有权恢复。
     if (!Owns(window, pid) &&
         (GetPropW(window, ownerKey) || !SetPropW(window, ownerKey, Marker(pid)))) return false;
-    if (Visibility(window, false)) return true;
+    if (bar ? HideBar(window,pid) : Visibility(window,false)) return true;
     Release(window, pid);
     return false;
 }
@@ -338,7 +427,7 @@ int RecoverTargets(DWORD owner,const Targets& original={},bool singlePass=false,
         // 避免 SetInset(0) 读取旧 rcWork 后覆盖资源管理器恢复出的主屏工作区。
         const auto now=Locate();
         auto showOnly=[owner](HWND h) {
-            if (Owns(h,owner) && !(GetWindowLongPtrW(h,GWL_STYLE)&WS_VISIBLE)) Visibility(h,true);
+            if (Owns(h,owner)) RestoreVisibility(h,owner);
         };
         now.Each(showOnly);
         original.Each(showOnly);
@@ -418,33 +507,34 @@ bool ShellVisibility::Refresh() {
     icons_ = next.icons;
     secondary_=next.secondary;
 
-    const bool retiredHidden=std::ranges::any_of(retired_,[](HWND h) {
-        return IsWindow(h) && !(GetWindowLongPtrW(h,GWL_STYLE)&WS_VISIBLE);
+    const bool pending=std::ranges::any_of(retired_,[](HWND h) {
+        return IsWindow(h) && (GetPropW(h,styleKey) || !(GetWindowLongPtrW(h,GWL_STYLE)&WS_VISIBLE));
     });
-    const bool needGuard = retiredHidden ||
-                           (hideTaskbar_ && taskbar_ && (IsWindowVisible(taskbar_) || Owns(taskbar_, pid))) ||
-                           (hideIcons_ && icons_ && (IsWindowVisible(icons_) || Owns(icons_, pid))) ||
-                           (hideTaskbar_ && std::ranges::any_of(secondary_,[&](auto h){
-                               return IsWindowVisible(h) || Owns(h,pid);
-                           }));
+    const auto needsGuard=[pid](HWND h) {return h && (Owns(h,pid) || !shell::IsHidden(h));};
+    const bool needGuard = pending || peeking_ ||
+                           (hideTaskbar_ && needsGuard(taskbar_)) ||
+                           (hideIcons_ && needsGuard(icons_)) ||
+                           (hideTaskbar_ && std::ranges::any_of(secondary_,needsGuard));
     if (needGuard && !EnsureGuard()) {
         Release(taskbar_, pid);
         Release(icons_, pid);
         for (auto side:secondary_) Release(side,pid);
         return false;
     }
-    const bool barOk = !hideTaskbar_ || peeking_ || Hidden(taskbar_) || (guard_ && Hide(taskbar_, pid));
-    const bool iconsOk = !hideIcons_ || Hidden(icons_) || (guard_ && Hide(icons_, pid));
+    const auto hide=[&](HWND h) {return guard_ ? Hide(h,pid) : shell::IsHidden(h);};
+    const bool barOk = !hideTaskbar_ || peeking_ || hide(taskbar_);
+    const bool iconsOk = !hideIcons_ || hide(icons_);
     bool sideOk=true,sideOwned=false;
     if (hideTaskbar_ && guard_) for (auto side:secondary_) {
-        if (!Hidden(side) && !Hide(side,pid)) sideOk=false;
+        const bool hidden=hide(side);
+        if (!hidden) sideOk=false;
         if (Owns(side,pid)) {
             sideOwned=true;
-            if (Hidden(side)) FreeBottom(side);
+            if (hidden) FreeBottom(side);
         }
     }
-    if (!Owns(taskbar_, pid) && !Owns(icons_, pid) && !sideOwned && !retiredHidden) StopGuard();
-    return barOk && iconsOk && sideOk && !retiredHidden;
+    if (!peeking_ && !Owns(taskbar_, pid) && !Owns(icons_, pid) && !sideOwned && !pending) StopGuard();
+    return barOk && iconsOk && sideOk && !pending;
 }
 
 void ShellVisibility::Restore() {
@@ -463,24 +553,41 @@ void ShellVisibility::Restore() {
 // 用户显式要求查看原生托盘时短暂借回主屏栏，不改变隐藏偏好或副屏。
 bool ShellVisibility::PeekPrimary(bool show) {
     if (show==peeking_) return true;
-    if (!hideTaskbar_ || !guard_ || !Owns(taskbar_,GetCurrentProcessId())) {
+    const auto pid=GetCurrentProcessId();
+    if (!hideTaskbar_ || !guard_ || !taskbar_ || (show && !Owns(taskbar_,pid))) {
         peeking_=false;
         return false;
     }
-    if (!Visibility(taskbar_,show)) return false;
+    if (show) {
+        // 仅当侧栏仍依赖工作区占位时保留其所有权，避免查看托盘引起最大化窗口跳动。
+        const bool reserved=GetPropW(taskbar_,leftKey) || GetPropW(taskbar_,rightKey);
+        if (!(reserved ? RestoreVisibility(taskbar_,pid) : Release(taskbar_,pid))) return false;
+    } else {
+        // 查看期间资源管理器可能重建任务栏，不接管已复用的窗口句柄。
+        if (Locate().taskbar!=taskbar_) {
+            peeking_=false;
+            return Refresh();
+        }
+        if (!Hide(taskbar_,pid)) return false;
+    }
     peeking_=show;
     return true;
 }
 
-bool ShellVisibility::TaskbarHidden() const { return peeking_ || Hidden(taskbar_); }
-bool ShellVisibility::IconsHidden() const { return Hidden(icons_); }
+bool ShellVisibility::TaskbarHidden() const {
+    if (peeking_) return true;
+    if (hideTaskbar_ && Owns(taskbar_,GetCurrentProcessId())) return RehideBar(taskbar_);
+    return shell::IsHidden(taskbar_);
+}
+bool ShellVisibility::IconsHidden() const { return shell::IsHidden(icons_); }
 
 bool ShellVisibility::RehideBar(HWND window) const {
-    if (!hideTaskbar_ || !guard_ || !window || !Owns(window,GetCurrentProcessId())) return false;
+    if (!hideTaskbar_ || !guard_ || !window) return false;
     if (window==taskbar_) {
         if (peeking_) return true;
     } else if (std::ranges::find(secondary_,window)==secondary_.end()) return false;
-    return Hidden(window) || Visibility(window,false);
+    const auto pid=GetCurrentProcessId();
+    return Owns(window,pid) && HideBar(window,pid);
 }
 
 HWND ShellVisibility::Anchor(HMONITOR screen) const {
@@ -528,7 +635,7 @@ void ShellVisibility::SyncWorkArea() {
 
 bool ShellVisibility::Interested(HWND window) const {
     if (!window || (!hideTaskbar_ && !hideIcons_)) return false;
-    if (hideTaskbar_ && (ClassIs(window, L"Shell_TrayWnd") || ClassIs(window,L"Shell_SecondaryTrayWnd"))) return true;
+    if (hideTaskbar_ && IsBar(window)) return true;
     if (!hideIcons_) return false;
     if (ClassIs(window, L"SysListView32")) window = GetParent(window);
     if (!ClassIs(window, L"SHELLDLL_DefView")) return false;

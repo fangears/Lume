@@ -243,10 +243,11 @@ void RecoveryCheck() {
                 "fixture visibility failed");
     };
     show(host.hwnd,true);
-    Require(h && Hide(h,pid) && !GetPropW(h,key) && Release(h,pid) && !IsWindowVisible(h),
+    Require(!IsHidden(nullptr) && !IsHidden(host.hwnd),"transparent non-taskbar mistaken for a hidden bar");
+    Require(h && IsHidden(h) && Hide(h,pid) && !GetPropW(h,key) && Release(h,pid) && !IsWindowVisible(h),
             "originally hidden window claimed or shown");
     show(h,true);
-    Require(IsWindowVisible(h) && Hide(h,pid) && !IsWindowVisible(h) && GetPropW(h,key),
+    Require(!IsHidden(h) && Hide(h,pid) && !IsWindowVisible(h) && IsHidden(h) && GetPropW(h,key),
             "hidden window not protected");
     Require(Reclaim(h)==Recovery::InUse && Release(h,pid+1) && !IsWindowVisible(h) && GetPropW(h,key),
             "another instance removed an active marker");
@@ -275,7 +276,7 @@ void RecoveryCheck() {
     const auto marker=reinterpret_cast<HANDLE>(static_cast<ULONG_PTR>(process.dwProcessId));
     const bool restored=wait==WAIT_OBJECT_0 && SetPropW(h,key,marker) && Reclaim(h)==Recovery::Done;
     CloseHandle(process.hProcess);
-    Require(restored && IsWindowVisible(h) && !GetPropW(h,key),"legacy owner recovery failed");
+    Require(restored && IsWindowVisible(h) && !IsHidden(h) && !GetPropW(h,key),"legacy owner recovery failed");
     std::puts("Shell ownership, initially hidden windows, retry, and orphan marker recovery passed.");
 }
 

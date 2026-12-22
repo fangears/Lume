@@ -2,6 +2,7 @@
 #include "Services/WindowService.h"
 #include "Services/StageManager.h"
 #include "Services/ShellVisibility.h"
+#include "Services/ShellOwnership.h"
 #include <shobjidl.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <string_view>
 
 namespace {
+using lume::shell::IsHidden;
 using Microsoft::WRL::ComPtr;
 struct WindowScope {
     HWND hwnd{};
@@ -44,7 +46,7 @@ void Report() {
     UINT sideDpi{};
     while ((side=FindWindowExW(nullptr,side,L"Shell_SecondaryTrayWnd",nullptr))) {
         ++secondary;
-        if (IsWindowVisible(side)) ++sideVisible;
+        if (!IsHidden(side)) ++sideVisible;
         MONITORINFO info{sizeof(info)};
         RECT r{};
         if (GetMonitorInfoW(MonitorFromWindow(side,MONITOR_DEFAULTTONULL),&info) && GetWindowRect(side,&r)) {
@@ -114,7 +116,7 @@ void Report() {
     std::printf("\"sideBandHeight\":%ld,\"sideBarHeight\":%ld,\"sideDpi\":%u,",bandHeight,barHeight,sideDpi);
     std::printf("\"sideDocks\":%d,\"sideFits\":%d,\"sideHit\":%d,",sideDocks,sideFits,sideHit);
     std::printf("\"taskbar\":%d,\"icons\":%d,\"zones\":%d,\"exposed\":%d,\"work\":[%ld,%ld,%ld,%ld]}\n",
-        bar?!!IsWindowVisible(bar):-1,icons?!!IsWindowVisible(icons):-1,visible,exposed,r.left,r.top,r.right,r.bottom);
+        bar?!IsHidden(bar):-1,icons?!!IsWindowVisible(icons):-1,visible,exposed,r.left,r.top,r.right,r.bottom);
 }
 
 // 只核对不同屏幕的命中分类，不发鼠标或激活消息，也不记录窗口标题。
@@ -156,7 +158,7 @@ void DispatchPending() {
 int ShellRecovery() {
     if (FindWindowW(L"Lume.Desktop.Board.1",nullptr)) return 77;
     std::vector<std::pair<HWND,bool>> windows;
-    auto record=[&](HWND h){if (h) windows.emplace_back(h,!!IsWindowVisible(h));};
+    auto record=[&](HWND h){if (h) windows.emplace_back(h,!IsHidden(h));};
     record(FindWindowW(L"Shell_TrayWnd",nullptr));
     record(DesktopList());
     HWND side{};
@@ -182,7 +184,8 @@ int ShellRecovery() {
     do {
         DispatchPending();
         if (std::ranges::all_of(windows,[](auto& item){
-            return IsWindow(item.first) && !!IsWindowVisible(item.first)==item.second;
+            return IsWindow(item.first) && !IsHidden(item.first)==item.second &&
+                   !GetPropW(item.first,L"Lume.ShellVisibility.Owner.2");
         }) && std::ranges::all_of(areas,[](auto& item) {
             MONITORINFO info{sizeof(info)};
             return GetMonitorInfoW(item.first,&info) && EqualRect(&info.rcWork,&item.second);
@@ -599,12 +602,13 @@ int wmain(int argc,wchar_t** argv) {
         HWND primary=FindWindowW(L"Shell_TrayWnd",nullptr);
         if (primary && reinterpret_cast<UINT_PTR>(GetPropW(primary,L"Lume.ShellVisibility.Owner.2"))==
                        GetCurrentProcessId()) {
-            if (!shell.PeekPrimary(true) || !shell.Peeking() || !shell.RehideBar(primary) || !shell.Refresh() ||
-                !IsWindowVisible(primary) || !shell.IconsHidden()) return 2;
+            if (!IsWindowVisible(primary) || !IsHidden(primary) || !shell.PeekPrimary(true) ||
+                !shell.Peeking() || !shell.RehideBar(primary) || !shell.Refresh() ||
+                IsHidden(primary) || !shell.IconsHidden()) return 2;
             HWND probe{};
             while ((probe=FindWindowExW(nullptr,probe,L"Shell_SecondaryTrayWnd",nullptr)))
-                if (IsWindowVisible(probe)) return 3;
-            if (!shell.PeekPrimary(false) || shell.Peeking() || IsWindowVisible(primary)) return 4;
+                if (!IsHidden(probe)) return 3;
+            if (!shell.PeekPrimary(false) || shell.Peeking() || !IsWindowVisible(primary) || !IsHidden(primary)) return 4;
             if (shell.RehideBar(DesktopList()) || shell.RehideBar(GetShellWindow())) return 5;
         }
         shell.SyncWorkArea();
@@ -619,7 +623,8 @@ int wmain(int argc,wchar_t** argv) {
                 auto expected=original.rcWork;
                 expected.left+=width;
                 if (!lume::ShellVisibility::Inset(bar,screen,width) ||
-                    !GetMonitorInfoW(screen,&now) || !EqualRect(&now.rcWork,&expected) || IsWindowVisible(bar))
+                    !GetMonitorInfoW(screen,&now) || !EqualRect(&now.rcWork,&expected) ||
+                    !IsWindowVisible(bar) || !IsHidden(bar))
                     return false;
             }
             return true;
@@ -628,9 +633,8 @@ int wmain(int argc,wchar_t** argv) {
         HWND side{};
         UINT hidden=0;
         while ((side=FindWindowExW(nullptr,side,L"Shell_SecondaryTrayWnd",nullptr))) {
-            if (!IsWindowVisible(side) &&
-                reinterpret_cast<UINT_PTR>(GetPropW(side,L"Lume.ShellVisibility.Owner.2"))==GetCurrentProcessId()) {
-                if (!shell.RehideBar(side) || IsWindowVisible(side)) return 6;
+            if (reinterpret_cast<UINT_PTR>(GetPropW(side,L"Lume.ShellVisibility.Owner.2"))==GetCurrentProcessId()) {
+                if (!shell.RehideBar(side) || !IsWindowVisible(side) || !IsHidden(side)) return 6;
                 if (!reserve(side)) return 8;
                 ++hidden;
             }

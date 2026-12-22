@@ -9,7 +9,9 @@ namespace fixture {
 constexpr wchar_t prefix[]=L"Lume.Test.Shell.";
 constexpr wchar_t hostClass[]=L"Lume.Test.Shell.Host";
 constexpr wchar_t key[]=L"Lume.ShellVisibility.Owner.2";
-HWND bar{},view{},list{};
+HWND bar{},side{},view{},list{};
+constexpr COLORREF tint=RGB(33,88,144);
+constexpr BYTE opacity=173;
 constexpr UINT verify=WM_APP+33;
 bool isolated() {
     DWORD size{};
@@ -41,21 +43,77 @@ bool checks(HWND window,DWORD pid,bool shown) {
     return window && (IsWindowVisible(window)!=FALSE)==shown &&
            reinterpret_cast<ULONG_PTR>(GetPropW(window,key))==pid;
 }
+bool barState(HWND window,DWORD pid,bool masked) {
+    if (!checks(window,pid,true) || lume::shell::IsHidden(window)!=masked) return false;
+    const auto style=GetWindowLongPtrW(window,GWL_EXSTYLE);
+    BYTE alpha{};
+    DWORD flags{};
+    COLORREF color{};
+    const bool layered=GetLayeredWindowAttributes(window,&color,&alpha,&flags)!=FALSE;
+    if (masked) return (style&lume::barMask)==lume::barMask && layered && (flags&LWA_ALPHA) && !alpha;
+    if (GetPropW(window,lume::styleKey) || GetPropW(window,lume::layerKey) || GetPropW(window,lume::colorKey))
+        return false;
+    if (window==side) return !(style&lume::barMask);
+    return (style&lume::barMask)==WS_EX_LAYERED && layered && flags==(LWA_ALPHA|LWA_COLORKEY) &&
+           alpha==opacity && color==tint;
+}
+bool bars(DWORD pid) {
+    return barState(bar,pid,pid!=0) && barState(side,pid,pid!=0);
+}
+bool roundTripStyles() {
+    using namespace lume::shell;
+    const auto pid=GetCurrentProcessId();
+    const auto base=GetWindowLongPtrW(side,GWL_EXSTYLE);
+    constexpr DWORD styles[]{WS_EX_TRANSPARENT,WS_EX_LAYERED,WS_EX_LAYERED|WS_EX_TRANSPARENT};
+    constexpr DWORD modes[]{0,LWA_COLORKEY,LWA_ALPHA,LWA_COLORKEY|LWA_ALPHA};
+    for (const auto extra:styles) {
+        for (const DWORD mode:modes) {
+            if (mode && !(extra&WS_EX_LAYERED)) continue;
+            SetWindowLongPtrW(side,GWL_EXSTYLE,base);
+            SetWindowLongPtrW(side,GWL_EXSTYLE,base|extra);
+            if (mode && !SetLayeredWindowAttributes(side,tint,opacity,mode)) return false;
+            COLORREF color{},restoredColor{};
+            DWORD flags{},restoredFlags{};
+            BYTE alpha{},restoredAlpha{};
+            const auto layered=GetLayeredWindowAttributes(side,&color,&alpha,&flags);
+            if (!Hide(side,pid) || !barState(side,pid,true) || !Release(side,pid) ||
+                !checks(side,0,true) || GetWindowLongPtrW(side,GWL_EXSTYLE)!=(base|extra) ||
+                GetLayeredWindowAttributes(side,&restoredColor,&restoredAlpha,&restoredFlags)!=layered ||
+                flags!=restoredFlags || (flags&LWA_COLORKEY && color!=restoredColor) ||
+                (flags&LWA_ALPHA && alpha!=restoredAlpha)) {
+                std::fprintf(stderr,"style %lx, mode %lu: restored flags %lu, alpha %u\n",extra,mode,restoredFlags,restoredAlpha);
+                return false;
+            }
+        }
+    }
+    SetWindowLongPtrW(side,GWL_EXSTYLE,base);
+    return true;
+}
 bool replaceBar() {
     if (bar) DestroyWindow(bar);
     bar=create(L"Shell_TrayWnd");
-    return bar!=nullptr;
+    if (!bar) return false;
+    SetWindowLongPtrW(bar,GWL_EXSTYLE,GetWindowLongPtrW(bar,GWL_EXSTYLE)|WS_EX_LAYERED);
+    return SetLayeredWindowAttributes(bar,tint,opacity,LWA_COLORKEY|LWA_ALPHA)!=FALSE;
 }
 LRESULT CALLBACK procedure(HWND h,UINT msg,WPARAM w,LPARAM l) {
     if (msg!=verify) return DefWindowProcW(h,msg,w,l);
     const DWORD pid=static_cast<DWORD>(w);
     switch(l) {
-    case 0: return checks(bar,pid,false) && checks(list,pid,false);
-    case 1: return checks(bar,pid,false) && checks(list,0,true);
-    case 2: return checks(bar,0,true) && checks(list,pid,false);
-    case 3: return checks(bar,0,true) && checks(list,0,true);
-    case 4: return checks(bar,pid,false) && checks(list,0,false);
+    case 0: return bars(pid) && checks(list,pid,false);
+    case 1: return bars(pid) && checks(list,0,true);
+    case 2: return bars(0) && checks(list,pid,false);
+    case 3: return bars(0) && checks(list,0,true);
+    case 4: return checks(bar,0,false) && barState(side,0,true) && checks(list,0,false);
     case 5: return replaceBar();
+    case 6: return barState(bar,0,false) && barState(side,pid,true) && checks(list,pid,false);
+    case 7: return SetLayeredWindowAttributes(bar,0,255,LWA_ALPHA) && !lume::shell::IsHidden(bar);
+    case 8:
+        SetWindowLongPtrW(side,GWL_EXSTYLE,GetWindowLongPtrW(side,GWL_EXSTYLE)&~lume::barMask);
+        return !lume::shell::IsHidden(side);
+    case 9:
+        ShowWindow(bar,SW_HIDE);
+        return checks(bar,pid,false);
     }
     return 0;
 }
@@ -72,11 +130,24 @@ int owner(std::wstring_view scenario) {
         return 0;
     }
     if (!confirm(0)) return 14;
+    const auto primary=FindWindowW(L"Shell_TrayWnd",nullptr);
+    if (!visibility.PeekPrimary(true) || !visibility.RehideBar(primary) || !visibility.Refresh() ||
+        !confirm(6)) return 19;
+    if (scenario==L"--peek-exit") ExitProcess(0);
+    if (!visibility.PeekPrimary(false) || !confirm(0)) return 25;
+    if (!confirm(7) || !visibility.RehideBar(primary) || !confirm(0)) return 20;
+    if (!confirm(8) || !visibility.Refresh() || !confirm(0)) return 21;
+    if (!confirm(7) || !confirm(8)) return 22;
+    visibility.SyncWorkArea();
+    if (!confirm(0) || !confirm(9) || !visibility.Refresh() || !confirm(0)) return 23;
+    if (!confirm(7) || !visibility.TaskbarHidden() || !confirm(0)) return 24;
     if (!confirm(5) || !visibility.Refresh() || !confirm(0)) return 15;
     if (scenario==L"--abrupt") {
-        // 模拟在执行清理前进程结束。仅结束本测试分支，守护进程必须独立交还两处。
+        // 仅结束本测试分支，守护进程必须独立交还主副任务栏和桌面图标。
         ExitProcess(0);
     }
+    if (!visibility.PeekPrimary(true) || !confirm(5) || !visibility.PeekPrimary(false) ||
+        visibility.Peeking() || !confirm(0)) return 26;
     if (!visibility.Apply(true,false) || !confirm(1)) return 16;
     if (!visibility.Apply(false,true) || !confirm(2)) return 17;
     visibility.Restore();
@@ -86,6 +157,11 @@ int owner(std::wstring_view scenario) {
 
 bool run(std::wstring& desktop,const wchar_t* scenario,bool original) {
     ShowWindow(list,original?SW_HIDE:SW_SHOWNOACTIVATE);
+    if (original) {
+        ShowWindow(bar,SW_HIDE);
+        SetWindowLongPtrW(side,GWL_EXSTYLE,GetWindowLongPtrW(side,GWL_EXSTYLE)|lume::barMask);
+        if (!SetLayeredWindowAttributes(side,0,0,LWA_ALPHA)) return false;
+    }
     wchar_t file[32768]{};
     if (!GetModuleFileNameW(nullptr,file,32768)) return false;
     std::wstring cmd=L"\""+std::wstring(file)+L"\" "+scenario;
@@ -102,11 +178,21 @@ bool run(std::wstring& desktop,const wchar_t* scenario,bool original) {
         while (PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&msg);
         if (GetExitCodeProcess(p.hProcess,&code) && code!=STILL_ACTIVE) {
             if (code) break;
-            done=checks(bar,0,true) && checks(list,0,!original);
+            done=original ? checks(bar,0,false) && barState(side,0,true) && checks(list,0,false)
+                          : bars(0) && checks(list,0,true);
             if (done) break;
         }
         if (GetTickCount64()>until) break;
         MsgWaitForMultipleObjects(0,nullptr,FALSE,20,QS_ALLINPUT);
+    }
+    // 进程句柄仍在，确保回收时原进程号不被复用。分别模拟新旧版本的残留。
+    if (done && !original) {
+        using namespace lume::shell;
+        done=Hide(bar,p.dwProcessId) && barState(bar,p.dwProcessId,true) &&
+             Reclaim(bar)==Recovery::Done && barState(bar,0,false);
+        ShowWindow(side,SW_HIDE);
+        done=done && SetPropW(side,key,lume::Marker(p.dwProcessId)) &&
+             Reclaim(side)==Recovery::Done && barState(side,0,false);
     }
     CloseHandle(p.hProcess);
     if (!done) std::fwprintf(stderr,L"%ls 测试进程返回 %lu，恢复状态不符。\n",scenario,code);
@@ -116,7 +202,7 @@ int test(std::wstring& desktop) {
     if (!isolated() || shell() || FindWindowW(L"Shell_TrayWnd",nullptr)) return 1;
     INITCOMMONCONTROLSEX controls{sizeof(controls),ICC_LISTVIEW_CLASSES};
     if (!InitCommonControlsEx(&controls)) return 2;
-    for (auto name:{hostClass,L"Shell_TrayWnd",L"SHELLDLL_DefView"}) {
+    for (auto name:{hostClass,L"Shell_TrayWnd",L"Shell_SecondaryTrayWnd",L"SHELLDLL_DefView"}) {
         WNDCLASSW wc{};
         wc.hInstance=GetModuleHandleW(nullptr);
         wc.lpszClassName=name;
@@ -124,14 +210,16 @@ int test(std::wstring& desktop) {
         if (!RegisterClassW(&wc)) return 3;
     }
     const auto host=create(hostClass);
-    if (!host || !replaceBar()) return 4;
+    side=create(L"Shell_SecondaryTrayWnd");
+    if (!host || !side || !replaceBar() || !bars(0) || !roundTripStyles()) return 4;
     view=create(L"SHELLDLL_DefView",host);
     list=create(L"SysListView32",view);
     if (!view || !list || !checks(list,0,true)) return 5;
     const auto ok=run(desktop,L"--normal",false) && run(desktop,L"--abrupt",false) &&
-                  run(desktop,L"--original",true);
+                  run(desktop,L"--peek-exit",false) && run(desktop,L"--original",true);
     DestroyWindow(host);
     DestroyWindow(bar);
+    DestroyWindow(side);
     return ok?0:6;
 }
 }
@@ -151,6 +239,6 @@ int wmain(int argc,wchar_t** argv) {
     const int code=test(name);
     SetThreadDesktop(prior);
     CloseDesktop(desktop);
-    if (!code) std::puts("正常退出、保护进程接手、任务栏重建和原始隐藏状态均已验证。");
+    if (!code) std::puts("主副任务栏透明穿透、临时查看、漂移自愈、重建、守护恢复、旧版回收和原始隐藏状态均已验证。");
     return code;
 }

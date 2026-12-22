@@ -1,4 +1,5 @@
 #include "src/App.h"
+#include "Services/ShellOwnership.h"
 
 #include <objbase.h>
 #include <shellapi.h>
@@ -320,8 +321,9 @@ int wmain(int argc,wchar_t** argv) {
     if (!receiver) return 34;
     const auto taskbar=FindWindowW(L"Shell_TrayWnd",nullptr);
     const auto wasVisible=IsWindowVisible(taskbar);
+    const bool wasHidden=shell::IsHidden(taskbar);
     int status{};
-    if ((native || negative) && (wasVisible || !GetPropW(taskbar,L"Lume.ShellVisibility.Owner.2"))) return skipped;
+    if ((native || negative) && (!wasHidden || !GetPropW(taskbar,L"Lume.ShellVisibility.Owner.2"))) return skipped;
     if (negative) {
         for (auto s:{Scenario::Ignore,Scenario::Late,Scenario::Replaced,Scenario::Quit})
             if ((status=Check(4,file,label,receiver,true,s))!=0) break;
@@ -330,6 +332,7 @@ int wmain(int argc,wchar_t** argv) {
         if (status==0 && native) status=Check(4,file,label,receiver,true,Scenario::GuidIcon);
     }
     DestroyWindow(receiver);
-    if (taskbar!=FindWindowW(L"Shell_TrayWnd",nullptr) || wasVisible!=IsWindowVisible(taskbar)) return 35;
+    if (taskbar!=FindWindowW(L"Shell_TrayWnd",nullptr) || wasVisible!=IsWindowVisible(taskbar) ||
+        wasHidden!=shell::IsHidden(taskbar)) return 35;
     return status;
 }

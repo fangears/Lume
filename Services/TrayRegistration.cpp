@@ -1,4 +1,5 @@
 #include "TrayRegistration.h"
+#include "ShellOwnership.h"
 #include "TrayService.h"
 #include <shellapi.h>
 #include <cstddef>
@@ -96,7 +97,7 @@ struct Request {
     bool Query() {
         // 仅在微光已接管任务栏时建立按需兼容窗口。仅通知目标窗口，绝不广播，
         // 不激活、不改变系统窗口层级。调用一返回就撤销临时窗口，再复核原有图标。
-        if (!shell || owner(system)!=shell || IsWindowVisible(system) ||
+        if (!shell || owner(system)!=shell || !lume::shell::IsHidden(system) ||
             !GetPropW(system,L"Lume.ShellVisibility.Owner.2") || !live(target) || IsHungAppWindow(target.window))
             return false;
         const UINT created=RegisterWindowMessageW(L"TaskbarCreated");
