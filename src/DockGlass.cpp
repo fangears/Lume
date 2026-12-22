@@ -263,15 +263,23 @@ void DockGlass::DrawPreview(const Glyph& g,int dpi) {
     well(tile.frame,tile.corner,0xff363c47);
 }
 
+int DockGlass::PreviewAlertAt(POINT client) const {
+    // 使用这一帧实际绘制的缩略图，涵盖等比留白、按下缩放和分数缩放的取整。
+    for (int i=0;i<int(previousGlyphs_.size());++i) {
+        const auto& g=previousGlyphs_[i];
+        if (g.alert && g.preview.frame.w && PreviewAlert::At(g.preview.frame,scale_/96.).Contains(client.x,client.y))
+            return i;
+    }
+    return -1;
+}
+
 void DockGlass::DrawAlert(const Glyph& g,int dpi) {
     const double scale=dpi/96.;
     const auto& frame=g.preview.frame;
-    const bool preview=frame.w>0;
     // 系统缩略图在独立的上层窗口。将圆心放在外框右侧，避免被缩略图遮挡。
-    const double radius=preview?std::clamp(frame.h*.058,3.3*scale,4.2*scale):
-        std::clamp(g.icon.side/64.*.108,3.6*scale,6.5*scale);
-    const double cx=preview?frame.right()+radius*.9:(g.icon.x+g.icon.side)/64.-radius*.68;
-    const double cy=preview?frame.y+radius+1.5*scale:g.icon.y/64.+radius*.68;
+    const double r=std::clamp(g.icon.side/64.*.108,3.6*scale,6.5*scale);
+    const auto [cx,cy,radius]=frame.w ? PreviewAlert::At(frame,scale) :
+        PreviewAlert{(g.icon.x+g.icon.side)/64.-r*.68,g.icon.y/64.+r*.68,r};
     const double extent=radius+4.*scale+1.;
     const int left=std::max(left_,int(std::floor(cx-extent))),right=std::min(right_,int(std::ceil(cx+extent)));
     if (left>=right) return;

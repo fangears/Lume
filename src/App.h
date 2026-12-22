@@ -181,7 +181,7 @@ private:
     DockThumbnails dockThumbnails_;
     DockAlertService alerts_;
     DockAlertService::Frame alertFrame_;
-    HWND alertForeground_{};
+    HWND lastForeground_{};
     Genie genie_;
     MissionControl mission_;
     TouchpadGesture touchpad_;
@@ -380,7 +380,10 @@ private:
     void SetZoneStyle(ZoneStyle style);
     void ApplyShell(BarSpace::Update update=BarSpace::Update::Request);
     void ApplyVisibility();
-    void ScheduleShellCheck();
+    void ApplyIcons(bool hide);
+    void SyncShellWatch();
+    bool SyncShellState();
+    bool RecheckShell();
     void DropReservations();
     void SetBarRunning(bool dock,bool enabled);
     void FailDock();

@@ -54,6 +54,7 @@ public:
     bool DrawStatusTo(HDC target,POINT screen,int dpi,const Model&,const Layout&,PointerState,
                       HICON logo,FontCache&,const DockPalette&);
     size_t BufferBytes() const;
+    int PreviewAlertAt(POINT client) const;
 private:
     friend struct PreviewSample;
     friend struct PanelTest;

@@ -309,7 +309,7 @@ void App::UpdateTray() {
 bool App::ShowNativeTray() {
     if (!model_.hideTaskbar || closing_ || fullScreen_ || !shell_.PeekPrimary(true)) return false;
     HideDock(dock_);
-    KillTimer(board_.hwnd,ShellDriftCheck);
+    SyncShellWatch();
     SetTimer(board_.hwnd,TrayHide,8500,nullptr);
     return true;
 }

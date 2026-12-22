@@ -504,9 +504,7 @@ bool ShellVisibility::Refresh() {
     icons_ = next.icons;
     secondary_=next.secondary;
 
-    const bool pending=std::ranges::any_of(retired_,[](HWND h) {
-        return IsWindow(h) && (GetPropW(h,styleKey) || !(GetWindowLongPtrW(h,GWL_STYLE)&WS_VISIBLE));
-    });
+    const bool pending=HasPendingRelease();
     const auto needsGuard=[pid](HWND h) {return h && (Owns(h,pid) || !shell::IsHidden(h));};
     const bool needGuard = pending || Peeking() ||
                            (hideTaskbar_ && needsGuard(taskbar_)) ||
@@ -624,43 +622,51 @@ bool ShellVisibility::Inset(HWND bar,HMONITOR screen,LONG pixels,bool right) {
     return Owns(bar,GetCurrentProcessId()) && SetInset(bar,screen,pixels,right);
 }
 
-void ShellVisibility::SyncWorkArea() {
+bool ShellVisibility::SyncWorkArea() {
     // 主屏应用栏协商可能触发资源管理器重算所有屏幕的工作区。
-    if (!retired_.empty()) {
-        std::erase_if(retired_,[](HWND h){return Release(h,GetCurrentProcessId());});
-        if (retired_.empty() && !hideTaskbar_ && !hideIcons_) StopGuard();
+    bool changed=false;
+    if (HasPendingRelease()) {
+        changed=std::erase_if(retired_,[](HWND h){return Release(h,GetCurrentProcessId());})!=0;
+        if (!HasPendingRelease() && !hideTaskbar_ && !hideIcons_) StopGuard();
     }
-    if (!hideTaskbar_) return;
+    if (!hideTaskbar_) return changed;
     // 首次探测超时可能已撤销所有权。重新定位确认身份，不能直接接管缓存的旧句柄。
     const auto unclaimed=[](HWND h) {
         return h && !Owns(h,GetCurrentProcessId()) && !shell::IsHidden(h);
     };
     if ((!Peeking() && unclaimed(taskbar_)) || std::ranges::any_of(secondary_,unclaimed)) {
-        Refresh();
-        return;
+        return Refresh() || changed;
     }
-    RehideBar(taskbar_);
-    for (auto side:secondary_) if (RehideBar(side)) FreeBottom(side);
+    const auto repair=[&](HWND bar) {
+        const bool drift=bar && (!IsWindowVisible(bar) || !TransparentBar(bar));
+        if (!RehideBar(bar)) return;
+        changed|=drift;
+        if (bar!=taskbar_) FreeBottom(bar);
+    };
+    if (!Peeking()) repair(taskbar_);
+    for (auto side:secondary_) repair(side);
+    return changed;
 }
 
 bool ShellVisibility::NeedsBarRepair() const {
-    if (!hideTaskbar_ || Peeking()) return false;
+    if (HasPendingRelease()) return true;
+    if (!hideTaskbar_) return false;
     const auto drift=[](HWND h) {
         if (!h) return false;
         // 未接管且原本不可见的窗口保持原样。已接管的栏必须同时可见、透明、穿透。
         return IsWindowVisible(h) ? !TransparentBar(h) : Owns(h,GetCurrentProcessId());
     };
-    return drift(taskbar_) || std::ranges::any_of(secondary_,drift);
+    return (!Peeking() && drift(taskbar_)) || std::ranges::any_of(secondary_,drift);
 }
 
 bool ShellVisibility::InterestedBar(HWND window) const {
-    return hideTaskbar_ && !Peeking() && window &&
-        (window==taskbar_ || std::ranges::find(secondary_,window)!=secondary_.end());
+    return hideTaskbar_ && window &&
+        (window==taskbar_ ? !Peeking() : std::ranges::find(secondary_,window)!=secondary_.end());
 }
 
 bool ShellVisibility::Interested(HWND window) const {
     if (!window || (!hideTaskbar_ && !hideIcons_)) return false;
-    if (hideTaskbar_ && IsBar(window)) return true;
+    if (hideTaskbar_ && IsBar(window)) return !Peeking() || window!=taskbar_;
     if (!hideIcons_) return false;
     if (ClassIs(window, L"SysListView32")) window = GetParent(window);
     if (!ClassIs(window, L"SHELLDLL_DefView")) return false;

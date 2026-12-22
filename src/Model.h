@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <optional>
 #include <set>
 #include <string_view>
 
@@ -43,6 +44,13 @@ struct Box {
     }
 };
 
+// 绘制与命中共用同一个圆，不将描边、阴影或相邻空白计入点击区。
+struct PreviewAlert {
+    double x,y,radius;
+    static PreviewAlert At(Box frame,double scale=1.);
+    bool Contains(int px,int py) const;
+};
+
 struct Button {
     Box box;
     Action action{};
@@ -70,7 +78,8 @@ struct Layout {
     std::vector<Button> buttons;
     int offset{}, maxOffset{}, columns{}, zone{}, count{};
     bool collapsed{},rightRail{};
-    int Hit(int x, int y) const;
+    // 实际显示时传入按物理像素命中的缩略图红点序号，纯布局按逻辑图标框计算。
+    int Hit(int x,int y,std::optional<int> previewAlert={}) const;
     Box QuickSettingsGroup(int index) const;
     POINT RailPosition(RECT band,int dpi,double shown=1.) const;
     bool operator==(const Layout&) const = default;

@@ -75,8 +75,22 @@ struct PreviewSample {
                     red+=glass.canvas_[y*glass.stride_+x]==0xffff3b30u;
             return red;
         };
-        if (draw(false,true) || draw(true,false)<10 || draw(false,false))
-            throw std::runtime_error("缩略图通知点被遮挡或未清除");
+        const int index=int(it-layout.buttons.begin());
+        const POINT center{frame.right()+MulDiv(3,dpi,96),frame.y+MulDiv(5,dpi,96)};
+        const POINT air{center.x+MulDiv(8,dpi,96),center.y};
+        const auto hit=[&](POINT p) {
+            return layout.Hit(MulDiv(p.x,96,dpi),MulDiv(p.y,96,dpi),glass.PreviewAlertAt(p));
+        };
+        if (draw(false,true) || hit(center)!=-1 || draw(true,false)<10 ||
+            glass.canvas_[center.y*glass.stride_+center.x]!=0xffff3b30u || hit(center)!=index)
+            throw std::runtime_error("缩略图通知点被遮挡或圆心不可点击");
+        if (glass.canvas_[air.y*glass.stride_+air.x] || hit(air)!=-1 ||
+            hit({center.x+MulDiv(4,dpi,96),center.y})!=-1)
+            throw std::runtime_error("缩略图通知点外的透明像素或阴影拦截点击");
+        if (dpi==96 && (layout.Hit(center.x,center.y)!=index || layout.Hit(air.x,air.y)!=-1))
+            throw std::runtime_error("缩略图通知点逻辑命中与绘制不一致");
+        if (draw(false,false) || hit(center)!=-1)
+            throw std::runtime_error("缩略图通知点或点击区未清除");
     }
 };
 }

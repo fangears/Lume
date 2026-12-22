@@ -5,10 +5,22 @@
 #include "Services/StageManager.h"
 
 namespace lume {
-int Layout::Hit(int x, int y) const {
+PreviewAlert PreviewAlert::At(Box frame,double scale) {
+    const double r=std::clamp(frame.h*.058,3.3*scale,4.2*scale);
+    return {frame.right()+r*.9,frame.y+r+1.5*scale,r};
+}
+
+bool PreviewAlert::Contains(int px,int py) const {
+    const double dx=px+.5-x,dy=py+.5-y;
+    return dx*dx+dy*dy<=radius*radius;
+}
+
+int Layout::Hit(int x,int y,std::optional<int> previewAlert) const {
     for (int i = 0; i < static_cast<int>(buttons.size()); ++i) {
         const auto& b = buttons[i];
         if (b.action == Action::File && !viewport.contains(x,y)) continue;
+        if (b.action==Action::RestoreWindow && b.alert &&
+            (previewAlert ? *previewAlert==i : b.icon.w && PreviewAlert::At(b.icon).Contains(x,y))) return i;
         if (b.box.contains(x,y) && (y>=b.box.y+b.bounceExtension || b.icon.contains(x,y))) return i;
     }
     return -1;

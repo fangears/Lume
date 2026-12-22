@@ -97,6 +97,9 @@ bool replaceBar() {
     SetWindowLongPtrW(bar,GWL_EXSTYLE,GetWindowLongPtrW(bar,GWL_EXSTYLE)|WS_EX_LAYERED);
     return SetLayeredWindowAttributes(bar,tint,opacity,LWA_COLORKEY|LWA_ALPHA)!=FALSE;
 }
+std::wstring resumeEvent(DWORD pid) {
+    return L"Local\\Lume.Test.Shell.Resume."+std::to_wstring(pid);
+}
 LRESULT CALLBACK procedure(HWND h,UINT msg,WPARAM w,LPARAM l) {
     if (msg!=verify) return DefWindowProcW(h,msg,w,l);
     const DWORD pid=static_cast<DWORD>(w);
@@ -123,6 +126,15 @@ LRESULT CALLBACK procedure(HWND h,UINT msg,WPARAM w,LPARAM l) {
         ReplyMessage(TRUE);
         Sleep(490);
         return TRUE;
+    case 12: {
+        // 显式握手，确保测试机快慢都能覆盖初次归还和稳定检查两次超时。
+        const auto resume=OpenEventW(SYNCHRONIZE,FALSE,resumeEvent(pid).c_str());
+        if (!resume) return FALSE;
+        ReplyMessage(TRUE);
+        WaitForSingleObject(resume,4000);
+        CloseHandle(resume);
+        return TRUE;
+    }
     }
     return 0;
 }
@@ -132,6 +144,22 @@ int owner(std::wstring_view scenario) {
     if (!host) return 11;
     auto confirm=[&](int step) {return SendMessageW(host,verify,GetCurrentProcessId(),step)!=0;};
     lume::ShellVisibility visibility;
+    if (scenario==L"--runtime") {
+        for (bool late:{false,true}) {
+            lume::Handle resume(CreateEventW(nullptr,TRUE,FALSE,resumeEvent(GetCurrentProcessId()).c_str()),CloseHandle);
+            if (!resume || !visibility.Apply(true,false) || !confirm(1) || !confirm(12)) return 32;
+            const bool pending=!visibility.Apply(false,false) && visibility.HasPendingRelease() &&
+                               visibility.NeedsBarRepair() && visibility.TaskbarHidden();
+            const bool waiting=!late || (!visibility.SyncWorkArea() && visibility.HasPendingRelease() &&
+                                         visibility.NeedsBarRepair() && visibility.TaskbarHidden());
+            SetEvent(resume.get());
+            if (!pending || !waiting || !confirm(1)) return 33;
+            // 进程仍在运行，只有本次复核能完成归还，下一次应不再报告变化。
+            if (!visibility.SyncWorkArea() || visibility.HasPendingRelease() || visibility.NeedsBarRepair() ||
+                visibility.TaskbarHidden() || !confirm(3) || visibility.SyncWorkArea()) return 34;
+        }
+        return 0;
+    }
     if (scenario==L"--stall") {
         if (!visibility.Apply(true,false) || !confirm(1) || !confirm(11)) return 27;
         visibility.Restore();
@@ -148,18 +176,21 @@ int owner(std::wstring_view scenario) {
     if (!visibility.PeekPrimary(true) || !visibility.RehideBar(primary) || !visibility.Refresh() ||
         !confirm(6)) return 19;
     if (scenario==L"--peek-exit") ExitProcess(0);
+    const auto secondary=FindWindowW(L"Shell_SecondaryTrayWnd",nullptr);
+    if (visibility.InterestedBar(primary) || !visibility.InterestedBar(secondary) || !confirm(8) ||
+        !visibility.NeedsBarRepair() || !visibility.SyncWorkArea() || visibility.NeedsBarRepair() ||
+        !visibility.Peeking() || !confirm(6)) return 35;
     if (!confirm(10) || visibility.NeedsBarRepair() || !visibility.PeekPrimary(false) || !confirm(0)) return 25;
     // 只模拟预留标记，不设置实际工作区。
     if (!SetPropW(primary,lume::leftKey,lume::Marker(1)) || !visibility.PeekPrimary(true) ||
         !confirm(9) || visibility.NeedsBarRepair() || !visibility.PeekPrimary(false) ||
         !RemovePropW(primary,lume::leftKey) || !confirm(0)) return 29;
-    const auto secondary=FindWindowW(L"Shell_SecondaryTrayWnd",nullptr);
     if (!visibility.InterestedBar(primary) || !visibility.InterestedBar(secondary) ||
         visibility.InterestedBar(FindWindowExW(FindWindowExW(host,nullptr,L"SHELLDLL_DefView",nullptr),
                                               nullptr,L"SysListView32",nullptr))) return 30;
     auto repair=[&] {
         if (!visibility.NeedsBarRepair()) return false;
-        visibility.SyncWorkArea();
+        if (!visibility.SyncWorkArea()) return false;
         return confirm(0) && !visibility.NeedsBarRepair();
     };
     if (visibility.NeedsBarRepair() || !confirm(7) || !repair()) return 20;
@@ -244,7 +275,7 @@ int test(std::wstring& desktop) {
     list=create(L"SysListView32",view);
     if (!view || !list || !checks(list,0,true)) return 5;
     const auto ok=run(desktop,L"--normal",false) && run(desktop,L"--stall",false) &&
-                  run(desktop,L"--abrupt",false) &&
+                  run(desktop,L"--runtime",false) && run(desktop,L"--abrupt",false) &&
                   run(desktop,L"--peek-exit",false) && run(desktop,L"--original",true);
     DestroyWindow(host);
     DestroyWindow(bar);

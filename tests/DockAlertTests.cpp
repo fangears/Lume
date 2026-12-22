@@ -306,11 +306,11 @@ void DatabaseEvents() {
     write("PRAGMA journal_mode=WAL;"
           "CREATE TABLE NotificationHandler(RecordId INTEGER, PrimaryId TEXT);"
           "CREATE TABLE Notification(HandlerId INTEGER,Type TEXT,ArrivalTime INTEGER,Payload BLOB,ExpiryTime INTEGER);"
-          "INSERT INTO NotificationHandler VALUES(1,'App1.exe'),(2,'App2.exe');"
+          "INSERT INTO NotificationHandler VALUES(1,'App1.exe'),(2,'App2.exe'),(3,'App3.exe');"
           "INSERT INTO Notification VALUES(1,'toast',10,NULL,NULL),(1,'badge',11,'<badge value=\"2\"/>',20),"
           "(2,'badge',12,'<badge value=\"alert\"/>',NULL);");
     Model m;
-    m.SetWindows({App(1),App(2)});
+    m.SetWindows({App(1),App(2),App(3)});
     auto layout=m.Dock();
     Alerts alerts;
     wchar_t prior[32768]{};
@@ -370,10 +370,15 @@ void DatabaseEvents() {
     const auto arrival=timestamp();
     write(("CREATE TABLE Notification(HandlerId INTEGER,Type TEXT,ArrivalTime INTEGER,Payload BLOB,ExpiryTime INTEGER);"
            "INSERT INTO Notification VALUES(1,'toast',"+std::to_string(arrival)+",NULL,NULL),"
-           "(2,'badge',12,'<badge value=\"2\"/>',"+std::to_string(arrival+10000000)+");").c_str());
+           "(2,'badge',12,'<badge value=\"2\"/>',"+std::to_string(arrival+10000000)+"),"
+           "(3,'badge',"+std::to_string(arrival)+",'<badge value=\"1\"/>',NULL);").c_str());
     CHECK(receive(start+500ms,false));
     CHECK(alerts.Apply(m,layout,start+670ms,true).moving);
-    CHECK(Find(layout,Action::Switch,0).bouncing && Find(layout,Action::Switch,1).alert);
+    CHECK(Find(layout,Action::Switch,0).bouncing);
+    const auto& history=Find(layout,Action::Switch,1);
+    const auto& fresh=Find(layout,Action::Switch,2);
+    CHECK(history.alert && !history.bouncing && !history.bounce64);
+    CHECK(fresh.alert && fresh.bouncing && fresh.bounce64==960);
     CHECK(receive(start+1s,false));
     alerts.Apply(m,layout,start+1s,true);
     CHECK(Find(layout,Action::Switch,0).alert && !Find(layout,Action::Switch,1).alert);

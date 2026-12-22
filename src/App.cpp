@@ -316,7 +316,7 @@ void App::CheckStartup() {
         if (startupResets_<=2 && retry()) return;
     }
     if (preparing_==Preparing::Area) {
-        shell_.SyncWorkArea();
+        if (SyncShellState() && (model_.showDock || model_.showMenuBar)) WorkArea();
         const bool settled=bars_.Settle();
         if (!settled && !bars_.Failed() && GetTickCount()-preparingSince_<850 && retry()) return;
         if (!settled && (model_.showDock || model_.showMenuBar || !pauseSideSpace_)) {
@@ -386,10 +386,39 @@ void App::CheckStartup() {
     if (model_.desktopReady || !watchingFiles_) Benchmark();
 }
 
-void App::ScheduleShellCheck() {
-    if (!closing_ && model_.HideNativeTaskbar() && !shell_.Peeking())
+void App::SyncShellWatch() {
+    const bool watchBars=model_.HideNativeTaskbar() && (!shell_.Peeking() || shell_.HasSecondaryBars());
+    if (!closing_ && (watchBars || shell_.HasPendingRelease()))
         SetTimer(board_.hwnd,ShellDriftCheck,2000,nullptr);
     else KillTimer(board_.hwnd,ShellDriftCheck);
+}
+
+bool App::SyncShellState() {
+    const bool pending=shell_.HasPendingRelease();
+    const bool changed=shell_.SyncWorkArea();
+    SyncShellWatch();
+    const bool hidden=shell_.TaskbarHidden();
+    if (model_.systemHidden==hidden && !(pending && changed)) return false;
+    model_.systemHidden=hidden;
+    SyncStatus();
+    return true;
+}
+
+// 外壳晚于应用栏恢复时，用实际可见性重新申请空间，并刷新控制面板。
+bool App::RecheckShell() {
+    if (!SyncShellState()) return false;
+    const bool reserve=model_.showDock || model_.showMenuBar;
+    if (reserve) WorkArea();
+    Render();
+    return reserve;
+}
+
+void App::ApplyIcons(bool hide) {
+    // 桌面图标与任务栏共用一次外壳刷新，也可能在这里归还了先前超时的栏。
+    const bool pending=shell_.HasPendingRelease();
+    shell_.Apply(model_.HideNativeTaskbar(),hide);
+    SyncShellWatch();
+    if (pending) SetTimer(board_.hwnd,BarSettled,80,nullptr);
 }
 
 void App::ApplyVisibility() {
@@ -406,7 +435,7 @@ void App::ApplyVisibility() {
         }
     }
     model_.systemHidden=shell_.TaskbarHidden();
-    ScheduleShellCheck();
+    SyncShellWatch();
     SyncStatus();
 }
 
@@ -454,23 +483,29 @@ void App::WorkArea(BarSpace::Update update) {
         if (model_.stageMode && !pauseSideSpace_ && pinned && model_.ReserveStage(i))
             requests.push_back({screen,StageSpace::width,shell_.Anchor(screen),model_.StageOnRight(i)});
     }
-    // 每次失败至少移除一个未获得位置的栏。归还系统任务栏后，剩余栏按新工作区重新申请。
+    // 若恰在申请后成功归还，按实际状态再申请一次，避免递归进入 WorkArea。
+    bool reapplied=false;
     for (;;) {
         reserved_=bars_.Apply(board_.hwnd,barChanged,dpi_,model_.systemHidden,requests,
                               model_.showMenuBar,model_.showDock,update);
         const auto top=bars_.Top(),bottom=bars_.Bottom();
         const bool missingTop=model_.showMenuBar && (bars_.Failed() || IsRectEmpty(&top));
         const bool missingBottom=model_.showDock && (bars_.Failed() || IsRectEmpty(&bottom));
-        if (!missingTop && !missingBottom) break;
-        if (missingBottom) SetBarRunning(true,false);
-        if (missingTop) SetBarRunning(false,false);
-        ApplyVisibility();
-        NotifyProblem(missingBottom?L"程序坞未获得可用空间，已交还系统任务栏。可在设置中重试。":
-                                    L"顶部菜单栏未获得可用空间，已暂停。可在设置中重试。");
+        if (!missingTop && !missingBottom) {
+            if (reapplied || !SyncShellState() || (!model_.showDock && !model_.showMenuBar)) break;
+            reapplied=true;
+            update=BarSpace::Update::Request;
+        } else {
+            reapplied=false;
+            if (missingBottom) SetBarRunning(true,false);
+            if (missingTop) SetBarRunning(false,false);
+            ApplyVisibility();
+            NotifyProblem(missingBottom?L"程序坞未获得可用空间，已交还系统任务栏。可在设置中重试。":
+                                        L"顶部菜单栏未获得可用空间，已暂停。可在设置中重试。");
+        }
         for (auto& request:requests) request.anchor=shell_.Anchor(request.screen);
     }
     if (!reservedMs_) reservedMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
-    shell_.SyncWorkArea();
     ReadReservations(false);
     SyncSurfaceBounds();
     if (!animations_ || priorDpi!=dpi_ || !EqualRect(&work_,&priorWork) || !EqualRect(&dockBounds_,&priorDock))
@@ -895,10 +930,14 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     // 预览层在前台时推迟了分区、程序坞和状态栏的重绘，取消预览时也要补一次。
     if (refreshAfterMission_) {force=true;refreshAfterMission_=false;}
     const auto fg=GetForegroundWindow();
-    if (fg!=alertForeground_ && shell_.NeedsBarRepair()) shell_.SyncWorkArea();
-    if (alerts_.Running() && fg!=alertForeground_) {
-        alertForeground_=fg;
-        if (alerts_.Shell(model_,HSHELL_WINDOWACTIVATED,DockAlertService::Inspect(model_,fg),{},Clock::now()))
+    if (fg!=lastForeground_) {
+        lastForeground_=fg;
+        if (shell_.NeedsBarRepair() && SyncShellState()) {
+            if (model_.showDock || model_.showMenuBar) WorkArea();
+            force=true;
+        }
+        if (alerts_.Running() &&
+            alerts_.Shell(model_,HSHELL_WINDOWACTIVATED,DockAlertService::Inspect(model_,fg),{},Clock::now()))
             dockDirty_=true;
     }
     const bool keepDesktop=desktopFront_ && (fg==control_.hwnd || fg==calendar_.hwnd || fg==downloads_.hwnd ||
@@ -1119,6 +1158,8 @@ int App::IndexAt(const Surface& s,POINT p) const {
         x=std::min(x,s.layout.bounds.w-1);
         y=std::min(y,s.layout.bounds.h-1);
     }
+    if (s.view==View::Dock && !model_.minimized.empty())
+        return s.layout.Hit(x,y,s.glass.PreviewAlertAt(p));
     return s.layout.Hit(x,y);
 }
 void App::SetHot(Surface& s,int index) {
@@ -1368,8 +1409,8 @@ void App::Timer(UINT_PTR timer) {
     KillTimer(board_.hwnd,timer);
     switch (timer) {
     case ShellDriftCheck:
-        if (shell_.NeedsBarRepair()) shell_.SyncWorkArea();
-        ScheduleShellCheck();
+        if (shell_.NeedsBarRepair()) RecheckShell();
+        else SyncShellWatch();
         break;
     case DockAlertRefresh: alerts_.Refresh();break;
     case DockAlertWake: alertFrame_.wake={};AlertChanged();break;
@@ -1436,7 +1477,7 @@ void App::Timer(UINT_PTR timer) {
             SetTimer(board_.hwnd,TrayHide,1200,nullptr);
         } else {
             if (!shell_.PeekPrimary(false) && shell_.Peeking()) SetTimer(board_.hwnd,TrayHide,1600,nullptr);
-            ScheduleShellCheck();
+            SyncShellWatch();
             Render(false);
             trayService_.Refresh();
         }
@@ -1506,7 +1547,7 @@ void App::Timer(UINT_PTR timer) {
                 break;
             }
         }
-        shell_.SyncWorkArea();
+        if (RecheckShell()) break;
         if (timer==StartupSideCheck?bars_.SettleStartupSides():bars_.Settle(timer==StartupWindowCheck)) {
             if (ReadReservations(true)) {
                 SyncSurfaceBounds();
@@ -2232,7 +2273,7 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             KillTimer(board_.hwnd,SaveLayout);
             if (!model_.showZones) active_=false;
             SyncDesktop();
-            if (!model_.showZones) shell_.Apply(model_.HideNativeTaskbar(),false);
+            if (!model_.showZones) ApplyIcons(false);
             if (model_.zoneStyle!=style) SyncZoneStyle();
             if (!wasZones && model_.showZones)
                 agentZonesPending_=watchingFiles_ && !model_.desktopReady;

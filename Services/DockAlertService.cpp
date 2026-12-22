@@ -510,7 +510,8 @@ bool DockAlertService::Observe(const Model& m,const Snapshot& snapshot,const Sou
             continue;
         }
         if (Front(*target,foreground)) continue;
-        changed|=Raise(*target,now,{toast?row.toast:0,badge?row.badge:0},id,!initialized_ && !toast);
+        const bool historical=!initialized_ && !toast && (!startTime_ || row.badge<=startTime_);
+        changed|=Raise(*target,now,{toast?row.toast:0,badge?row.badge:0},id,historical);
     }
     for (auto& entry:entries_) {
         if (entry.badges.empty()) continue;

@@ -135,12 +135,12 @@ void App::RenderZones(const Surface* adjusted) {
                 const auto it=zones_.find(l.zone);
                 return it!=zones_.end() && IsWindowVisible(it->second->hwnd);
             });
-        if (ready!=shell_.IconsHidden()) shell_.Apply(model_.HideNativeTaskbar(),ready);
+        if (ready!=shell_.IconsHidden()) ApplyIcons(ready);
         if (!model_.files.empty() && (!ready || !shell_.IconsHidden())) {
             model_.showZones=false;
             active_=false;
             SyncDesktop();
-            shell_.Apply(model_.HideNativeTaskbar(),false);
+            ApplyIcons(false);
             for (auto& [id,s]:zones_) ShowWindow(s->hwnd,SW_HIDE);
             ShowWindow(board_.hwnd,SW_HIDE);
             NotifyProblem(L"桌面分区未就绪，已保留系统桌面。可在设置中重试。");

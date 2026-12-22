@@ -26,7 +26,10 @@ public:
         RECT bounds{};
         int dpi{};
     };
-    void SyncWorkArea();
+    bool HasPendingRelease() const {return !retired_.empty();}
+    bool HasSecondaryBars() const {return !secondary_.empty();}
+    // 仅当有窗口完成归还或任务栏的接管状态实际改变时返回 true。
+    bool SyncWorkArea();
     // 只有已被本实例和保护进程共同接管的任务栏才能保存临时侧边预留。
     HWND Anchor(HMONITOR screen) const;
     static RECT InsetArea(const MONITORINFO&,LONG savedLeft,LONG savedRight,LONG pixels,bool right);
