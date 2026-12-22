@@ -11,6 +11,37 @@
 namespace lume {
 // 模拟系统缩略图占据的上层矩形，只统计实际露在外框右侧的像素。
 struct PreviewSample {
+    static void BounceHits() {
+        for (int width:{480,1024}) for (bool zoom:{false,true}) for (int count:{1,2}) {
+            Model model;
+            model.width=width;
+            model.dockMagnify=zoom;
+            auto layout=model.Dock();
+            DockMotion motion;
+            motion.SetBase(layout,width,zoom?defaultDockZoom:0);
+            // 用无投影的开始图标采样，避免把真实阴影误作透明命中层。
+            for (int i=0;i<2;++i) {
+                layout.buttons[i].action=Action::Start;
+                if (i<count) layout.buttons[i].bounce64=960;
+            }
+            motion.Tick(layout,{},true);
+            DockGlass glass;
+            DockPalette palette;
+            if (!glass.Compose({},96,model,layout,{},palette,true)) throw std::runtime_error("跳跃绘制失败");
+            const auto alpha=[&](int x,int y){return glass.canvas_[y*glass.stride_+x]>>24;};
+            for (int i=0;i<count;++i) {
+                const auto& b=layout.buttons[i];
+                bool exposed=false;
+                for (int y=0;y<layout.viewport.y;++y) {
+                    if (alpha(b.box.right()-1,y) || (y<b.icon.y && alpha(b.icon.x+b.icon.w/2,y)))
+                        throw std::runtime_error("跳跃图标上方或间隙拦截点击");
+                    for (int x=b.icon.x;x<b.icon.right();++x)
+                        if (alpha(x,y)>128 && layout.Hit(x,y)==i) exposed=true;
+                }
+                if (width==1024 && !exposed) throw std::runtime_error("露出的图标不可点击");
+            }
+        }
+    }
     static void Alert(int dpi) {
         Model model;
         WindowItem item;
@@ -434,6 +465,7 @@ void TestDockGlass() {
             PreviewSample::Alert(dpi);
             for (bool dark:{false,true}) dots(dpi,dark);
         }
+        PreviewSample::BounceHits();
         compare(96,false);
         compare(120,true);
         compare(144,false);

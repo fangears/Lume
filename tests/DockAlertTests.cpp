@@ -182,6 +182,46 @@ void BadgeChanges() {
     CHECK(early.Apply(m,layout,start+170ms,true).moving && button.bounce64==960);
 }
 
+void LateBadges() {
+    auto app=App(1);
+    for (bool pinned:{false,true}) {
+        Model m;
+        Alerts alerts;
+        Alerts::Snapshot rows{{L"App1.exe",{0,20}}};
+        CHECK(!alerts.Observe(m,rows,{},start));
+        if (pinned) CHECK(m.AddPin({app.exePath,{},L"常驻"}));
+        else m.SetWindows({app});
+        alerts.Reconcile(m);
+        auto dock=m.Dock();
+        auto& b=Find(dock,pinned?Action::LaunchPin:Action::Switch,0);
+        CHECK(!alerts.Apply(m,dock,start+1s,true).moving && b.alert);
+        CHECK(alerts.Click(m,b));
+        alerts.Reconcile(m);
+        CHECK(!alerts.Observe(m,rows,{},start+2s));
+        alerts.Apply(m,dock,start+2s,true);
+        CHECK(!b.alert);
+    }
+    Model m;
+    Alerts alerts;
+    CHECK(!alerts.Observe(m,{{L"App1.exe",{0,20}},{L"App2.exe",{0,21,1}}},{},start));
+    app.isActive=true;
+    m.SetWindows({app,App(2)});
+    alerts.Reconcile(m);
+    app.isActive=false;
+    m.SetWindows({app,App(2)});
+    alerts.Reconcile(m);
+    auto dock=m.Dock();
+    alerts.Apply(m,dock,start+1s,true);
+    CHECK(!Find(dock,Action::Switch,0).alert && !Find(dock,Action::Switch,1).alert);
+
+    Alerts clock;
+    Alerts::Snapshot history{{L"App1.exe",{999999,0}},{L"App2.exe",{50,0}}};
+    CHECK(!clock.Observe(m,history,{},start));
+    history[L"App2.exe"].toast=51;
+    CHECK(clock.Observe(m,history,{},start+1s));
+    CHECK(clock.Apply(m,dock,start+1170ms,true).moving && Find(dock,Action::Switch,1).alert);
+}
+
 void Notifications() {
     CHECK(Alerts::Badge(R"(<badge value="1"/>)"));
     CHECK(Alerts::Badge("<?xml version='1.0'?><badge version='1' value = 'alert'/>"));
@@ -279,13 +319,13 @@ void DatabaseEvents() {
     CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA",fixture.root.c_str()));
     alerts.Start(fixture.board);
     CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA",n?prior:nullptr));
-    auto receive=[&](Alerts::Time now) {
+    auto receive=[&](Alerts::Time now,bool watch=true) {
         const auto deadline=GetTickCount64()+4000;
         while (GetTickCount64()<deadline) {
             MSG msg{};
             if (PeekMessageW(&msg,fixture.board,dockAlertChanged,dockAlertChanged,PM_REMOVE)) {
                 if (msg.wParam) return alerts.Receive(m,now);
-                alerts.Refresh();
+                if (watch) alerts.Refresh();
             } else MsgWaitForMultipleObjects(0,nullptr,FALSE,30,QS_POSTMESSAGE);
         }
         throw std::runtime_error("notification scan timed out");
@@ -313,6 +353,30 @@ void DatabaseEvents() {
     CHECK(!receive(start+8s));
     alerts.Apply(m,layout,start+8s,true);
     CHECK(Find(layout,Action::Switch,0).alert && Find(layout,Action::Switch,1).alert);
+    alerts.Stop();
+    MSG stale{};
+    while (PeekMessageW(&stale,fixture.board,dockAlertChanged,dockAlertChanged,PM_REMOVE)) {}
+    // 缺表使首读失败。忽略目录事件，只有服务自身的单次定时器才能触发后续扫描。
+    CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA",fixture.root.c_str()));
+    alerts.Start(fixture.board);
+    CHECK(SetEnvironmentVariableW(L"LOCALAPPDATA",n?prior:nullptr));
+    CHECK(!receive(start,false));
+    auto timestamp=[] {
+        FILETIME t{};
+        GetSystemTimeAsFileTime(&t);
+        return std::bit_cast<long long>(t);
+    };
+    Sleep(25);
+    const auto arrival=timestamp();
+    write(("CREATE TABLE Notification(HandlerId INTEGER,Type TEXT,ArrivalTime INTEGER,Payload BLOB,ExpiryTime INTEGER);"
+           "INSERT INTO Notification VALUES(1,'toast',"+std::to_string(arrival)+",NULL,NULL),"
+           "(2,'badge',12,'<badge value=\"2\"/>',"+std::to_string(arrival+10000000)+");").c_str());
+    CHECK(receive(start+500ms,false));
+    CHECK(alerts.Apply(m,layout,start+670ms,true).moving);
+    CHECK(Find(layout,Action::Switch,0).bouncing && Find(layout,Action::Switch,1).alert);
+    CHECK(receive(start+1s,false));
+    alerts.Apply(m,layout,start+1s,true);
+    CHECK(Find(layout,Action::Switch,0).alert && !Find(layout,Action::Switch,1).alert);
     alerts.Refresh();
     alerts.Stop();
     for (int i=0;i<3;++i) {
@@ -331,6 +395,7 @@ int main() {
         ShellEvents();
         KnownFolders();
         BadgeChanges();
+        LateBadges();
         Notifications();
         DatabaseEvents();
         return 0;

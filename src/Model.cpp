@@ -9,7 +9,7 @@ int Layout::Hit(int x, int y) const {
     for (int i = 0; i < static_cast<int>(buttons.size()); ++i) {
         const auto& b = buttons[i];
         if (b.action == Action::File && !viewport.contains(x,y)) continue;
-        if (b.box.contains(x,y)) return i;
+        if (b.box.contains(x,y) && (y>=b.box.y+b.bounceExtension || b.icon.contains(x,y))) return i;
     }
     return -1;
 }

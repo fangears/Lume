@@ -57,6 +57,7 @@ struct Button {
     int dockSlot{-1}; // 只对可排序的应用有效，左侧常驻项目排在临时应用之前。
     bool alert{},bouncing{};
     short bounce64{}; // 向上位移，单位为 1/64 逻辑像素。
+    int bounceExtension{}; // 命中框顶部仅由跳跃露出的部分，只有图标本身接收输入。
     bool operator==(const Button&) const = default;
 };
 

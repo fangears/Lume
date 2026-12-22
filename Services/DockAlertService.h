@@ -19,7 +19,7 @@ public:
         HWND root{},owner{};
     };
     struct Arrival {
-        long long toast{},badge{};
+        long long toast{},badge{},expiry{};
     };
     struct IgnoreCase {
         bool operator()(const std::wstring& a,const std::wstring& b) const;
@@ -66,9 +66,11 @@ private:
     };
     std::vector<Entry> entries_;
     Snapshot seen_;
+    std::set<std::wstring,IgnoreCase> pendingBadges_;
     bool initialized_{};
-    long long baseline_{};
-    bool Raise(const WindowItem&,Time now,Arrival event,std::wstring_view id={});
+    long long startTime_{};
+    unsigned retries_{};
+    bool Raise(const WindowItem&,Time now,Arrival event,std::wstring_view id={},bool silent=false);
     bool Clear(const WindowItem&);
 };
 } // namespace lume

@@ -206,9 +206,9 @@ bool DockMotion::Shape(Layout& dock) {
         const int extra = Round(cell.extra * scale);
         const double growY=cell.icon.w?cell.extra*scale*cell.icon.h/cell.icon.w:0.;
         const int taller=Round(growY);
-        const int jump = taller + Lift(taller) + Round(b.bounce64/64.);
-        const Box hit{cell.hit.x + wing + left, cell.hit.y + rise - jump,
-                      cell.hit.w + right - left, cell.hit.h + jump};
+        const int magJump=taller+Lift(taller);
+        const int bouncePx=Round(b.bounce64/64.);
+        const int jump=magJump+bouncePx;
         Box icon{};
         Button::Residual fine{};
         if (cell.icon.w) {
@@ -221,7 +221,11 @@ bool DockMotion::Shape(Layout& dock) {
             fine.y=static_cast<short>(Round((jump-1.28*growY)*64)-b.bounce64);
             fine.size=static_cast<short>(Round((preciseSize-extra)*64));
         }
-        changed |= b.box != hit || b.icon != icon || b.fine != fine;
+        const int top=cell.hit.y+rise-magJump;
+        const int hitTop=cell.icon.w?std::min(top,icon.y):top;
+        const Box hit{cell.hit.x+wing+left,hitTop,cell.hit.w+right-left,cell.hit.bottom()+rise-hitTop};
+        changed |= b.box != hit || b.icon != icon || b.fine != fine || b.bounceExtension!=top-hitTop;
+        b.bounceExtension=top-hitTop;
         b.fine=fine;
         b.box = hit;
         b.icon = icon;

@@ -421,7 +421,7 @@ namespace {
 
 // 主程序异常结束时资源管理器可能正在重建桌面。先核对启动时和当前两组句柄，
 // 仅在未确认时短暂重试。正常退出、无残留和存活期间均无周期性检查。
-int RecoverTargets(DWORD owner,const Targets& original={},bool singlePass=false,bool abrupt=false) {
+int RecoverTargets(DWORD owner,const Targets& original={},bool abrupt=false) {
     if (abrupt && owner) {
         // 先恢复窗口可见性，再短暂等待资源管理器完成已退出主进程的应用栏移除，
         // 避免 SetInset(0) 读取旧 rcWork 后覆盖资源管理器恢复出的主屏工作区。
@@ -439,11 +439,8 @@ int RecoverTargets(DWORD owner,const Targets& original={},bool singlePass=false,
         original.Each(checkInset);
         if (hasInset) Sleep(140);
     }
-    for (const DWORD delay:{0u,50u,150u,350u,750u}) {
-        if (delay) {
-            if (singlePass) break;
-            Sleep(delay);
-        }
+    for (const DWORD delay:{0u,50u,150u,350u,750u,1200u}) {
+        if (delay) Sleep(delay);
         const auto current=Locate();
         auto result=!current.taskbar && !current.icons ? Recovery::Unconfirmed : Recovery::Done;
         auto restore=[&](HWND target) {
@@ -486,7 +483,7 @@ bool ShellVisibility::Apply(bool hideTaskbar, bool hideIcons) {
 
 bool ShellVisibility::Refresh() {
     const auto next = Locate();
-    if (!hideTaskbar_ || taskbar_!=next.taskbar) peeking_=false;
+    if (!hideTaskbar_ || taskbar_!=next.taskbar) peeked_=nullptr;
     const auto pid = GetCurrentProcessId();
     const auto wanted=[&](HWND window) {
         return (hideIcons_ && window==next.icons) || (hideTaskbar_ &&
@@ -511,7 +508,7 @@ bool ShellVisibility::Refresh() {
         return IsWindow(h) && (GetPropW(h,styleKey) || !(GetWindowLongPtrW(h,GWL_STYLE)&WS_VISIBLE));
     });
     const auto needsGuard=[pid](HWND h) {return h && (Owns(h,pid) || !shell::IsHidden(h));};
-    const bool needGuard = pending || peeking_ ||
+    const bool needGuard = pending || Peeking() ||
                            (hideTaskbar_ && needsGuard(taskbar_)) ||
                            (hideIcons_ && needsGuard(icons_)) ||
                            (hideTaskbar_ && std::ranges::any_of(secondary_,needsGuard));
@@ -522,7 +519,7 @@ bool ShellVisibility::Refresh() {
         return false;
     }
     const auto hide=[&](HWND h) {return guard_ ? Hide(h,pid) : shell::IsHidden(h);};
-    const bool barOk = !hideTaskbar_ || peeking_ || hide(taskbar_);
+    const bool barOk = !hideTaskbar_ || Peeking() || hide(taskbar_);
     const bool iconsOk = !hideIcons_ || hide(icons_);
     bool sideOk=true,sideOwned=false;
     if (hideTaskbar_ && guard_) for (auto side:secondary_) {
@@ -533,12 +530,13 @@ bool ShellVisibility::Refresh() {
             if (hidden) FreeBottom(side);
         }
     }
-    if (!peeking_ && !Owns(taskbar_, pid) && !Owns(icons_, pid) && !sideOwned && !pending) StopGuard();
+    if (!Peeking() && !Owns(taskbar_, pid) && !Owns(icons_, pid) && !sideOwned && !pending) StopGuard();
     return barOk && iconsOk && sideOk && !pending;
 }
 
 void ShellVisibility::Restore() {
-    peeking_ = hideTaskbar_ = hideIcons_ = false;
+    peeked_=nullptr;
+    hideTaskbar_ = hideIcons_ = false;
     const DWORD pid = GetCurrentProcessId();
     Release(icons_, pid);
     Release(taskbar_, pid);
@@ -552,10 +550,10 @@ void ShellVisibility::Restore() {
 
 // 用户显式要求查看原生托盘时短暂借回主屏栏，不改变隐藏偏好或副屏。
 bool ShellVisibility::PeekPrimary(bool show) {
-    if (show==peeking_) return true;
+    if (show==Peeking()) return true;
     const auto pid=GetCurrentProcessId();
     if (!hideTaskbar_ || !guard_ || !taskbar_ || (show && !Owns(taskbar_,pid))) {
-        peeking_=false;
+        peeked_=nullptr;
         return false;
     }
     if (show) {
@@ -564,18 +562,21 @@ bool ShellVisibility::PeekPrimary(bool show) {
         if (!(reserved ? RestoreVisibility(taskbar_,pid) : Release(taskbar_,pid))) return false;
     } else {
         // 查看期间资源管理器可能重建任务栏，不接管已复用的窗口句柄。
-        if (Locate().taskbar!=taskbar_) {
-            peeking_=false;
+        if (taskbar_!=peeked_ || Locate().taskbar!=taskbar_) {
+            peeked_=nullptr;
             return Refresh();
         }
-        if (!Hide(taskbar_,pid)) return false;
+        // 同一栏在借出前可见。即使外壳刚隐藏了它，也要先登记，再恢复可见位并透明穿透。
+        if (!Owns(taskbar_,pid) &&
+            (GetPropW(taskbar_,ownerKey) || !SetPropW(taskbar_,ownerKey,Marker(pid)))) return false;
+        if (!HideBar(taskbar_,pid)) return false;
     }
-    peeking_=show;
+    peeked_=show?taskbar_:nullptr;
     return true;
 }
 
 bool ShellVisibility::TaskbarHidden() const {
-    if (peeking_) return true;
+    if (Peeking()) return true;
     if (hideTaskbar_ && Owns(taskbar_,GetCurrentProcessId())) return RehideBar(taskbar_);
     return shell::IsHidden(taskbar_);
 }
@@ -584,7 +585,7 @@ bool ShellVisibility::IconsHidden() const { return shell::IsHidden(icons_); }
 bool ShellVisibility::RehideBar(HWND window) const {
     if (!hideTaskbar_ || !guard_ || !window) return false;
     if (window==taskbar_) {
-        if (peeking_) return true;
+        if (Peeking()) return true;
     } else if (std::ranges::find(secondary_,window)==secondary_.end()) return false;
     const auto pid=GetCurrentProcessId();
     return Owns(window,pid) && HideBar(window,pid);
@@ -629,8 +630,32 @@ void ShellVisibility::SyncWorkArea() {
         std::erase_if(retired_,[](HWND h){return Release(h,GetCurrentProcessId());});
         if (retired_.empty() && !hideTaskbar_ && !hideIcons_) StopGuard();
     }
+    if (!hideTaskbar_) return;
+    // 首次探测超时可能已撤销所有权。重新定位确认身份，不能直接接管缓存的旧句柄。
+    const auto unclaimed=[](HWND h) {
+        return h && !Owns(h,GetCurrentProcessId()) && !shell::IsHidden(h);
+    };
+    if ((!Peeking() && unclaimed(taskbar_)) || std::ranges::any_of(secondary_,unclaimed)) {
+        Refresh();
+        return;
+    }
     RehideBar(taskbar_);
     for (auto side:secondary_) if (RehideBar(side)) FreeBottom(side);
+}
+
+bool ShellVisibility::NeedsBarRepair() const {
+    if (!hideTaskbar_ || Peeking()) return false;
+    const auto drift=[](HWND h) {
+        if (!h) return false;
+        // 未接管且原本不可见的窗口保持原样。已接管的栏必须同时可见、透明、穿透。
+        return IsWindowVisible(h) ? !TransparentBar(h) : Owns(h,GetCurrentProcessId());
+    };
+    return drift(taskbar_) || std::ranges::any_of(secondary_,drift);
+}
+
+bool ShellVisibility::InterestedBar(HWND window) const {
+    return hideTaskbar_ && !Peeking() && window &&
+        (window==taskbar_ || std::ranges::find(secondary_,window)!=secondary_.end());
 }
 
 bool ShellVisibility::Interested(HWND window) const {
@@ -680,7 +705,7 @@ void ShellVisibility::StopGuard() {
         SetEvent(stop_);
         // 正常退出路径下保护进程通常百毫秒内完成恢复；放宽等待上限，
         // 避免更新替换主程序时保护进程仍短暂持有可执行文件镜像锁。
-        WaitForSingleObject(guard_, 3000);
+        WaitForSingleObject(guard_, 4000);
         CloseHandle(guard_);
         CloseHandle(stop_);
         guard_ = stop_ = nullptr;
@@ -724,7 +749,7 @@ int ShellVisibility::Guard(std::wstring_view args) {
     const auto woke = WaitForMultipleObjects(2, signals, FALSE, INFINITE);
     if (woke == WAIT_FAILED) return 6;
     const bool stopped = woke == WAIT_OBJECT_0 + 1;
-    return RecoverTargets(pid, original, stopped, !stopped);
+    return RecoverTargets(pid, original, !stopped);
 }
 
 } // namespace lume

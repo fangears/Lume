@@ -19,7 +19,7 @@ public:
     void Restore();
     bool TaskbarHidden() const;
     bool PeekPrimary(bool show);
-    bool Peeking() const {return peeking_;}
+    bool Peeking() const {return peeked_!=nullptr;}
     bool IconsHidden() const;
     struct DisplayBand {
         HMONITOR screen{};
@@ -35,6 +35,8 @@ public:
     // 工作区重新协商时，外壳可能短暂显示任务栏。仅重新隐藏已接管的窗口。
     bool RehideBar(HWND window) const;
     bool Interested(HWND window) const;
+    bool InterestedBar(HWND window) const;
+    bool NeedsBarRepair() const;
 
     // 仅在单实例检查前处理 --shell-guard= 参数，守护进程无界面、无轮询。
     static int Guard(std::wstring_view args);
@@ -42,11 +44,11 @@ public:
     static int Recover();
 
 private:
-    HWND taskbar_{}, icons_{};
+    HWND taskbar_{}, icons_{}, peeked_{};
     std::vector<HWND> secondary_,retired_;
     HANDLE guard_{}, stop_{}, alive_{};
     unsigned guardGen_{};
-    bool hideTaskbar_{}, hideIcons_{}, peeking_{};
+    bool hideTaskbar_{}, hideIcons_{};
 
     bool EnsureGuard();
     void StopGuard();

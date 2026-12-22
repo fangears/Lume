@@ -238,6 +238,7 @@ void App::AddTrayIcon() {
 
 
 void App::ReleaseShell() {
+    if (board_.hwnd) KillTimer(board_.hwnd,ShellDriftCheck);
     // 先交还桌面，再等待图标、文件、托盘等后台任务。
     mission_.Close();
     genie_.Stop();
@@ -385,6 +386,12 @@ void App::CheckStartup() {
     if (model_.desktopReady || !watchingFiles_) Benchmark();
 }
 
+void App::ScheduleShellCheck() {
+    if (!closing_ && model_.HideNativeTaskbar() && !shell_.Peeking())
+        SetTimer(board_.hwnd,ShellDriftCheck,2000,nullptr);
+    else KillTimer(board_.hwnd,ShellDriftCheck);
+}
+
 void App::ApplyVisibility() {
     // 新分区只能在实际创建成功之后接管桌面图标。重新协商任务栏时不提前隐藏图标。
     const bool icons=model_.showZones && model_.desktopReady && !model_.files.empty() && shell_.IconsHidden();
@@ -399,6 +406,7 @@ void App::ApplyVisibility() {
         }
     }
     model_.systemHidden=shell_.TaskbarHidden();
+    ScheduleShellCheck();
     SyncStatus();
 }
 
@@ -719,7 +727,8 @@ void CALLBACK App::OnEvent(HWINEVENTHOOK,DWORD event,HWND hwnd,LONG object,LONG 
             owner->QueueRefresh(true);
     }
     if (event==EVENT_OBJECT_CLOAKED || event==EVENT_OBJECT_UNCLOAKED) ++owner->cloaks_;
-    if (event==EVENT_OBJECT_SHOW && owner->shell_.Interested(hwnd)) {
+    if ((event==EVENT_OBJECT_SHOW && owner->shell_.Interested(hwnd)) ||
+        (event==EVENT_OBJECT_HIDE && owner->shell_.InterestedBar(hwnd))) {
         // 不在系统回调中跨进程等待。工作区变化时，先让外壳线程撤回它刚显示的任务栏。
         if (!PostMessageW(owner->board_.hwnd,barShown,reinterpret_cast<WPARAM>(hwnd),0))
             SetTimer(owner->board_.hwnd,ShellRefresh,100,nullptr);
@@ -886,6 +895,7 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     // 预览层在前台时推迟了分区、程序坞和状态栏的重绘，取消预览时也要补一次。
     if (refreshAfterMission_) {force=true;refreshAfterMission_=false;}
     const auto fg=GetForegroundWindow();
+    if (fg!=alertForeground_ && shell_.NeedsBarRepair()) shell_.SyncWorkArea();
     if (alerts_.Running() && fg!=alertForeground_) {
         alertForeground_=fg;
         if (alerts_.Shell(model_,HSHELL_WINDOWACTIVATED,DockAlertService::Inspect(model_,fg),{},Clock::now()))
@@ -1357,6 +1367,10 @@ void App::CompleteTaskMenu(bool shown,bool timeout) {
 void App::Timer(UINT_PTR timer) {
     KillTimer(board_.hwnd,timer);
     switch (timer) {
+    case ShellDriftCheck:
+        if (shell_.NeedsBarRepair()) shell_.SyncWorkArea();
+        ScheduleShellCheck();
+        break;
     case DockAlertRefresh: alerts_.Refresh();break;
     case DockAlertWake: alertFrame_.wake={};AlertChanged();break;
     case ForgetAgentLookup:
@@ -1422,6 +1436,7 @@ void App::Timer(UINT_PTR timer) {
             SetTimer(board_.hwnd,TrayHide,1200,nullptr);
         } else {
             if (!shell_.PeekPrimary(false) && shell_.Peeking()) SetTimer(board_.hwnd,TrayHide,1600,nullptr);
+            ScheduleShellCheck();
             Render(false);
             trayService_.Refresh();
         }

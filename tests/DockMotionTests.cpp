@@ -161,6 +161,27 @@ void Bounce() {
         }
     }
 }
+void BounceHits() {
+    for (int width:{480,1024}) for (int zoom:{0,defaultDockZoom}) for (int count:{1,2}) {
+        Model m;
+        m.width=width;
+        m.dockMagnify=zoom!=0;
+        auto layout=m.Dock();
+        DockMotion motion;
+        motion.SetBase(layout,width,zoom);
+        for (int i=0;i<count;++i) layout.buttons[i].bounce64=960;
+        EXPECT_DOCK(motion.Tick(layout,{},true));
+        const int plate=layout.viewport.y;
+        for (int i=0;i<count;++i) {
+            const auto& b=layout.buttons[i];
+            const int x=b.icon.x+b.icon.w/2;
+            EXPECT_DOCK(layout.Hit(x,std::min(plate,b.icon.y)-1)==-1);
+            EXPECT_DOCK(layout.Hit(x,b.icon.y)==i);
+            for (int y=0;y<plate;++y) EXPECT_DOCK(layout.Hit(b.box.right()-1,y)==-1);
+            if (width==1024) EXPECT_DOCK(b.icon.y<plate && layout.Hit(x,plate-1)==i);
+        }
+    }
+}
 void VariableTiles() {
     Model m;
     std::vector<WindowItem> windows;
@@ -191,6 +212,7 @@ void VariableTiles() {
 
 void TestDockMotion() {
     Bounce();
+    BounceHits();
     VariableTiles();
     Model model;
     const auto screen = reinterpret_cast<HMONITOR>(UINT_PTR{7});

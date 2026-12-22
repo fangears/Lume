@@ -325,7 +325,11 @@ bool DockGlass::Compose(POINT origin,int dpi,const Model& m,const Layout& l,Poin
     int previous=-1;
     for (int i=0;i<static_cast<int>(l.buttons.size());++i) {
         const auto& b=l.buttons[i];
-        const auto hit=px(b.box);
+        // 只有放大产生的上伸区域需要连续命中，跳跃部分由实际绘制像素接收鼠标。
+        auto continuous=b.box;
+        continuous.y+=b.bounceExtension;
+        continuous.h-=b.bounceExtension;
+        const auto hit=px(continuous);
         auto& g=glyphs_.emplace_back();
         g.hit={hit.left,hit.top,hit.right-hit.left,hit.bottom-hit.top};
         if (!placing && previous>=0 && hit.left-previous>=MulDiv(9,dpi,96)) g.divider=(hit.left+previous)/2;

@@ -414,12 +414,17 @@ void pages() {
     std::vector<WindowItem> windows;
     for (int i=1;i<=30;++i) windows.push_back(window(i,std::to_wstring(i)));
     m.SetWindows(windows);
+    bool remapped=false;
     for (int pinned=0;pinned<=30;++pinned) {
         if (pinned) expect(m.MoveDockItem(pinned-1,{pinned-1,true}));
         for (int width:{280,420,480,612,912,1920}) for (int page:{0,5,29}) {
             m.width=width;
             m.firstDock=page;
-            const auto base=m.Dock();
+            auto base=m.Dock();
+            for (auto& b:base.buttons) if (b.dockSlot>=0) {
+                b.alert=b.bouncing=true;
+                b.bounce64=960;
+            }
             expect(base.buttons[2].action==Action::Mission && base.buttons[2].icon.w>0);
             const int n=base.offset;
             DockReorder d;
@@ -436,6 +441,10 @@ void pages() {
                 expect(std::ranges::count(view.buttons,Action::DockGap,&Button::action)==1);
                 int edge=0;
                 for (const auto& b:view.buttons) {
+                    if (b.dockSlot>=0 && std::ranges::find(base.buttons,b.dockSlot,&Button::dockSlot)==base.buttons.end()) {
+                        remapped=true;
+                        expect(!b.alert && !b.bouncing && !b.bounce64);
+                    }
                     expect(b.box.x>=edge && b.box.right()<=view.bounds.w);
                     edge=b.box.right();
                     if (b.icon.w) expect(b.icon.x>=b.box.x && b.icon.right()<=edge);
@@ -443,6 +452,7 @@ void pages() {
             }
         }
     }
+    expect(remapped);
 }
 } // namespace
 void TestDockReorder() {

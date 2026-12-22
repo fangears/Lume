@@ -87,7 +87,7 @@ private:
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
         TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
         StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled,RecordTab,PreviewLeave,ForgetAgentLookup,
-        QuickSettingsReady,HealthSettled,DockAlertRefresh,DockAlertWake
+        QuickSettingsReady,HealthSettled,DockAlertRefresh,DockAlertWake,ShellDriftCheck
     };
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
@@ -380,6 +380,7 @@ private:
     void SetZoneStyle(ZoneStyle style);
     void ApplyShell(BarSpace::Update update=BarSpace::Update::Request);
     void ApplyVisibility();
+    void ScheduleShellCheck();
     void DropReservations();
     void SetBarRunning(bool dock,bool enabled);
     void FailDock();

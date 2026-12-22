@@ -189,6 +189,7 @@ struct Database {
                 const bool active=payload && (expiry<=0 || expiry>now) &&
                     DockAlertService::Badge({payload,size_t(bytes(query,2))});
                 row.badge=active?std::max(arrival,1LL):0;
+                row.expiry=active && expiry>now?expiry:0;
             }
         }
         if (rc!=SQLITE_DONE) return {};
@@ -202,6 +203,7 @@ struct DockAlertService::Watcher {
     HANDLE directory=INVALID_HANDLE_VALUE;
     PTP_WAIT wait{};
     PTP_WORK work{};
+    PTP_TIMER timer{};
     std::wstring path;
     std::mutex mutex;
     std::optional<Snapshot> result;
@@ -221,6 +223,7 @@ struct DockAlertService::Watcher {
         if (directory==INVALID_HANDLE_VALUE) return;
         wait=CreateThreadpoolWait(Changed,this,nullptr);
         work=CreateThreadpoolWork(Scan,this,nullptr);
+        timer=CreateThreadpoolTimer(Rescan,this,nullptr);
         if (wait && work) {
             SetThreadpoolWait(wait,directory,nullptr);
             Refresh();
@@ -236,6 +239,11 @@ struct DockAlertService::Watcher {
             WaitForThreadpoolWaitCallbacks(wait,TRUE);
             CloseThreadpoolWait(wait);
         }
+        if (timer) {
+            SetThreadpoolTimer(timer,nullptr,0,0);
+            WaitForThreadpoolTimerCallbacks(timer,TRUE);
+            CloseThreadpoolTimer(timer);
+        }
         if (work) {
             WaitForThreadpoolWorkCallbacks(work,TRUE);
             CloseThreadpoolWork(work);
@@ -243,6 +251,15 @@ struct DockAlertService::Watcher {
         if (directory!=INVALID_HANDLE_VALUE) FindCloseChangeNotification(directory);
     }
 
+    // 主线程消费快照后才安排一次复核。正数为角标绝对到期时间，负数为重试间隔。
+    void Schedule(long long due) {
+        if (!timer) return;
+        auto time=std::bit_cast<FILETIME>(due);
+        SetThreadpoolTimer(timer,due?&time:nullptr,0,0);
+    }
+    static void CALLBACK Rescan(PTP_CALLBACK_INSTANCE,void* context,PTP_TIMER) {
+        static_cast<Watcher*>(context)->Refresh();
+    }
     static void CALLBACK Changed(PTP_CALLBACK_INSTANCE,void* context,PTP_WAIT wait,TP_WAIT_RESULT) {
         auto& self=*static_cast<Watcher*>(context);
         std::lock_guard lock(self.mutex);
@@ -263,7 +280,7 @@ struct DockAlertService::Watcher {
     void Refresh() {
         std::lock_guard lock(mutex);
         posted=false;
-        if (!work) return;
+        if (!board || !work) return;
         if (busy) {again=true;return;}
         busy=true;
         SubmitThreadpoolWork(work);
@@ -285,6 +302,7 @@ DockAlertService::~DockAlertService() {Stop();}
 void DockAlertService::Start(HWND board) {
     Stop();
     if (!board) return;
+    startTime_=Timestamp();
     board_=board;
     shellMessage_=RegisterWindowMessageW(L"SHELLHOOK");
     if (shellMessage_) RegisterShellHookWindow(board);
@@ -299,7 +317,9 @@ void DockAlertService::Stop() {
     entries_.clear();
     seen_.clear();
     initialized_=false;
-    baseline_=0;
+    pendingBadges_.clear();
+    startTime_=0;
+    retries_=0;
 }
 
 void DockAlertService::Refresh() {
@@ -308,8 +328,23 @@ void DockAlertService::Refresh() {
 
 bool DockAlertService::Receive(const Model& m,Time now) {
     if (!watcher_) return false;
-    const auto snapshot=watcher_->Take();
-    return snapshot && Observe(m,*snapshot,Inspect(m,GetForegroundWindow()),now);
+    auto snapshot=watcher_->Take();
+    if (!snapshot && !initialized_) {
+        constexpr long long delays[]{-500LL*10000,-1500LL*10000};
+        if (retries_<std::size(delays)) watcher_->Schedule(delays[retries_++]);
+        return false;
+    }
+    // 到期时即便数据库暂时忙，也只清除已知到期项，其他项目仍以最近成功快照为准。
+    const auto wall=Timestamp();
+    if (!snapshot) snapshot=seen_;
+    long long next{};
+    for (auto& [id,row]:*snapshot) {
+        if (!row.expiry) continue;
+        if (row.expiry<=wall) row.badge=row.expiry=0;
+        else if (!next || row.expiry<next) next=row.expiry;
+    }
+    watcher_->Schedule(next);
+    return Observe(m,*snapshot,Inspect(m,GetForegroundWindow()),now);
 }
 
 bool DockAlertService::IgnoreCase::operator()(const std::wstring& a,const std::wstring& b) const {
@@ -392,7 +427,7 @@ DockAlertService::Source DockAlertService::Inspect(const Model& m,HWND window) {
     return result;
 }
 
-bool DockAlertService::Raise(const WindowItem& target,Time now,Arrival event,ViewId id) {
+bool DockAlertService::Raise(const WindowItem& target,Time now,Arrival event,ViewId id,bool silent) {
     auto it=std::ranges::find_if(entries_,[&](const Entry& e){return SameApp(target,e.target);});
     if (it==entries_.end()) it=entries_.emplace(entries_.end());
     const bool flash=id.empty();
@@ -402,7 +437,7 @@ bool DockAlertService::Raise(const WindowItem& target,Time now,Arrival event,Vie
     // 防抖只控制动效。角标在外部消失时，仍应保留同一时间收到的闪烁和新通知。
     if (badge) it->badges.emplace(id);
     if (flash || toast) it->unread=true;
-    if (!initialized_ && !flash) {
+    if (silent) {
         if (!active) it->target=Target(target);
         return !active;
     }
@@ -453,20 +488,29 @@ bool DockAlertService::Click(const Model& m,const Button& button) {
 bool DockAlertService::Observe(const Model& m,const Snapshot& snapshot,const Source& foreground,Time now) {
     bool changed=false;
     // 只有完整读取成功才会进入这里。角标可以撤回后重发，通知时间则始终单调递增。
-    for (auto& [id,prior]:seen_) if (prior.badge && !snapshot.contains(id)) prior.badge=0;
+    for (auto& [id,prior]:seen_) if (prior.badge && !snapshot.contains(id)) {
+        pendingBadges_.erase(id);
+        prior.badge=prior.expiry=0;
+    }
     for (const auto& [id,row]:snapshot) {
         if (id.empty()) continue;
         auto& prior=seen_[id];
-        if (!initialized_) baseline_=std::max(baseline_,row.toast);
-        const bool toast=initialized_ && row.toast>baseline_ && row.toast>prior.toast;
+        // 首读可能在忙锁重试后才成功。只把启动前的通知归入历史，之后按应用独立去重。
+        const bool toast=row.toast>prior.toast && (initialized_ || (startTime_ && row.toast>startTime_));
         const bool badge=row.badge>prior.badge;
         // 通知中心删除或回滚记录不能使旧消息再次成为新消息。前台消息也推进时间。
         prior.toast=std::max(prior.toast,row.toast);
         prior.badge=row.badge;
+        prior.expiry=row.expiry;
+        if (!row.badge || badge) pendingBadges_.erase(id);
         if (!toast && !badge) continue;
         const auto target=Match(m,id);
-        if (!target || Front(*target,foreground)) continue;
-        changed|=Raise(*target,now,{toast?row.toast:0,badge?row.badge:0},id);
+        if (!target) {
+            if (badge) pendingBadges_.insert(id);
+            continue;
+        }
+        if (Front(*target,foreground)) continue;
+        changed|=Raise(*target,now,{toast?row.toast:0,badge?row.badge:0},id,!initialized_ && !toast);
     }
     for (auto& entry:entries_) {
         if (entry.badges.empty()) continue;
@@ -488,7 +532,10 @@ void DockAlertService::Reconcile(const Model& m) {
     std::erase_if(entries_,[&](Entry& e){
         if (e.target.handle) {
             const auto* w=Find(m,e.target.handle);
-            if (!w || w->Identity()!=e.target.Identity()) return true;
+            if (!w || w->Identity()!=e.target.Identity()) {
+                pendingBadges_.insert(e.badges.begin(),e.badges.end());
+                return true;
+            }
             if (w->appId!=e.target.appId || w->exePath!=e.target.exePath) e.target=Target(*w);
             return false;
         }
@@ -496,6 +543,21 @@ void DockAlertService::Reconcile(const Model& m) {
             if (const auto* w=m.DockItem(pin.window)) e.target=Target(*w);
             return false;
         }
+        pendingBadges_.insert(e.badges.begin(),e.badges.end());
+        return true;
+    });
+    if (pendingBadges_.empty()) return;
+    const auto wall=Timestamp();
+    const auto foreground=Inspect(m,GetForegroundWindow());
+    std::erase_if(pendingBadges_,[&](const auto& id) {
+        const auto& row=seen_.at(id);
+        if (!row.badge || (row.expiry && row.expiry<=wall)) return true;
+        const auto target=Match(m,id);
+        if (!target) return false;
+        // 只重试之前未匹配的角标。前台、点击或确认过的角标不再重放。
+        if (!Front(*target,foreground) && !std::ranges::any_of(m.windows,[&](const auto& w) {
+            return w.isActive && SameApp(*target,w);
+        })) Raise(*target,{}, {0,row.badge},id,true);
         return true;
     });
 }

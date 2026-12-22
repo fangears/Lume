@@ -138,6 +138,8 @@ void DockReorder::Arrange(int target,int boundary,bool animate,Time now) {
                 b.action=window<0?Action::LaunchPin:Action::Switch;
                 b.index=window<0?source:window;
                 b.tip.clear();
+                b.alert=b.bouncing=false;
+                b.bounce64=0;
             }
         }
         // 从放大状态抓起时，翻页箭头也要一起归位。直接跳回原位会盖住分隔线。
@@ -148,6 +150,7 @@ void DockReorder::Arrange(int target,int boundary,bool animate,Time now) {
         int shift=plate.x;
         if (i>=first_ && i<=last_) shift+=dockDivider*(int(i>=boundary)-int(i>=oldBoundary));
         b.box=cell.box;
+        b.bounceExtension=0;
         b.box.x+=shift;
         b.box.y+=plate.y;
         auto& goal=goals_[i];

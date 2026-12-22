@@ -51,7 +51,8 @@ bool barState(HWND window,DWORD pid,bool masked) {
     COLORREF color{};
     const bool layered=GetLayeredWindowAttributes(window,&color,&alpha,&flags)!=FALSE;
     if (masked) return (style&lume::barMask)==lume::barMask && layered && (flags&LWA_ALPHA) && !alpha;
-    if (GetPropW(window,lume::styleKey) || GetPropW(window,lume::layerKey) || GetPropW(window,lume::colorKey))
+    if (GetPropW(window,lume::leftKey) || GetPropW(window,lume::rightKey) || GetPropW(window,lume::bottomKey) ||
+        GetPropW(window,lume::styleKey) || GetPropW(window,lume::layerKey) || GetPropW(window,lume::colorKey))
         return false;
     if (window==side) return !(style&lume::barMask);
     return (style&lume::barMask)==WS_EX_LAYERED && layered && flags==(LWA_ALPHA|LWA_COLORKEY) &&
@@ -109,11 +110,19 @@ LRESULT CALLBACK procedure(HWND h,UINT msg,WPARAM w,LPARAM l) {
     case 6: return barState(bar,0,false) && barState(side,pid,true) && checks(list,pid,false);
     case 7: return SetLayeredWindowAttributes(bar,0,255,LWA_ALPHA) && !lume::shell::IsHidden(bar);
     case 8:
-        SetWindowLongPtrW(side,GWL_EXSTYLE,GetWindowLongPtrW(side,GWL_EXSTYLE)&~lume::barMask);
+        SetWindowLongPtrW(side,GWL_EXSTYLE,GetWindowLongPtrW(side,GWL_EXSTYLE)&~WS_EX_TRANSPARENT);
         return !lume::shell::IsHidden(side);
     case 9:
         ShowWindow(bar,SW_HIDE);
         return checks(bar,pid,false);
+    case 10:
+        ShowWindow(bar,SW_HIDE);
+        return checks(bar,0,false);
+    case 11:
+        // 先让子进程进入 Restore，再阻塞主副栏共用的消息线程，越过首轮守护探测。
+        ReplyMessage(TRUE);
+        Sleep(490);
+        return TRUE;
     }
     return 0;
 }
@@ -123,6 +132,11 @@ int owner(std::wstring_view scenario) {
     if (!host) return 11;
     auto confirm=[&](int step) {return SendMessageW(host,verify,GetCurrentProcessId(),step)!=0;};
     lume::ShellVisibility visibility;
+    if (scenario==L"--stall") {
+        if (!visibility.Apply(true,false) || !confirm(1) || !confirm(11)) return 27;
+        visibility.Restore();
+        return confirm(3)?0:28;
+    }
     if (!visibility.Apply(true,true)) return 12;
     if (scenario==L"--original") {
         if (!confirm(4)) return 13;
@@ -134,12 +148,26 @@ int owner(std::wstring_view scenario) {
     if (!visibility.PeekPrimary(true) || !visibility.RehideBar(primary) || !visibility.Refresh() ||
         !confirm(6)) return 19;
     if (scenario==L"--peek-exit") ExitProcess(0);
-    if (!visibility.PeekPrimary(false) || !confirm(0)) return 25;
-    if (!confirm(7) || !visibility.RehideBar(primary) || !confirm(0)) return 20;
-    if (!confirm(8) || !visibility.Refresh() || !confirm(0)) return 21;
+    if (!confirm(10) || visibility.NeedsBarRepair() || !visibility.PeekPrimary(false) || !confirm(0)) return 25;
+    // 只模拟预留标记，不设置实际工作区。
+    if (!SetPropW(primary,lume::leftKey,lume::Marker(1)) || !visibility.PeekPrimary(true) ||
+        !confirm(9) || visibility.NeedsBarRepair() || !visibility.PeekPrimary(false) ||
+        !RemovePropW(primary,lume::leftKey) || !confirm(0)) return 29;
+    const auto secondary=FindWindowW(L"Shell_SecondaryTrayWnd",nullptr);
+    if (!visibility.InterestedBar(primary) || !visibility.InterestedBar(secondary) ||
+        visibility.InterestedBar(FindWindowExW(FindWindowExW(host,nullptr,L"SHELLDLL_DefView",nullptr),
+                                              nullptr,L"SysListView32",nullptr))) return 30;
+    auto repair=[&] {
+        if (!visibility.NeedsBarRepair()) return false;
+        visibility.SyncWorkArea();
+        return confirm(0) && !visibility.NeedsBarRepair();
+    };
+    if (visibility.NeedsBarRepair() || !confirm(7) || !repair()) return 20;
+    if (!confirm(8) || !repair()) return 21;
+    if (!lume::shell::Release(secondary,GetCurrentProcessId()) || !repair()) return 31;
     if (!confirm(7) || !confirm(8)) return 22;
     visibility.SyncWorkArea();
-    if (!confirm(0) || !confirm(9) || !visibility.Refresh() || !confirm(0)) return 23;
+    if (!confirm(0) || !confirm(9) || !repair()) return 23;
     if (!confirm(7) || !visibility.TaskbarHidden() || !confirm(0)) return 24;
     if (!confirm(5) || !visibility.Refresh() || !confirm(0)) return 15;
     if (scenario==L"--abrupt") {
@@ -215,7 +243,8 @@ int test(std::wstring& desktop) {
     view=create(L"SHELLDLL_DefView",host);
     list=create(L"SysListView32",view);
     if (!view || !list || !checks(list,0,true)) return 5;
-    const auto ok=run(desktop,L"--normal",false) && run(desktop,L"--abrupt",false) &&
+    const auto ok=run(desktop,L"--normal",false) && run(desktop,L"--stall",false) &&
+                  run(desktop,L"--abrupt",false) &&
                   run(desktop,L"--peek-exit",false) && run(desktop,L"--original",true);
     DestroyWindow(host);
     DestroyWindow(bar);
