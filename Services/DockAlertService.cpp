@@ -2,6 +2,7 @@
 #include "src/Messages.h"
 #include "src/Model.h"
 #include <appmodel.h>
+#include <shlobj.h>
 #include <winsqlite/winsqlite3.h>
 #include <bit>
 #include <cmath>
@@ -28,6 +29,42 @@ bool Equal(ViewId a,ViewId b) {
     return !a.empty() && a.size()==b.size() && CompareStringOrdinal(a.data(),int(a.size()),
         b.data(),int(b.size()),TRUE)==CSTR_EQUAL;
 }
+
+// 同一条通知可能要匹配多扇窗口和常驻应用，已知文件夹只展开一次。
+struct PrimaryId {
+    ViewId raw;
+    std::wstring path;
+
+    explicit PrimaryId(ViewId id):raw(id) {
+        if (id.size()>=2 && id.front()==L'"' && id.back()==L'"') id=id.substr(1,id.size()-2);
+        if (id.starts_with(L"\\\\?\\")) id.remove_prefix(4);
+        if (id.size()>38 && id.front()==L'{' && id[37]==L'}' && (id[38]==L'\\' || id[38]==L'/')) {
+            GUID guid{};
+            if (FAILED(CLSIDFromString(std::wstring(id.substr(0,38)).c_str(),&guid))) return;
+            PWSTR folder{};
+            const auto hr=SHGetKnownFolderPath(guid,KF_FLAG_DONT_VERIFY,nullptr,&folder);
+            std::unique_ptr<wchar_t,decltype(&CoTaskMemFree)> owned(folder,CoTaskMemFree);
+            if (FAILED(hr) || !folder || !*folder) return;
+            path=folder;
+            if (path.back()==L'\\' || path.back()==L'/') path.pop_back();
+            id.remove_prefix(38);
+        }
+        path.append(id);
+        std::ranges::replace(path,L'/',L'\\');
+    }
+
+    bool Matches(ViewId appId,ViewId exe) const {
+        if (Equal(raw,appId)) return true;
+        if (path.empty() || exe.empty()) return false;
+        if (exe.starts_with(L"\\\\?\\")) exe.remove_prefix(4);
+        if (path.find(L'\\')==path.npos) exe.remove_prefix(exe.find_last_of(L"\\/")+1);
+        if (path.size()!=exe.size()) return false;
+        if (exe.find(L'/')==exe.npos) return Equal(path,exe);
+        std::wstring normalized(exe);
+        std::ranges::replace(normalized,L'/',L'\\');
+        return Equal(path,normalized);
+    }
+};
 
 WindowItem Target(const WindowItem& w) {
     WindowItem item;
@@ -79,12 +116,13 @@ std::optional<WindowItem> Match(const Model& m,const Source& source) {
 }
 
 std::optional<WindowItem> Match(const Model& m,ViewId id) {
+    const PrimaryId primary(id);
     for (int i=0;i<m.WindowCount();++i) {
         const auto& w=*m.DockItem(i);
-        if (m.DockIncludes(i) && DockAlertService::Matches(id,w.appId,w.exePath)) return Target(w);
+        if (m.DockIncludes(i) && primary.Matches(w.appId,w.exePath)) return Target(w);
     }
     for (const auto& pin:m.pins)
-        if (DockAlertService::Matches(id,pin.target.appId,pin.target.path)) return Target(pin);
+        if (primary.Matches(pin.target.appId,pin.target.path)) return Target(pin);
     return {};
 }
 
@@ -133,6 +171,7 @@ struct Database {
         if (prepare(db,sql,-1,&query,nullptr)!=SQLITE_OK) return {};
         const auto now=Timestamp();
         Snapshot result;
+        std::map<std::wstring,long long,DockAlertService::IgnoreCase> latestBadge;
         int rc{};
         while ((rc=step(query))==SQLITE_ROW) {
             const auto id=static_cast<const wchar_t*>(text(query,0));
@@ -142,9 +181,14 @@ struct Database {
             const auto payload=static_cast<const char*>(blob(query,2));
             if (!number(query,4)) row.toast=std::max(row.toast,arrival);
             else {
+                // 新的 0 / none 记录可与旧角标同时存在，按到达时间取最后一次状态。
+                auto& latest=latestBadge[id];
+                if (arrival<latest) continue;
+                latest=arrival;
                 const auto expiry=number(query,3);
-                if (payload && (expiry<=0 || expiry>now) && DockAlertService::Badge({payload,size_t(bytes(query,2))}))
-                    row.badge=std::max({row.badge,arrival,1LL});
+                const bool active=payload && (expiry<=0 || expiry>now) &&
+                    DockAlertService::Badge({payload,size_t(bytes(query,2))});
+                row.badge=active?std::max(arrival,1LL):0;
             }
         }
         if (rc!=SQLITE_DONE) return {};
@@ -316,18 +360,7 @@ bool DockAlertService::Badge(std::string_view xml) {
 }
 
 bool DockAlertService::Matches(ViewId id,ViewId appId,ViewId path) {
-    if (Equal(id,appId)) return true;
-    if (id.empty() || path.empty()) return false;
-    if (id.size()>=2 && id.front()==L'"' && id.back()==L'"') id=id.substr(1,id.size()-2);
-    if (id.starts_with(L"\\\\?\\")) id.remove_prefix(4);
-    if (path.starts_with(L"\\\\?\\")) path.remove_prefix(4);
-    if (id.find_first_of(L"\\/")==id.npos) path.remove_prefix(path.find_last_of(L"\\/")+1);
-    if (id.size()!=path.size()) return false;
-    if (id.find('/')==id.npos && path.find('/')==path.npos) return Equal(id,path);
-    std::wstring a(id),b(path);
-    std::ranges::replace(a,L'/',L'\\');
-    std::ranges::replace(b,L'/',L'\\');
-    return Equal(a,b);
+    return PrimaryId(id).Matches(appId,path);
 }
 
 DockAlertService::Source DockAlertService::Inspect(const Model& m,HWND window) {
@@ -359,21 +392,31 @@ DockAlertService::Source DockAlertService::Inspect(const Model& m,HWND window) {
     return result;
 }
 
-bool DockAlertService::Raise(const WindowItem& target,Time now,long long arrival) {
+bool DockAlertService::Raise(const WindowItem& target,Time now,Arrival event,ViewId id) {
     auto it=std::ranges::find_if(entries_,[&](const Entry& e){return SameApp(target,e.target);});
     if (it==entries_.end()) it=entries_.emplace(entries_.end());
-    if (arrival && arrival<=it->confirmed) return false;
+    const bool flash=id.empty();
+    const bool toast=event.toast>it->confirmed,badge=event.badge>it->confirmed;
+    if (!flash && !toast && !badge) return false;
+    const bool active=it->Active();
+    // 防抖只控制动效。角标在外部消失时，仍应保留同一时间收到的闪烁和新通知。
+    if (badge) it->badges.emplace(id);
+    if (flash || toast) it->unread=true;
+    if (!initialized_ && !flash) {
+        if (!active) it->target=Target(target);
+        return !active;
+    }
     // 连续闪烁共用一轮提醒。每次闪烁延长防抖窗口，不延长动画本身。
-    const auto previous=arrival?it->start:std::exchange(it->lastFlash,now);
-    if (it->alert) {
-        const auto elapsed=now-it->start;
+    if (active && it->start) {
+        const auto previous=flash?std::exchange(it->lastFlash,now):*it->start;
+        const auto elapsed=now-*it->start;
         if (now-previous<cooldown || elapsed<cooldown ||
             (it->animate && elapsed<rounds*interval && elapsed%interval<pulseDuration)) return false;
     }
     it->target=Target(target);
     it->start=now;
     it->lastFlash=now;
-    it->alert=it->animate=true;
+    it->animate=true;
     return true;
 }
 
@@ -383,8 +426,12 @@ bool DockAlertService::Clear(const WindowItem& target) {
     it->target=Target(target);
     // 用户可能先点开应用，后台读取稍后才完成。已确认时刻之前的记录不能再点亮。
     it->confirmed=Timestamp();
+    const bool active=it->Active();
+    it->badges.clear();
+    it->unread=false;
+    it->start.reset();
     it->animate=false;
-    return std::exchange(it->alert,false);
+    return active;
 }
 
 bool DockAlertService::Shell(const Model& m,WPARAM code,const Source& source,const Source& foreground,Time now) {
@@ -394,7 +441,7 @@ bool DockAlertService::Shell(const Model& m,WPARAM code,const Source& source,con
     if (code==HSHELL_WINDOWACTIVATED || code==HSHELL_RUDEAPPACTIVATED) return Clear(*target);
     if (code!=HSHELL_FLASH || Front(*target,foreground) || Front(source.item,foreground) ||
         (source.root && (source.root==foreground.root || source.root==foreground.item.handle))) return false;
-    return Raise(*target,now);
+    return Raise(*target,now,{});
 }
 
 bool DockAlertService::Click(const Model& m,const Button& button) {
@@ -405,18 +452,33 @@ bool DockAlertService::Click(const Model& m,const Button& button) {
 
 bool DockAlertService::Observe(const Model& m,const Snapshot& snapshot,const Source& foreground,Time now) {
     bool changed=false;
+    // 只有完整读取成功才会进入这里。角标可以撤回后重发，通知时间则始终单调递增。
+    for (auto& [id,prior]:seen_) if (prior.badge && !snapshot.contains(id)) prior.badge=0;
     for (const auto& [id,row]:snapshot) {
+        if (id.empty()) continue;
         auto& prior=seen_[id];
         if (!initialized_) baseline_=std::max(baseline_,row.toast);
         const bool toast=initialized_ && row.toast>baseline_ && row.toast>prior.toast;
         const bool badge=row.badge>prior.badge;
         // 通知中心删除或回滚记录不能使旧消息再次成为新消息。前台消息也推进时间。
         prior.toast=std::max(prior.toast,row.toast);
-        prior.badge=std::max(prior.badge,row.badge);
+        prior.badge=row.badge;
         if (!toast && !badge) continue;
         const auto target=Match(m,id);
         if (!target || Front(*target,foreground)) continue;
-        changed|=Raise(*target,now,std::max(toast?row.toast:0,badge?row.badge:0));
+        changed|=Raise(*target,now,{toast?row.toast:0,badge?row.badge:0},id);
+    }
+    for (auto& entry:entries_) {
+        if (entry.badges.empty()) continue;
+        std::erase_if(entry.badges,[&](const auto& id){
+            const auto it=snapshot.find(id);
+            return it==snapshot.end() || !it->second.badge;
+        });
+        if (!entry.Active()) {
+            entry.start.reset();
+            entry.animate=false;
+            changed=true;
+        }
     }
     initialized_=true;
     return changed;
@@ -453,19 +515,19 @@ DockAlertService::Frame DockAlertService::Apply(const Model& m,Layout& layout,Ti
         bool alert=false,moving=false;
         short offset{};
         for (auto& e:entries_) {
-            if (!e.alert || (w?e.target.Identity()!=w->Identity():
+            if (!e.Active() || (w?e.target.Identity()!=w->Identity():
                 e.target.handle || !m.pins[b.index].target.Matches(e.target))) continue;
             alert=true;
-            if (!e.animate) break;
+            if (!e.animate || !e.start) break;
             // 以首次提醒为锚点，卡顿或从休眠恢复后不补播错过的轮次。
-            const auto elapsed=now-e.start;
+            const auto elapsed=now-*e.start;
             const auto round=elapsed/interval;
             const auto phase=elapsed-round*interval;
             if (round<rounds && phase<pulseDuration) {
                 moving=frame.moving=true;
                 offset=short(std::lround(Bounce(std::chrono::duration<double>(phase).count())*64));
             } else if (round<rounds-1) {
-                const auto next=e.start+(round+1)*interval;
+                const auto next=*e.start+(round+1)*interval;
                 if (frame.wake==Time{} || next<frame.wake) frame.wake=next;
             } else e.animate=false;
             break;

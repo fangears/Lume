@@ -3,6 +3,7 @@
 #include "WindowService.h"
 #include <chrono>
 #include <map>
+#include <set>
 #include <string_view>
 
 namespace lume {
@@ -56,15 +57,18 @@ private:
     UINT shellMessage_{};
     struct Entry {
         WindowItem target;
-        Time start{},lastFlash{};
+        std::optional<Time> start;
+        Time lastFlash{};
         long long confirmed{};
-        bool alert{},animate{};
+        std::set<std::wstring,IgnoreCase> badges;
+        bool unread{},animate{};
+        bool Active() const {return unread || !badges.empty();}
     };
     std::vector<Entry> entries_;
     Snapshot seen_;
     bool initialized_{};
     long long baseline_{};
-    bool Raise(const WindowItem&,Time now,long long arrival=0);
+    bool Raise(const WindowItem&,Time now,Arrival event,std::wstring_view id={});
     bool Clear(const WindowItem&);
 };
 } // namespace lume

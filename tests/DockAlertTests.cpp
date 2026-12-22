@@ -104,6 +104,84 @@ void ShellEvents() {
     CHECK(!alerts.Apply(m,dock,start+10s,true).moving && !first.alert);
 }
 
+void KnownFolders() {
+    wchar_t folder[MAX_PATH]{};
+    const auto length=GetSystemDirectoryW(folder,MAX_PATH);
+    CHECK(length && length<std::size(folder));
+    const auto path=std::wstring(folder)+LR"(\WindowsPowerShell\v1.0\powershell.exe)";
+    constexpr auto backslash=LR"({1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe)";
+    constexpr auto slash=L"{1ac14e77-02e7-4e5d-b744-2eb1ae5198b7}/WindowsPowerShell/v1.0/PowerShell.EXE";
+    CHECK(Alerts::Matches(backslash,{},path));
+    CHECK(Alerts::Matches(slash,{},path));
+    CHECK(!Alerts::Matches(slash,{},L"C:\\Elsewhere\\powershell.exe"));
+    CHECK(!Alerts::Matches(L"{00000000-0000-0000-0000-000000000000}/powershell.exe",{},path));
+    CHECK(!Alerts::Matches(L"{XXXXXXXX-02E7-4E5D-B744-2EB1AE5198B7}/powershell.exe",{},path));
+
+    Model m;
+    CHECK(m.AddPin({path,{},L"终端"}));
+    auto layout=m.Dock();
+    Alerts alerts;
+    CHECK(!alerts.Observe(m,{}, {},start));
+    CHECK(alerts.Observe(m,{{slash,{10,0}}},{},start+1s));
+    CHECK(alerts.Apply(m,layout,start+1170ms,true).moving && Find(layout,Action::LaunchPin,0).alert);
+}
+
+void BadgeChanges() {
+    Model m;
+    auto a=App(1);
+    m.SetWindows({a});
+    auto layout=m.Dock();
+    auto& button=Find(layout,Action::Switch,0);
+    Alerts alerts;
+    Alerts::Snapshot rows{{L"App1.exe",{100,10}}};
+    CHECK(alerts.Observe(m,rows,{},start));
+    const auto silent=alerts.Apply(m,layout,start+170ms,true);
+    CHECK(button.alert && !button.bounce64 && !silent.moving && silent.wake==Alerts::Time{});
+    // 启动时的静默角标不能占用冷却时间。
+    rows[L"APP1.EXE"].badge=11;
+    CHECK(alerts.Observe(m,rows,{},start+200ms));
+    CHECK(alerts.Apply(m,layout,start+370ms,true).moving && button.bounce64==960);
+    rows.begin()->second.badge=0;
+    CHECK(alerts.Observe(m,rows,{},start+400ms));
+    const auto cleared=alerts.Apply(m,layout,start+400ms,true);
+    CHECK(!button.alert && !button.bounce64 && !cleared.moving && cleared.wake==Alerts::Time{});
+    rows.begin()->second.badge=12;
+    CHECK(alerts.Observe(m,rows,{},start+1s));
+    CHECK(alerts.Apply(m,layout,start+1170ms,true).moving && button.alert);
+    CHECK(alerts.Observe(m,{}, {},start+2s));
+    CHECK(!alerts.Apply(m,layout,start+2s,true).moving && !button.alert);
+
+    // 同一应用可能有多个通知标识，移除其中一个角标仍要保留另一个。
+    rows[a.exePath]={0,13};
+    CHECK(alerts.Observe(m,rows,{},start+3s));
+    rows.erase(a.exePath);
+    CHECK(!alerts.Observe(m,rows,{},start+4s));
+    alerts.Apply(m,layout,start+4s,true);
+    CHECK(button.alert);
+    CHECK(alerts.Observe(m,{}, {},start+5s));
+    // 闪烁或新消息在角标跳跃的防抖期内到达，也必须独立保留。
+    for (bool flash:{false,true}) {
+        Alerts overlap;
+        CHECK(!overlap.Observe(m,{}, {},start));
+        auto current=rows;
+        CHECK(overlap.Observe(m,current,{},start+1s));
+        if (flash) CHECK(!overlap.Shell(m,HSHELL_FLASH,{a},{},start+1100ms));
+        else {
+            current.begin()->second.toast=101;
+            CHECK(!overlap.Observe(m,current,{},start+1100ms));
+        }
+        CHECK(!overlap.Observe(m,{}, {},start+1150ms));
+        CHECK(overlap.Apply(m,layout,start+1170ms,true).moving && button.alert);
+        CHECK(overlap.Click(m,button));
+        CHECK(!overlap.Apply(m,layout,start+1200ms,true).moving && !button.alert);
+    }
+    Alerts early;
+    CHECK(early.Shell(m,HSHELL_FLASH,{a},{},start));
+    CHECK(!early.Observe(m,rows,{},start+50ms));
+    CHECK(!early.Observe(m,{}, {},start+100ms));
+    CHECK(early.Apply(m,layout,start+170ms,true).moving && button.bounce64==960);
+}
+
 void Notifications() {
     CHECK(Alerts::Badge(R"(<badge value="1"/>)"));
     CHECK(Alerts::Badge("<?xml version='1.0'?><badge version='1' value = 'alert'/>"));
@@ -213,8 +291,20 @@ void DatabaseEvents() {
         throw std::runtime_error("notification scan timed out");
     };
     CHECK(receive(start));
-    alerts.Apply(m,layout,start,true);
+    CHECK(!alerts.Apply(m,layout,start,true).moving);
     CHECK(!Find(layout,Action::Switch,0).alert && Find(layout,Action::Switch,1).alert);
+    write("UPDATE Notification SET Payload='<badge value=\"none\"/>',ArrivalTime=13 WHERE HandlerId=2;");
+    CHECK(receive(start+1s));
+    alerts.Apply(m,layout,start+1s,true);
+    CHECK(!Find(layout,Action::Switch,1).alert);
+    write("UPDATE Notification SET Payload='<badge value=\"3\"/>',ArrivalTime=14 WHERE HandlerId=2;");
+    CHECK(receive(start+2s));
+    CHECK(alerts.Apply(m,layout,start+2170ms,true).moving && Find(layout,Action::Switch,1).alert);
+    write("INSERT INTO Notification VALUES(2,'badge',15,'<badge value=\"0\"/>',NULL);");
+    CHECK(receive(start+2500ms));
+    CHECK(!alerts.Apply(m,layout,start+2500ms,true).moving && !Find(layout,Action::Switch,1).alert);
+    write("INSERT INTO Notification VALUES(2,'badge',16,'<badge value=\"4\"/>',NULL);");
+    CHECK(receive(start+3s));
     write("INSERT INTO Notification VALUES(1,'toast',13,NULL,NULL);");
     CHECK(receive(start+4s));
     alerts.Apply(m,layout,start+4s,true);
@@ -222,7 +312,7 @@ void DatabaseEvents() {
     write("DROP TABLE Notification;");
     CHECK(!receive(start+8s));
     alerts.Apply(m,layout,start+8s,true);
-    CHECK(Find(layout,Action::Switch,0).alert);
+    CHECK(Find(layout,Action::Switch,0).alert && Find(layout,Action::Switch,1).alert);
     alerts.Refresh();
     alerts.Stop();
     for (int i=0;i<3;++i) {
@@ -239,6 +329,8 @@ int main() {
     try {
         Pulses();
         ShellEvents();
+        KnownFolders();
+        BadgeChanges();
         Notifications();
         DatabaseEvents();
         return 0;
