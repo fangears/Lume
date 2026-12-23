@@ -1006,7 +1006,8 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
         desktopRevealed_=false;
     const auto priorWindow=framedWindow_;
     const auto priorRect=lastFrame_;
-    if (focus!=next.end() && !IsIconic(focus->handle)) {
+    const bool transient=focus!=next.end() && !focus->stageEligible;
+    if (focus!=next.end() && !transient && !IsIconic(focus->handle)) {
         RECT bounds{};
         if ((SUCCEEDED(DwmGetWindowAttribute(focus->handle,DWMWA_EXTENDED_FRAME_BOUNDS,&bounds,sizeof(bounds))) ||
              GetWindowRect(focus->handle,&bounds)) && !IsRectEmpty(&bounds)) {
@@ -1048,10 +1049,11 @@ void App::RefreshWindows(bool force,bool verifyFocus) {
     RECT previousFrame{},arrival{};
     bool wasMinimized=false;
     const auto target=focus==next.end()?nullptr:focus->handle;
-    if (!returning && stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_ && (!screen || fitted) && !active_) {
+    if (!transient && !returning && stage_.Enabled() && animations_ && model_.stageAnimations &&
+        !switchingSpace_ && (!screen || fitted) && !active_) {
         const auto local=clicked?clicked:target?focus->monitor:nullptr;
         for (const auto& item:model_.windows) {
-            if ((item.isActive || (clicked && item.stillOnStage && item.Identity()==priorWindow)) &&
+            if (item.stageEligible && (item.isActive || (clicked && item.stillOnStage && item.Identity()==priorWindow)) &&
                 (!local || item.monitor==local) && !item.isMinimized && item.handle!=target) {
                 previous=item.Identity();
                 if (priorWindow==previous) previousFrame=priorRect;

@@ -30,6 +30,46 @@ HWND WINAPI ReadDesktopFocus() {
     return focus;
 }
 
+void CheckDialogs(HMONITOR screen) {
+    Model m;
+    m.displays={screen};
+    m.stageMode=true;
+    auto main=App(101,L"C:\\Editor.exe",screen);
+    auto other=App(102,L"C:\\Other.exe",screen);
+    auto run=App(103,L"C:\\Windows\\EXPLORER.EXE",screen);
+    auto error=App(104,L"C:\\Alert.exe",screen);
+    run.dialog=error.dialog=true;
+    run.stageEligible=error.stageEligible=false;
+    main.isActive=true;
+    m.SetWindows({main,other});
+    main.isActive=false;
+    run.isActive=true;
+    // 弹窗后面还有其他后台窗口，保留原台前而不能回退到枚举顺序。
+    std::vector<WindowItem> next{run,other,main,error};
+    m.PreserveFront(next,nullptr);
+    m.SetWindows(next);
+    CheckStage(m.FrontOn(screen)==&m.windows[2] && m.windows[2].stillOnStage && !m.windows[2].isActive);
+    CheckStage(m.recent==std::vector<HWND>{main.handle});
+    const auto rail=m.Rail(true,screen,800);
+    CheckStage(rail.count==1 && rail.buttons.front().index==1);
+    CheckStage(m.explorer==-1 && !m.DockIncludes(0) && m.DockIncludes(3) &&
+               m.dockApps==std::vector<int>{2,1,3});
+
+    // 原应用重新获焦，两个未关闭的弹窗都不会落入侧栏。
+    next[0].isActive=false;
+    next[2].isActive=true;
+    m.PreserveFront(next,nullptr);
+    m.SetWindows(next);
+    CheckStage(m.FrontOn(screen)==&m.windows[2] && !m.windows[2].stillOnStage && m.Rail(true,screen,800).count==1);
+    auto folder=App(105,run.exePath.c_str(),screen);
+    auto copy=App(106,run.exePath.c_str(),screen);
+    next={run,folder,copy};
+    m.PreserveFront(next,nullptr,true);
+    m.SetWindows(next);
+    CheckStage(!m.windows[0].stillOnStage && m.FrontOn(screen)==&m.windows[1]);
+    CheckStage(m.explorer==1 && m.dockApps==std::vector<int>{2} && m.DockMembers(1)==std::vector<int>{1,2});
+}
+
 void CheckDesktopIsolation(HMONITOR main,HMONITOR side) {
     Model m;
     m.displays={main,side};
@@ -74,6 +114,7 @@ void TestStageManager() {
     const auto main = reinterpret_cast<HMONITOR>(UINT_PTR{1});
     const auto side = reinterpret_cast<HMONITOR>(UINT_PTR{2});
     CheckDesktopIsolation(main,side);
+    CheckDialogs(main);
     const auto a = App(10, L"C:\\A.exe", main);
     const auto a2 = App(11, L"c:\\a.EXE", main);
     const auto a3 = App(10, L"C:\\A.exe", side);

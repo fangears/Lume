@@ -1,5 +1,6 @@
 #include "WindowService.h"
 #include "WindowCommand.h"
+#include "StageManager.h"
 #include "SettingsWatch.h"
 #include "WindowIcon.h"
 
@@ -298,7 +299,8 @@ BOOL CALLBACK WindowService::Enumeration::Collect(HWND window, LPARAM data) {
         if (GetLayeredWindowAttributes(window, nullptr, &alpha, &flags) && (flags & LWA_ALPHA) && alpha == 0)
             return TRUE;
     }
-    if (!(style & WS_EX_APPWINDOW) && GetWindow(window, GW_OWNER)) return TRUE;
+    const bool owned=GetWindow(window,GW_OWNER)!=nullptr;
+    if (!(style & WS_EX_APPWINDOW) && owned) return TRUE;
     DWORD pid{};
     const auto thread=GetWindowThreadProcessId(window,&pid);
     const bool own=pid==GetCurrentProcessId();
@@ -307,12 +309,13 @@ BOOL CALLBACK WindowService::Enumeration::Collect(HWND window, LPARAM data) {
     auto& state = *reinterpret_cast<Enumeration*>(data);
     wchar_t title[1024]{}, name[128];
     if (!GetClassNameW(window,name,static_cast<int>(std::size(name))) || ShellClass(name)) return TRUE;
+    const auto windowStyle=GetWindowLongPtrW(window,GWL_STYLE);
     // 文件夹切换目录、浏览器切换页面时标题可能暂时为空。浏览器只沿用上一份
     // 快照中同一扇可最小化的主窗口，不能把新出现的无标题辅助窗口加入侧栏。
     if (!GetWindowTextW(window,title,static_cast<int>(std::size(title)))) {
-        if (!(GetWindowLongPtrW(window,GWL_STYLE)&WS_MINIMIZEBOX)) return TRUE;
+        if (!(windowStyle&WS_MINIMIZEBOX)) return TRUE;
         if (!FolderClass(name)) {
-            if (!BrowserClass(name) || GetWindow(window,GW_OWNER)) return TRUE;
+            if (!BrowserClass(name) || owned) return TRUE;
             const auto it=state.previous.find(window);
             if (it==state.previous.end() || it->second.processId!=pid ||
                 it->second.threadId!=thread || it->second.lastTitle.empty()) return TRUE;
@@ -336,6 +339,8 @@ BOOL CALLBACK WindowService::Enumeration::Collect(HWND window, LPARAM data) {
     item.processId = pid;
     item.threadId = thread;
     item.title = title;
+    item.stageEligible = !StageExclusion(windowStyle,style,owned,name);
+    item.dialog = std::wstring_view(name)==L"#32770";
     item.isActive = !index && window == state.active;
     item.isMinimized = IsIconic(window) != FALSE;
     item.monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);

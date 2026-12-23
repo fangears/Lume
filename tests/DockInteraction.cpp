@@ -522,6 +522,10 @@ struct PanelTest {
                 const UINT flags=SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOSIZE;
                 verify(SetWindowPos(front.handle,nullptr,right?band.right-400:band.left,p.y,0,0,flags)!=FALSE);
                 verify(app.OverlapsStage(s,host));
+                // 屏幕中央出现临时弹窗时，仍按底下主窗口的范围判断侧栏遮挡。
+                verify(SetWindowPos(host,nullptr,(band.left+band.right)/2,p.y,0,0,flags|SWP_SHOWWINDOW)!=FALSE);
+                verify(app.OverlapsStage(s,host));
+                ShowWindow(host,SW_HIDE);
                 verify(SetWindowPos(front.handle,nullptr,original.left,original.top,0,0,flags)!=FALSE);
                 front.stillOnStage=false;
                 verify(WindowFromPoint(p)==s.hwnd);

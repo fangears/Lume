@@ -48,14 +48,14 @@ void Model::PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked,bool re
     // 键盘焦点是全局的，留在台前的窗口则每屏独立。不要给失焦的屏幕伪造活动标志。
     for (auto& item:next) {
         item.stillOnStage=false;
-        if (item.isActive && !item.isMinimized) clicked=nullptr;
+        if (item.stageEligible && item.isActive && !item.isMinimized) clicked=nullptr;
     }
     auto preserve=[&](HMONITOR screen) {
         if (!screen) return;
         WindowItem* first=nullptr;
         bool minimizing=false;
         for (auto& item:next) {
-            if (item.monitor!=screen || !item.handle) continue;
+            if (!item.stageEligible || item.monitor!=screen || !item.handle) continue;
             if (item.isMinimized) {
                 minimizing|=item.isActive;
                 continue;
@@ -71,12 +71,12 @@ void Model::PreserveFront(std::vector<WindowItem>& next,HMONITOR clicked,bool re
             // 首次有窗口的屏幕或新虚拟桌面，快照已按系统堆叠顺序排列。
             // 同屏已有后台窗口时，不能因原前台刚刚关闭就随意隐藏另一个应用。
             if (!minimizing && (reset || std::ranges::none_of(windows,[&](const auto& item) {
-                return item.monitor==screen && !item.isMinimized;
+                return item.stageEligible && item.monitor==screen && !item.isMinimized;
             }))) first->stillOnStage=true;
             return;
         }
         for (auto& item:next) {
-            if (item.monitor==screen && item.Identity()==old->Identity() && !item.isMinimized) {
+            if (item.stageEligible && item.monitor==screen && item.Identity()==old->Identity() && !item.isMinimized) {
                 item.stillOnStage=true;
                 break;
             }
@@ -98,9 +98,9 @@ void Model::SetWindows(std::vector<WindowItem> next,std::vector<WindowItem> othe
             if (std::ranges::find(order,w.handle)==order.end()) order.push_back(w.handle);
     // 被收起的窗口会沉到系统堆叠顺序底部，仍应留在“最近使用”首位。
     std::erase_if(recent,[&](HWND h){
-        return std::ranges::none_of(windows,[&](auto& w){return w.handle==h && !w.isActive;});
+        return std::ranges::none_of(windows,[&](auto& w){return w.handle==h && w.stageEligible && !w.isActive;});
     });
-    for (const auto& w:windows) if (w.isActive) recent.insert(recent.begin(),w.handle);
+    for (const auto& w:windows) if (w.stageEligible && w.isActive) recent.insert(recent.begin(),w.handle);
     UpdatePrimaryDock();
 }
 
@@ -123,7 +123,7 @@ const WindowItem* Model::FrontOn(HMONITOR screen) const {
     // 退场动画只使用实际前台或本屏明确保留的前台，不能随意选中后台窗口。
     const WindowItem* visible=nullptr;
     for (const auto& w:windows) {
-        if (w.isMinimized || !w.monitor || !OnScreen(w,screen)) continue;
+        if (!w.stageEligible || w.isMinimized || !w.monitor || !OnScreen(w,screen)) continue;
         if (w.isActive) return &w;
         if (!visible && w.stillOnStage) visible=&w;
     }
@@ -142,7 +142,7 @@ std::vector<Model::StageCard> Model::StageCards(HMONITOR screen) const {
         if (seen[index]) return;
         seen[index]=true;
         const auto& item=windows[index];
-        if (!OnScreen(item,screen) || MinimizedInDock(item)) return;
+        if (!item.stageEligible || !OnScreen(item,screen) || MinimizedInDock(item)) return;
         auto card=std::ranges::find_if(apps,[&](const StageCard& c){return SameStageCard(item,windows[c.index]);});
         if (card==apps.end()) apps.push_back({index});
         else if (item.snapGroup && item.handle!=windows[card->index].handle) {
@@ -466,13 +466,13 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
     auto foreground=foregroundOverride
         ?std::ranges::find(windows,foregroundOverride,&WindowItem::handle):windows.end();
     // 在别屏预测切换时，本屏原有的前台和仍在收起的窗口均保持不变。
-    if (foreground!=windows.end() && !OnScreen(*foreground,screen)) {
+    if (foreground!=windows.end() && (!foreground->stageEligible || !OnScreen(*foreground,screen))) {
         foreground=windows.end();
         foregroundOverride=nullptr;
     }
     if (foreground==windows.end()) {
         foreground=std::ranges::find_if(windows,[&](const auto& item) {
-            return item.isActive && !item.isMinimized && OnScreen(item,screen);
+            return item.stageEligible && item.isActive && !item.isMinimized && OnScreen(item,screen);
         });
     }
     // 仅移除这扇前台窗口所在的卡片。独立窗口始终有各自的入口。
@@ -483,7 +483,7 @@ Layout Model::Rail(bool expanded,HMONITOR screen,int availableHeight,int offset,
         std::erase_if(apps,[&](const auto& card){return covered(card,*foreground);});
     if (!foregroundOverride) {
         for (const auto& front:windows)
-            if (front.stillOnStage && !front.isMinimized && OnScreen(front,screen))
+            if (front.stageEligible && front.stillOnStage && !front.isMinimized && OnScreen(front,screen))
                 std::erase_if(apps,[&](const auto& card){return covered(card,front);});
     }
     out.count=static_cast<int>(apps.size());

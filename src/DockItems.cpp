@@ -102,7 +102,7 @@ const WindowItem* Model::DockItem(const Button& button) const {
 
 bool Model::DockIncludes(int index) const {
     const auto* w=DockItem(index);
-    return w && (dockDesktops || size_t(index)<windows.size()) &&
+    return w && !(w->dialog && explorerPath(w->exePath)) && (dockDesktops || size_t(index)<windows.size()) &&
            (dockScreens || OnScreen(*w,primaryDock_));
 }
 

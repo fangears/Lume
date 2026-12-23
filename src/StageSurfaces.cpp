@@ -195,10 +195,12 @@ void App::ToggleRail(Surface& s) {
 bool App::OverlapsStage(const Surface& s,HWND foreground) const {
     if (fullScreenMonitor_==s.band.screen) return !fullScreenFitted_;
     if (active_) return false;
-    // 蓝牙等托盘菜单关闭后，隐藏的宿主仍可能持有焦点。它与别屏前台都不能遮挡本屏。
-    if (desktopFront_ || !IsWindowVisible(foreground) ||
+    // 临时弹窗、隐藏的托盘宿主和别屏窗口都不改变本屏主窗口的遮挡范围。
+    const auto item=std::ranges::find(model_.windows,foreground,&WindowItem::handle);
+    const auto* local=model_.FrontOn(s.band.screen);
+    if (desktopFront_ || (local && local->handle!=foreground) ||
+        (item!=model_.windows.end() && !item->stageEligible) || !IsWindowVisible(foreground) ||
         MonitorFromWindow(foreground,MONITOR_DEFAULTTONULL)!=s.band.screen) {
-        const auto* local=model_.FrontOn(s.band.screen);
         if (!valid(local) || !IsWindowVisible(local->handle)) return false;
         foreground=local->handle;
     }

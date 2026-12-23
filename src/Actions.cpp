@@ -825,7 +825,7 @@ bool App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
     }
     const bool minimized=IsIconic(item.handle)!=FALSE;
     if (genie_.Active()) genie_.Stop();
-    if (!fromMission && !minimize && !item.isActive && stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_) {
+    if (!fromMission && !minimize && item.stageEligible && !item.isActive && stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_) {
         const bool rail=s.view==View::Rail;
         const bool fromDock=s.view==View::Dock && model_.OnScreen(item,nullptr);
         auto to=rail?CardFor(item):fromDock?DockOrigin(s,item,source):CardFor(item);

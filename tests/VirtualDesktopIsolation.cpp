@@ -171,6 +171,29 @@ void Check(bool ok,std::source_location at=std::source_location::current()) {
 
 int main() {
     using namespace lume;
+    // 模态弹窗只会暂时禁用主窗口，不能让它从台前消失。
+    {
+        WindowService dialogs;
+        const auto saved=samples[1];
+        auto& window=samples[1];
+        window.enabled=false;
+        window.style|=WS_DISABLED;
+        window.popup=5;
+        Check(dialogs.Snapshot().front().stageEligible);
+        window=saved;
+        window.name=L"#32770";
+        const auto dialog=dialogs.Snapshot().front();
+        Check(dialog.dialog && !dialog.stageEligible);
+        for (auto name:{L"CabinetWClass",L"ExploreWClass",L"OperationStatusWindow"}) {
+            window.name=name;
+            const auto app=dialogs.Snapshot().front();
+            Check(!app.dialog && app.stageEligible);
+        }
+        window=saved;
+        window.style&=~WS_MINIMIZEBOX;
+        Check(!dialogs.Snapshot().front().stageEligible);
+        window=saved;
+    }
     WindowService service;
     std::vector<WindowItem> others;
     const auto first=service.Snapshot();

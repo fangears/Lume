@@ -1,8 +1,26 @@
 #pragma once
 
 #include "WindowService.h"
+#include <string_view>
 
 namespace lume {
+
+// 快照与实际调度共用窗口类型规则。主窗口暂时被模态框禁用时仍保留台前身份。
+// 仅托盘明确唤起的主窗口允许置顶，普通快照和被收起的窗口都不享有该例外。
+inline const char* StageExclusion(LONG_PTR style,LONG_PTR extra,bool owned,std::wstring_view name,
+                                  bool allowTopmostLead=false) {
+    if (!(style & WS_MINIMIZEBOX)) return "no_minimizebox";
+    if (style & WS_CHILD) return "child_or_disabled";
+    if (extra & WS_EX_TRANSPARENT) return "transparent_overlay";
+    if (extra & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_DLGMODALFRAME)) return "tool_or_nonactive";
+    if ((extra & WS_EX_TOPMOST) && (!allowTopmostLead || !(style & (WS_THICKFRAME | WS_CAPTION)))) return "topmost";
+    if (owned) return "owned_window";
+    // 无标题栏且无缩放边框的纯弹出条（如录屏工具栏、轻浮窗）未声明应用窗时不参与台前调度。
+    if ((style & WS_POPUP) && !(style & (WS_CAPTION | WS_THICKFRAME)) && !(extra & WS_EX_APPWINDOW))
+        return "popup_floating";
+    if (name.empty() || name==L"#32770") return "dialog";
+    return nullptr;
+}
 
 bool SameApp(const WindowItem& a, const WindowItem& b);
 // 程序坞按应用归类。侧栏只有系统分屏共用卡片，标题、程序路径和枚举顺序都不是窗口身份。

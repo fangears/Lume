@@ -58,6 +58,8 @@ struct WindowItem {
     DWORD threadId{};
     // 只在最小化时提供。程序坞按原始比例预留缩略图的宽度。
     std::array<int,2> previewSize{};
+    bool stageEligible{true};
+    bool dialog{}; // #32770。程序坞仅排除资源管理器的系统对话框。
     WindowIdentity Identity() const {return {handle,processId,threadId};}
     bool operator==(const WindowItem&) const = default;
 };

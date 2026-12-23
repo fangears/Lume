@@ -109,16 +109,12 @@ bool Ordinary(HWND window,bool allowTopmostLead=false,const char** reason=nullpt
     };
     const auto style = GetWindowLongPtrW(window, GWL_STYLE);
     const auto extra = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    if (!(style & WS_MINIMIZEBOX)) return reject("no_minimizebox");
-    if (style & (WS_CHILD | WS_DISABLED)) return reject("child_or_disabled");
-    if (extra & WS_EX_TRANSPARENT) return reject("transparent_overlay");
-    if (extra & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_DLGMODALFRAME)) return reject("tool_or_nonactive");
-    if ((extra & WS_EX_TOPMOST) && (!allowTopmostLead || !(style & (WS_THICKFRAME | WS_CAPTION)))) return reject("topmost");
-    if (GetWindow(window, GW_OWNER)) return reject("owned_window");
+    wchar_t name[128];
+    if (!GetClassNameW(window,name,static_cast<int>(std::size(name)))) return reject("dialog");
+    if (const auto* why=StageExclusion(style,extra,GetWindow(window,GW_OWNER)!=nullptr,name,allowTopmostLead))
+        return reject(why);
+    if (style & WS_DISABLED) return reject("child_or_disabled");
     if (!IsWindowVisible(window) || IsHungAppWindow(window)) return reject("invisible_or_hung");
-    // 无标题栏且无缩放边框的纯弹出条（如录屏工具栏、轻浮窗）未声明应用窗时不参与台前调度。
-    if ((style & WS_POPUP) && !(style & (WS_CAPTION | WS_THICKFRAME)) && !(extra & WS_EX_APPWINDOW))
-        return reject("popup_floating");
     // 完全透明的分层辅助窗对用户不可见，不能触发切走当前前台应用。
     if (extra & WS_EX_LAYERED) {
         BYTE alpha = 255;
@@ -133,9 +129,6 @@ bool Ordinary(HWND window,bool allowTopmostLead=false,const char** reason=nullpt
     }
     HWND popup = GetLastActivePopup(window);
     if (popup && popup != window && IsWindowVisible(popup)) return reject("active_popup");
-    wchar_t name[128];
-    if (!GetClassNameW(window, name, static_cast<int>(std::size(name))) || std::wstring_view(name) == L"#32770")
-        return reject("dialog");
     return true;
 }
 
