@@ -150,7 +150,7 @@ void App::RefreshGlass() {
 
 void App::FailDock() {
     if (!model_.showDock || closing_) return;
-    SetBarRunning(true,false);
+    SuspendBar(true);
     ApplyVisibility();
     NotifyProblem(L"程序坞无法显示，已交还系统任务栏。可在设置中重试。");
     SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);

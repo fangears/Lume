@@ -137,7 +137,7 @@ void App::RenderZones(const Surface* adjusted) {
             });
         if (ready!=shell_.IconsHidden()) ApplyIcons(ready);
         if (!model_.files.empty() && (!ready || !shell_.IconsHidden())) {
-            model_.showZones=false;
+            model_.Suspend(&Model::showZones);
             active_=false;
             SyncDesktop();
             ApplyIcons(false);
@@ -155,7 +155,6 @@ void App::Render(bool layoutBoard) {
     ++renders_;
     const bool blocked=fullScreen_ && !active_;
     const bool change=model_.overlay!=active_;
-    model_.stageMode=stage_.Enabled();
     model_.overlay=active_;
     if (active_) Position(board_,model_.Board(),layoutBoard);
     else if (IsWindowVisible(board_.hwnd)) {
@@ -186,7 +185,7 @@ void App::Render(bool layoutBoard) {
             if (!IsWindowVisible(bar_.hwnd)) {
                 if (model_.StatusAtDock()) FailDock();
                 else {
-                    SetBarRunning(false,false);
+                    SuspendBar(false);
                     NotifyProblem(L"顶部状态栏无法显示，已暂停。可在设置中重试。");
                     SetTimer(board_.hwnd,DisplayRefresh,100,nullptr);
                 }

@@ -255,11 +255,21 @@ struct Model {
     Layout ZoneView(Zone& zone, Box rect) const;
     std::vector<Layout> Zones(bool boundsOnly=false);
 
+    // 临时停用只会把开关从开变为关。保存和外部计划读取用户偏好，界面使用实际状态。
+    using Switch=bool Model::*;
+    void Suspend(Switch key);
+    bool SetPreference(Switch key,bool enabled);
+    bool Preferred(Switch key) const;
+    bool SameSuspensions(const Model& other) const {return suspended_==other.suspended_;}
+    bool SettingsReadFailed() const {return settingsReadFailed_;}
     void ResetDefaults(ResetMode mode=ResetMode::Defaults);
     bool Load(const std::wstring& path);
     bool Save(const std::wstring& path) const;
 
 private:
+    std::vector<Switch> suspended_;
+    std::vector<std::wstring> extensions_;
+    bool settingsReadFailed_{};
     void ResetZones();
     HMONITOR primaryDock_{};
     bool dockScreensApplied_{true},dockDesktopsApplied_{true},dockVisibleApplied_{true};

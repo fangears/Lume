@@ -127,9 +127,15 @@ void transactions(const std::wstring& settings) {
     auto saved=sample();
     check(saved.Load(settings) && saved.assigned==m.assigned && saved.showZones);
     check(!saved.showMenuBar && !saved.dockScreens && !saved.autoUpdate && saved.stageMode);
+    saved.Suspend(&Model::showZones);
+    saved.Suspend(&Model::stageMode);
+    check(!Evaluate(saved,settings,Operation::Apply,R"({"version":1,"zoneCounts":false})").code);
+    Model reloaded;
+    check(!saved.showZones && !saved.stageMode && reloaded.Load(settings) && reloaded.showZones && reloaded.stageMode);
     const auto updated=Evaluate(saved,settings,Operation::Apply,
         "\xef\xbb\xbf" R"({"version":1,"showZones":false,"autoZones":true,"unassign":["C:\\A\\资料"],
                            "zones":[{"id":6,"bounds":[],"folded":false}]})");
+    check(reloaded.Load(settings) && !reloaded.showZones && reloaded.stageMode && !saved.Preferred(&Model::showZones));
     check(!updated.code && !saved.showZones && saved.autoZones && saved.assigned.size()==1);
     check(saved.zones.at(1).files==std::vector<int>{2} && saved.zones.at(3).files==std::vector<int>{0});
     check(!saved.zones.at(6).folded && saved.zones.at(6).placement==Box{});

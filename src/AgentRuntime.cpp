@@ -65,7 +65,6 @@ bool AgentRuntime::Committed(const Model& before) {
     const bool bars=m.showDock!=before.showDock || m.showMenuBar!=before.showMenuBar || m.hideTaskbar!=before.hideTaskbar;
     const bool zones=m.showZones!=before.showZones;
     const bool across=m.dockDesktops!=before.dockDesktops || m.dockScreens!=before.dockScreens;
-    const auto dock=m.showDock,menu=m.showMenuBar,hide=m.hideTaskbar,show=m.showZones;
     if (m.parkOnDesktop!=before.parkOnDesktop) app.desktopTap_={};
     if (!m.genieEffect && before.genieEffect) app.genie_.Stop();
     if (!m.stageAnimations && before.stageAnimations) {app.StopTransition();app.stageBackgrounds_.clear();}
@@ -115,20 +114,7 @@ bool AgentRuntime::Committed(const Model& before) {
         app.preferences_->autoStartError=false;
     }
     app.RefreshSettings();
-    if (zones) app.agentZonesPending_=m.showZones && app.watchingFiles_ && !m.desktopReady;
-    if (dock!=m.showDock || menu!=m.showMenuBar || hide!=m.hideTaskbar || show!=m.showZones) {
-        // 系统拒绝占位后，避免下次载入时再次尝试已回退的设置。
-        app.Changed(false);
-        app.Save();
-    }
     return !app.dirty_;
-}
-
-void App::FinishAgentZones() {
-    // 启用分区会异步补读图标。仅需处理刚由命令开启、但在首次呈现前回退的配置。
-    if (!std::exchange(agentZonesPending_,false) || model_.showZones) return;
-    Changed(false);
-    Save();
 }
 
 JsonObject AgentRuntime::Inspect() const {

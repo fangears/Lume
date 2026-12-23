@@ -92,8 +92,8 @@ std::wstring String(const JsonObject& object,const wchar_t* key) {
 
 JsonObject Settings(const Model& model,std::optional<bool> autoStart) {
     JsonObject out;
-    for (const auto& flag:preferences) out.SetNamedValue(flag.name,Boolean(model.*flag.value));
-    for (const auto& flag:layoutFlags) out.SetNamedValue(flag.name,Boolean(model.*flag.value));
+    for (const auto& flag:preferences) out.SetNamedValue(flag.name,Boolean(model.Preferred(flag.value)));
+    for (const auto& flag:layoutFlags) out.SetNamedValue(flag.name,Boolean(model.Preferred(flag.value)));
     out.SetNamedValue(L"autoStart",autoStart?Boolean(*autoStart):JsonValue::CreateNullValue());
     out.SetNamedValue(L"dockStyle",Text(backgrounds[size_t(model.dockStyle)]));
     out.SetNamedValue(L"zoneStyle",Text(styles[size_t(model.zoneStyle)]));
@@ -107,9 +107,9 @@ void PatchSettings(Model& model,const JsonObject& patch,std::optional<bool>& aut
     for (const auto& field:patch) {
         const auto name=field.Key();
         const auto option=std::ranges::find(preferences,name,&Preference::name);
-        if (option!=std::end(preferences)) {model.*option->value=field.Value().GetBoolean();continue;}
+        if (option!=std::end(preferences)) {model.SetPreference(option->value,field.Value().GetBoolean());continue;}
         const auto flag=std::ranges::find(layoutFlags,name,&Preference::name);
-        if (flag!=std::end(layoutFlags)) {model.*flag->value=field.Value().GetBoolean();continue;}
+        if (flag!=std::end(layoutFlags)) {model.SetPreference(flag->value,field.Value().GetBoolean());continue;}
         if (name==L"autoStart") {
             if (!autoStart) throw Invalid{L"无法确认登录启动项归属，请先在启动与更新页检查。"};
             autoStart=field.Value().GetBoolean();

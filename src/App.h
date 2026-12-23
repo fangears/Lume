@@ -222,8 +222,6 @@ private:
     bool agentBusy_{};
     bool agentInstall_{};
     std::optional<ResetMode> agentReset_;
-    bool agentZonesPending_{};
-    void FinishAgentZones();
     std::optional<WindowItem> agentEndTask_;
     struct AgentLookup {
         std::atomic_bool canceled{},ready{};
@@ -385,7 +383,7 @@ private:
     bool SyncShellState();
     bool RecheckShell();
     void DropReservations();
-    void SetBarRunning(bool dock,bool enabled);
+    void SuspendBar(bool dock);
     void FailDock();
     void ReleaseShell();
     void SetStageEnabled(bool enabled);

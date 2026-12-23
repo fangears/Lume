@@ -9,6 +9,7 @@
 #include <source_location>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -48,9 +49,55 @@ void check() {
     require(LoadStartupSettings(disabled,path)==StartupSettings::Loaded && AutoStart::Enabled()==false);
     require(!disabled.showZones && !disabled.autoZones && !disabled.stageMode &&
             !disabled.showMenuBar && !disabled.showDock);
+    Model session;
+    session.showZones=session.stageMode=true;
+    const Model::Switch keys[]{&Model::showZones,&Model::stageMode,&Model::hideTaskbar,&Model::showDock,&Model::showMenuBar};
+    for (auto flag:keys) {
+        session.Suspend(flag);
+        session.Suspend(flag);
+        require(!(session.*flag) && session.Preferred(flag));
+    }
+    session.dockZoom=150;
+    require(session.Save(path) && again.Load(path) && again.dockZoom==150);
+    for (auto flag:keys) {
+        require(again.*flag && !(session.*flag));
+        require(session.SetPreference(flag,false));
+    }
+    require(session.Save(path) && again.Load(path));
+    for (auto flag:keys) require(!(again.*flag));
+
+    // 模拟更新后旧进程仍持有文件，先短暂占用，再持续至全部重试结束。
+    auto lock=[&] {
+        HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+        require(file!=INVALID_HANDLE_VALUE);
+        return file;
+    };
+    std::jthread release([file=lock()] {Sleep(50);CloseHandle(file);});
+    require(LoadStartupSettings(again,path)==StartupSettings::Loaded && again.dockZoom==150);
+    release.join();
+    const auto fileLock=lock();
+    Model locked;
+    require(LoadStartupSettings(locked,path)==StartupSettings::ReadFailed);
+    require(CloseHandle(fileLock) && !locked.Save(path) && again.Load(path) && again.dockZoom==150);
+
     require((std::ofstream(path)<<"broken").good());
     require(LoadStartupSettings(disabled,path)==StartupSettings::ReadFailed && fs::file_size(path)==6 &&
             AutoStart::Enabled()==false);
+    disabled.showZones=true;
+    require(!disabled.Save(path) && fs::file_size(path)==6);
+    disabled.ResetDefaults();
+    require(disabled.Save(path) && again.Load(path) && !again.showZones);
+    const std::string future="On\tFutureSwitch\r\nOff\tFutureOff\r\nFutureKey\tone\ttwo\r\n";
+    require((std::ofstream(path,std::ios::binary|std::ios::app)<<future).good());
+    auto retained=[&] {
+        std::ifstream stream(path,std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(stream),{}).ends_with(future);
+    };
+    require(again.Load(path) && again.Save(path) && retained());
+    again.ResetDefaults();
+    require(again.Save(path) && retained());
+    again.ResetDefaults(ResetMode::Full);
+    require(again.Save(path) && !retained());
     require(fs::remove(path) && fs::remove(dir));
     require(AutoStart::Set(true) && AutoStart::Set(true) && AutoStart::Enabled()==true);
     require(RegOpenKeyExW(profile.root,run,0,KEY_QUERY_VALUE|KEY_SET_VALUE,&key)==ERROR_SUCCESS);

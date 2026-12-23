@@ -90,9 +90,9 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup,b
     const auto preferences=LoadStartupSettings(model_,settings_,profile);
     if (safeMode_) {
         // 安全模式仅在内存中暂停外壳接管与自动调度，不改写用户原有配置文件。
-        model_.hideTaskbar=false;
-        model_.showZones=false;
-        model_.stageMode=false;
+        model_.Suspend(&Model::hideTaskbar);
+        model_.Suspend(&Model::showZones);
+        model_.Suspend(&Model::stageMode);
         if (startup==Startup::Normal) startup=Startup::Updates;
     }
     tip_=CreateWindowExW(WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,TOOLTIPS_CLASSW,nullptr,
@@ -137,7 +137,9 @@ int App::Run(bool quiet,bool profile,Clock::time_point started,Startup startup,b
         launch_=Startup::Setup;
     if (preferences==StartupSettings::AutoStartFailed)
         NotifyProblem(L"未能登记登录启动项。请在“启动与更新”中检查。");
-    else if (preferences==StartupSettings::ReadFailed || preferences==StartupSettings::SaveFailed)
+    else if (preferences==StartupSettings::ReadFailed)
+        NotifyProblem(L"无法读取桌面配置，已保护原文件。本次更改不会保存，请重启重试或手动重置设置。");
+    else if (preferences==StartupSettings::SaveFailed)
         NotifyProblem(L"无法读取或创建桌面配置，未更改登录启动项。请检查配置目录。");
     SyncDesktop();
     palette_.ReadSettings();
@@ -308,7 +310,7 @@ void App::CheckStartup() {
         }
         preparing_=Preparing::Area;
         if (++startupResets_>2) {
-            model_.stageMode=false;
+            model_.Suspend(&Model::stageMode);
             DropReservations();
         }
         ApplyShell();
@@ -351,7 +353,7 @@ void App::CheckStartup() {
     }
     if (startupParks_.Pending() || startupParks_.unconfirmed || startupParks_.superseded) {
         stage_.SetEnabled(false);
-        model_.stageMode=false;
+        model_.Suspend(&Model::stageMode);
         startupParks_={};
         NotifyProblem(L"台前调度未能确认所有窗口已收起，已撤回本次收窗。可在设置中手动开启。");
         // 撤下侧栏同样会改变工作区。等原有应用重新适配后才展示其余模块。
@@ -429,7 +431,7 @@ void App::ApplyVisibility() {
             // 资源管理器重启期间任务栏尚未就绪，稍后重试而不改动用户隐藏偏好。
             SetTimer(board_.hwnd,ShellRefresh,250,nullptr);
         } else {
-            model_.hideTaskbar=false;
+            model_.Suspend(&Model::hideTaskbar);
             shell_.Apply(false,icons);
             NotifyProblem(L"未能安全接管任务栏，已保留系统任务栏。可在设置中重试。");
         }
@@ -448,8 +450,8 @@ void App::ApplyShell(BarSpace::Update update) {
 
 void App::DropReservations() {
     // 无法判断哪一条边遮挡了已有应用时，撤下占位。侧栏仍可按需展开。
-    SetBarRunning(true,false);
-    SetBarRunning(false,false);
+    SuspendBar(true);
+    SuspendBar(false);
     pauseSideSpace_=true;
     stageSpace_.Restore();
     bars_.Restore();
@@ -497,8 +499,8 @@ void App::WorkArea(BarSpace::Update update) {
             update=BarSpace::Update::Request;
         } else {
             reapplied=false;
-            if (missingBottom) SetBarRunning(true,false);
-            if (missingTop) SetBarRunning(false,false);
+            if (missingBottom) SuspendBar(true);
+            if (missingTop) SuspendBar(false);
             ApplyVisibility();
             NotifyProblem(missingBottom?L"程序坞未获得可用空间，已交还系统任务栏。可在设置中重试。":
                                         L"顶部菜单栏未获得可用空间，已暂停。可在设置中重试。");
@@ -571,8 +573,8 @@ void App::SyncSurfaceBounds() {
 }
 
 void App::SetStageEnabled(bool enabled) {
-    if (enabled==stage_.Enabled()) return;
-    SyncStageEnabled(enabled);
+    if (!model_.SetPreference(&Model::stageMode,enabled)) return;
+    if (enabled!=stage_.Enabled()) SyncStageEnabled(enabled);
     Changed(false);
     UpdateStageSpace();
 }
@@ -593,24 +595,23 @@ void App::SyncStageEnabled(bool enabled) {
         stageSpace_.Restore();
         stageBackgrounds_.clear();
     }
-    model_.stageMode=enabled;
     stage_.SetEnabled(enabled);
     if (enabled) RefreshGlass();
 }
 
 void App::SetBarEnabled(bool dock,bool enabled) {
-    if ((dock?model_.showDock:model_.showMenuBar)==enabled) return;
-    SetBarRunning(dock,enabled);
+    if (!model_.SetPreference(dock?&Model::showDock:&Model::showMenuBar,enabled)) return;
+    SyncBarRunning(dock);
     Changed(false);
     ApplyShell();
     RefreshGlass();
     RefreshWindows();
 }
 
-void App::SetBarRunning(bool dock,bool enabled) {
-    bool& current=dock?model_.showDock:model_.showMenuBar;
-    if (current==enabled) return;
-    current=enabled;
+void App::SuspendBar(bool dock) {
+    const auto key=dock?&Model::showDock:&Model::showMenuBar;
+    if (!(model_.*key)) return;
+    model_.Suspend(key);
     SyncBarRunning(dock);
 }
 void App::SyncBarRunning(bool dock) {
@@ -1117,13 +1118,13 @@ void App::DesktopScanFailed() {
         desktopDirty_=true;
         return;
     }
-    model_.showZones=active_=false;
+    model_.Suspend(&Model::showZones);
+    active_=false;
     SyncDesktop();
     ApplyVisibility();
     for (auto& [id,zone]:zones_) ShowWindow(zone->hwnd,SW_HIDE);
     ShowWindow(board_.hwnd,SW_HIDE);
     NotifyProblem(L"无法完整读取个人或公共桌面，已保留系统图标和原布局。可在设置中重试。");
-    FinishAgentZones();
     RefreshSettings();
 }
 
@@ -1282,6 +1283,7 @@ void App::Changed(bool layout) {
 }
 void App::Save() {
     if (!dirty_) return;
+    if (model_.SettingsReadFailed()) return;
     if (model_.Save(settings_)) dirty_=false;
     else if (!closing_) NotifyBalloon(board_.hwnd,L"未能保存桌面设置",L"请检查本地应用数据目录是否可写。");
 }
@@ -2265,7 +2267,6 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
         bool changed=false;
         const bool waiting=busy || (files && (worker_.joinable() || (!model_.desktopReady && !scanFailed_) || desktopDirty_));
         const auto style=model_.zoneStyle;
-        const auto wasZones=model_.showZones;
         const auto result=HandleDesktopPlan(model_,settings_,l,waiting,changed,files && scanFailed_,
             [this](auto op,auto bytes){return RunAgent(op,bytes);});
         if (files && !waiting) scanFailed_=false;
@@ -2277,8 +2278,6 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             SyncDesktop();
             if (!model_.showZones) ApplyIcons(false);
             if (model_.zoneStyle!=style) SyncZoneStyle();
-            if (!wasZones && model_.showZones)
-                agentZonesPending_=watchingFiles_ && !model_.desktopReady;
             RefreshGlass();
             Render();
             RefreshSettings();
@@ -2384,7 +2383,6 @@ LRESULT App::Dispatch(Surface& s,UINT message,WPARAM w,LPARAM l) {
             readyMs_=std::chrono::duration<double,std::milli>(Clock::now()-started_).count();
 
         } else Render();
-        FinishAgentZones();
         Benchmark();
         if (scanAgain_) {scanAgain_=false;ScanFiles();}
         return 0;

@@ -281,7 +281,7 @@ void App::AcceptZoneName() {
     else if (model_.zones.contains(id)) model_.zones.at(id).title=input_.text;
     else return;
     if (id) {
-        if (!model_.showZones) {model_.showZones=true;ApplyShell();}
+        if (!model_.showZones) {model_.SetPreference(&Model::showZones,true);ApplyShell();}
         Changed(false);
         Board(true,id);
     }
@@ -943,10 +943,10 @@ void App::Fire(Surface& s,Button button,HWND foreground) {
     case Action::Settings: OpenSettings();break;
     case Action::SystemBar:
         if (!model_.showDock) break;
-        model_.hideTaskbar=!model_.hideTaskbar;
+        model_.SetPreference(&Model::hideTaskbar,!model_.hideTaskbar);
         ApplyShell();Render();Changed(false);InvalidateRect(control_.hwnd,nullptr,FALSE);break;
     case Action::ZoneVisibility:
-        model_.showZones=!model_.showZones;
+        model_.SetPreference(&Model::showZones,!model_.showZones);
         if (!model_.showZones) active_=false;
         ApplyShell();Render();Changed(false);InvalidateRect(control_.hwnd,nullptr,FALSE);break;
     case Action::ShowDesktop: ShowDesktop();break;

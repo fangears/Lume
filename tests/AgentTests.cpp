@@ -237,6 +237,27 @@ void offline(const fs::path& root) {
     check(fs::remove(path) && !fs::exists(path+L".tmp"));
 }
 
+void suspended(const fs::path& root) {
+    Profile p((root/L"suspended.layout").wstring());
+    Live live;
+    p.env.live=&live;
+    p.model.stageMode=p.model.showZones=true;
+    for (const auto key:{&Model::showDock,&Model::showMenuBar,&Model::hideTaskbar,&Model::stageMode,&Model::showZones})
+        p.model.Suspend(key);
+    p.run(Op::AgentPreview,R"({"version":1,"settings":{"showDock":false}})");
+    p.run(Op::AgentApply,R"({"version":1,"settings":{"dockZoom":150}})");
+    Model copy;
+    check(copy.Load(p.path) && copy.showDock && copy.showMenuBar && copy.hideTaskbar && copy.stageMode && copy.showZones);
+    check(!p.model.showDock && !p.model.stageMode && !p.model.showZones);
+    p.run(Op::AgentApply,R"({"version":1,"desktop":{"showZones":true}})");
+    check(p.model.showZones && !p.model.stageMode && live.commits==2);
+    p.run(Op::AgentApply,R"({"version":1,"settings":{"stageMode":false,"showMenuBar":false}})");
+    check(copy.Load(p.path) && !copy.stageMode && !copy.showMenuBar && copy.hideTaskbar && copy.showDock && copy.showZones);
+    check((std::ofstream(p.path)<<"broken").good() && !p.model.Load(p.path));
+    p.run(Op::AgentApply,R"({"version":1,"settings":{"dockZoom":125}})",4);
+    check(fs::file_size(p.path)==6 && fs::remove(p.path));
+}
+
 void partial(const fs::path& root) {
     Profile p((root/L"scoped.layout").wstring());
     const auto previous=p.run(Op::AgentSettings).GetNamedString(L"revision");
@@ -268,6 +289,7 @@ int main() {
         transactions(root);
         invalid(root);
         offline(root);
+        suspended(root);
         partial(root);
         check(fs::remove(root));
         std::cout<<"Verified discovery, scoped queries, previews, settings, shortcuts, pins, displays, zones, conflicts and rollback.\n";

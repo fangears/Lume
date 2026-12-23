@@ -36,7 +36,7 @@ int category(const DesktopItem& file) {
 std::wstring ZoneRevision(const Model& m) {
     std::wstring data;
     auto add=[&](auto n) {data+=std::to_wstring(n);data+=L'\t';};
-    add(m.autoZones);add(m.showZones);add(m.zoneCounts);add(int(m.zoneStyle));add(int(m.zoneDensity));
+    add(m.autoZones);add(m.Preferred(&Model::showZones));add(m.zoneCounts);add(int(m.zoneStyle));add(int(m.zoneDensity));
     for (const auto& [id,z]:m.zones) {
         add(id);add(z.folded);add(z.merged);add(int(z.order.key));add(z.order.descending);
         add(z.placement.x);add(z.placement.y);add(z.placement.w);add(z.placement.h);
@@ -88,7 +88,7 @@ std::wstring snapshot(const Model& m,const Operation* legacy=nullptr) {
         response.SetNamedValue(L"operation",text(*legacy==Operation::List?L"list":*legacy==Operation::Preview?L"preview":L"apply"));
         response.SetNamedValue(L"revision",text(ZoneRevision(m)));
     }
-    response.SetNamedValue(L"showZones",boolean(m.showZones));
+    response.SetNamedValue(L"showZones",boolean(m.Preferred(&Model::showZones)));
     response.SetNamedValue(L"autoZones",boolean(m.autoZones));
     response.SetNamedValue(L"zoneCounts",boolean(m.zoneCounts));
     response.SetNamedValue(L"zoneStyle",text(styles[size_t(m.zoneStyle)]));
@@ -241,7 +241,7 @@ std::vector<Edit> prepare(Model& m,const JsonArray& entries) {
 
 void patch(Model& m,const JsonObject& plan) {
     fields(plan,{L"showZones",L"autoZones",L"zoneStyle",L"zoneDensity",L"zoneCounts",L"foldAll",L"arrange",L"zones",L"unassign"});
-    if (plan.HasKey(L"showZones")) m.showZones=plan.GetNamedBoolean(L"showZones");
+    if (plan.HasKey(L"showZones")) m.SetPreference(&Model::showZones,plan.GetNamedBoolean(L"showZones"));
     if (plan.HasKey(L"autoZones")) m.autoZones=plan.GetNamedBoolean(L"autoZones");
     if (plan.HasKey(L"zoneCounts")) m.zoneCounts=plan.GetNamedBoolean(L"zoneCounts");
     if (plan.HasKey(L"zoneStyle")) {
@@ -374,7 +374,7 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
         auto result=winrt::to_string(snapshot(next,&op));
         if (op==Operation::Apply) {
             if (!next.Save(settings)) return Failure(4,L"无法保存分区设置。");
-            current.showZones=next.showZones;
+            if (plan.HasKey(L"showZones")) current.SetPreference(&Model::showZones,next.showZones);
             current.autoZones=next.autoZones;
             current.zoneCounts=next.zoneCounts;
             current.zoneStyle=next.zoneStyle;

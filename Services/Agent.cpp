@@ -185,7 +185,8 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
         const bool binding=env.live && (requested[0] || requested[1]);
         if (binding && !env.live->PrepareKeys(next.missionKeys,requested))
             return Failure(5,L"快捷键已被其他程序占用，未改动原配置。");
-        if (!changed) {
+        // 明确重新开启暂停中的功能时，偏好版本不变，仍需提交运行时切换。
+        if (!changed && current.SameSuspensions(next)) {
             if (binding) env.live->CommitKeys();
             // 全新配置首次打开时默认登记登录启动。即使当前尚无启动项，
             // 也要让用户明确要求的“关闭启动”跨过首次启动，不能被默认值覆盖。
@@ -216,7 +217,7 @@ Result Evaluate(Model& current,const std::wstring& settings,Operation op,std::st
             if (!saved || current.showDock!=requestedDock || current.showMenuBar!=requestedBar ||
                 current.hideTaskbar!=requestedHide || current.showZones!=requestedZones)
                 result=snapshot(current,scope,env,op,start,before,saved?
-                    L"系统未能显示部分栏或分区，已保存实际采用的配置，请核对结果。":
+                    L"部分栏或分区在本次运行中已暂停，已保留所选配置。":
                     L"系统调整了显示状态，未能保存调整后的配置，请核对当前状态及保存权限。");
         }
         return result;

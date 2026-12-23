@@ -650,6 +650,11 @@ struct PanelTest {
         app.DesktopScanFailed();
         verify(!m.showZones && !app.watchingFiles_ && !app.shell_.IconsHidden() &&
                !KillTimer(board,App::FileRefresh));
+        verify(!app.dirty_ && m.Preferred(&Model::showZones));
+        app.Changed(false);
+        app.Save();
+        Model saved;
+        verify(saved.Load(app.settings_) && saved.showZones);
         app.startupScanRetries_=0;
         m.showZones=app.watchingFiles_=m.desktopReady=true;
         app.DesktopScanFailed();
@@ -683,6 +688,7 @@ struct PanelTest {
         app.Timer(App::StartupCheck);
         verify(!app.stage_.Enabled() && !m.stageMode && app.areas_==2 && !app.renders_ &&
                app.preparing_==App::Preparing::Area && app.launch_==App::Startup::Settings);
+        verify(!app.dirty_ && m.Preferred(&Model::stageMode));
         app.Timer(App::StartupCheck);
         verify(app.preparing_==App::Preparing::Ready && app.renders_ && !app.active_ &&
                !IsWindowVisible(app.board_.hwnd) && !IsWindowVisible(app.bar_.hwnd) &&
@@ -878,7 +884,7 @@ struct PanelTest {
         m.height=412;
         app.work_.bottom=app.dockBounds_.top;
         m.barHeight=0;
-        app.SetBarRunning(false,false);
+        app.SuspendBar(false);
         verify(m.StatusAtDock() && app.statusLocation_==App::StatusLocation::Bottom);
         app.UpdateBattery({72,true,true});
         app.Render(true);
@@ -908,7 +914,8 @@ struct PanelTest {
         const auto right=bar.layout.bounds.x;
         app.UpdateBattery({100,true});
         verify(bar.layout.bounds.x<right && dock.layout==m.Dock());
-        app.SetBarRunning(false,true);
+        m.SetPreference(&Model::showMenuBar,true);
+        app.SyncBarRunning(false);
         verify(!IsWindowVisible(bar.hwnd) && app.statusLocation_==App::StatusLocation::Top);
         m.barHeight=28;
         app.menuBounds_={0,0,app.work_.right,MulDiv(28,dpi,96)};
@@ -916,8 +923,8 @@ struct PanelTest {
         RECT top{};
         verify(IsWindowVisible(bar.hwnd) && GetWindowRect(bar.hwnd,&top) && EqualRect(&top,&app.menuBounds_));
         verify(m.DockWidth()==m.width);
-        app.SetBarRunning(false,false);
-        app.SetBarRunning(true,false);
+        app.SuspendBar(false);
+        app.SuspendBar(true);
         verify(app.statusLocation_==App::StatusLocation::Hidden && !m.HasStatus() && !IsWindowVisible(bar.hwnd));
     }
     void floatingToolbar() {
@@ -957,7 +964,7 @@ struct PanelTest {
             m.height=412;
             app.work_.bottom=app.dockBounds_.top;
             m.barHeight=0;
-            app.SetBarRunning(false,false);
+            app.SuspendBar(false);
             app.Render(true);
             RECT statusRect{};
             verify(IsWindowVisible(bar.hwnd) && GetWindowRect(bar.hwnd,&statusRect));
@@ -1109,7 +1116,7 @@ struct PanelTest {
         restoreEntry(VK_RETURN);
         verify(!IsIconic(settingsWindow) && m.minimized.empty() && m.windows.size()==1 &&
                m.windows[0].handle==settingsWindow && !app.stage_.Enabled());
-        app.SetBarRunning(true,false);
+        app.SuspendBar(true);
         hotkey(0);
         verify(app.mission_.Active() && !m.showDock && !app.stage_.Enabled());
         hotkey(0);

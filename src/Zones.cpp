@@ -3,6 +3,7 @@
 #include "Services/SafeText.h"
 #include <shlwapi.h>
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cwchar>
 
@@ -387,7 +388,26 @@ std::vector<Layout> Model::Zones(bool boundsOnly) {
     return result;
 }
 
+void Model::Suspend(Switch key) {
+    if (!(this->*key)) return;
+    suspended_.push_back(key);
+    this->*key=false;
+}
+
+bool Model::SetPreference(Switch key,bool enabled) {
+    const bool resumed=std::erase(suspended_,key)!=0;
+    const bool changed=(this->*key)!=enabled;
+    this->*key=enabled;
+    return resumed || changed;
+}
+
+bool Model::Preferred(Switch key) const {
+    return this->*key || std::ranges::find(suspended_,key)!=suspended_.end();
+}
+
 void Model::ResetDefaults(ResetMode mode) {
+    suspended_.clear();
+    settingsReadFailed_=false;
     for (const auto& option:preferences) this->*option.value=option.defaultValue;
     for (const auto& flag:layoutFlags) this->*flag.value=flag.defaultValue;
     zoneStyle=ZoneStyle::Frosted;
@@ -396,6 +416,7 @@ void Model::ResetDefaults(ResetMode mode) {
     dockZoom=defaultDockZoom;
     missionKeys=defaultMissionKeys;
     if (mode==ResetMode::Full) {
+        extensions_.clear();
         ResetZones();
         useFullWidth.clear();
         stageSides.clear();
@@ -408,7 +429,7 @@ void Model::ResetDefaults(ResetMode mode) {
 
 // 保留原有格式，旧版本可忽略新增的常驻记录。不保存窗口标题或启动参数。
 bool Model::Save(const std::wstring& path) const {
-    if (path.empty()) return false;
+    if (path.empty() || settingsReadFailed_) return false;
     std::string utf8("\xef\xbb\xbf",3);
     utf8.reserve(4096);
     auto append=[&](std::wstring_view line) {
@@ -419,13 +440,14 @@ bool Model::Save(const std::wstring& path) const {
         const int n=swprintf_s(line,fmt,args...);
         return n>0 && append({line,size_t(n)});
     };
-    if (!format(L"Lume-2 %d %d %d\r\n",hideTaskbar,showZones,stageMode)) return false;
+    if (!format(L"Lume-2 %d %d %d\r\n",Preferred(&Model::hideTaskbar),Preferred(&Model::showZones),
+                Preferred(&Model::stageMode))) return false;
     if (!format(L"ZoneMode\t%ls\r\n",autoZones?L"Automatic":L"Manual")) return false;
     // 新布局中 80 也是用户可以主动指定的普通纵坐标。
     if (!append(L"ZoneTop\tAdaptive\r\n")) return false;
     // 仅写出与默认值不同的开关项，兼容旧版布局读取。
     for (const auto& option:preferences) {
-        const bool current=this->*option.value;
+        const bool current=Preferred(option.value);
         if (current!=option.defaultValue && !format(current?L"On\t%ls\r\n":L"Off\t%ls\r\n",option.name))
             return false;
     }
@@ -464,6 +486,8 @@ bool Model::Save(const std::wstring& path) const {
         if (!validRecord(key)) continue;
         if (!format(L"F %d\t",id) || !append(key) || !append(L"\r\n")) return false;
     }
+    for (const auto& extension:extensions_)
+        if (!append(extension) || !append(L"\r\n")) return false;
     const std::wstring temp=path+L".tmp";
     const HANDLE file=CreateFileW(temp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_ALWAYS,
                                   FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
@@ -484,14 +508,27 @@ bool Model::Save(const std::wstring& path) const {
     return true;
 }
 bool Model::Load(const std::wstring& path) {
+    // 保护随模型副本传递，桌面计划、自动化命令和普通保存均不能覆盖未读出的配置。
+    settingsReadFailed_=true;
+    if (path.empty()) return false;
     FILE* f{};
-    if (path.empty() || _wfopen_s(&f,path.c_str(),L"rt, ccs=UTF-8") || !f) return false;
+    constexpr DWORD delays[]{30,70,150};
+    for (size_t i=0;;++i) {
+        const auto error=_wfopen_s(&f,path.c_str(),L"rt, ccs=UTF-8");
+        if (!error && f) break;
+        if (error==EACCES && i<std::size(delays)) {Sleep(delays[i]);continue;}
+        if (error==ENOENT && GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES &&
+            GetLastError()==ERROR_FILE_NOT_FOUND) settingsReadFailed_=false;
+        return false;
+    }
     wchar_t text[4096]{};
     int hide{},show{},stage{};
     if (!fgetws(text,4096,f) || swscanf_s(text,L"Lume-2 %d %d %d",&hide,&show,&stage)<2) {
         fclose(f);
         return false;
     }
+    suspended_.clear();
+    extensions_.clear();
     hideTaskbar=hide!=0;
     showZones=show!=0;
     stageMode=stage==1;
@@ -520,8 +557,9 @@ bool Model::Load(const std::wstring& path) {
         Box b;
         if (!wcscmp(text,L"Off") || !wcscmp(text,L"On")) {
             const bool enabled=text[1]==L'n';
-            for (const auto& option:preferences)
-                if (!wcscmp(start,option.name)) {this->*option.value=enabled;break;}
+            const auto option=std::ranges::find(preferences,std::wstring_view(start),&Preference::name);
+            if (option!=std::end(preferences)) this->*option->value=enabled;
+            else if (*start) extensions_.push_back(std::wstring(text)+L'\t'+start);
         } else if (!wcscmp(text,L"MissionAll") || !wcscmp(text,L"MissionCurrent")) {
             missionKeys[!wcscmp(text,L"MissionCurrent")].Parse(start);
         } else if (!wcscmp(text,L"ZoneMode")) {
@@ -577,8 +615,15 @@ bool Model::Load(const std::wstring& path) {
             if (key!=std::end(sortKeys)) zones.at(id).order={ZoneSort(key-sortKeys),descending!=0};
         } else if (swscanf_s(text,L"F %d",&id)==1 && zones.contains(id) &&
                    *start && assigned.size()<65536) assigned[start]=id;
+        else if (*text && *start && wcscmp(text,L"W") && wcscmp(text,L"Left") && wcscmp(text,L"Right") &&
+                 wcsncmp(text,L"Z ",2) && wcsncmp(text,L"Sort ",5) && wcsncmp(text,L"F ",2)) {
+            // 只透传未知键，避免把无效的分区或路径记录重新写回。
+            extensions_.push_back(std::wstring(text)+L'\t'+start);
+        }
     }
-    fclose(f);
+    const bool complete=feof(f) && !ferror(f);
+    if (fclose(f) || !complete) return false;
+    settingsReadFailed_=false;
     if (missionKeys[0].key && missionKeys[0]==missionKeys[1]) missionKeys=defaultMissionKeys;
     // 旧版 80 是贴顶时被工具栏占位限制的坐标。读取设置时屏宽可能尚未就绪，
     // 用 0 表示贴顶，显示时再按当前工作区约束。保留其他手动位置和尺寸。
