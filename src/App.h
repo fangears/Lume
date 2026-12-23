@@ -87,8 +87,17 @@ private:
         GlassRefresh,TimeChanged,DesktopChanged,ShellRefresh,SaveLayout,RailHover,ForegroundSettled,StageLayout,
         TrayStart,TrayHide,TrayRefresh,DesktopSettled,FullscreenSettled,BarSettled,FirstUpdate,StartupCheck,TaskMenuTimeout,
         StartupWindowCheck,StartupSideCheck,TrayFocusCheck,SnapSettled,RecordTab,PreviewLeave,ForgetAgentLookup,
-        QuickSettingsReady,HealthSettled,DockAlertRefresh,DockAlertWake,ShellDriftCheck
+        QuickSettingsReady,HealthSettled,DockAlertRefresh,DockAlertWake,ShellDriftCheck,
+        ZoneIconsRetry,TaskbarRetry
     };
+    struct ShellRetry {
+        TimerId timer;
+        unsigned attempts{};
+        bool pending{};
+        bool Schedule(HWND board);
+        void Cancel(HWND board);
+    };
+    ShellRetry zoneRetry_{ZoneIconsRetry},taskbarRetry_{TaskbarRetry};
     HINSTANCE instance_{GetModuleHandleW(nullptr)};
     HICON logo_{};
     Surface board_{this,View::Board},dock_{this,View::Dock},rail_{this,View::Rail},bar_{this,View::MenuBar};

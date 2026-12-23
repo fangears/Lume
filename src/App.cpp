@@ -240,6 +240,8 @@ void App::AddTrayIcon() {
 
 
 void App::ReleaseShell() {
+    zoneRetry_.Cancel(board_.hwnd);
+    taskbarRetry_.Cancel(board_.hwnd);
     if (board_.hwnd) KillTimer(board_.hwnd,ShellDriftCheck);
     // 先交还桌面，再等待图标、文件、托盘等后台任务。
     mission_.Close();
@@ -261,6 +263,7 @@ void App::ReleaseShell() {
 }
 
 void App::SyncDesktop() {
+    if (!model_.showZones) zoneRetry_.Cancel(board_.hwnd);
     const bool need=model_.showZones || active_;
     if (need==watchingFiles_) return;
     watchingFiles_=need;
@@ -348,7 +351,7 @@ void App::CheckStartup() {
         preparing_=Preparing::Windows;
     }
     if (startupParks_.Pending()) {
-        startupParks_.Observe();
+        startupParks_.Observe(900);
         if (startupParks_.Pending() && retry()) return;
     }
     if (startupParks_.Pending() || startupParks_.unconfirmed || startupParks_.superseded) {
@@ -400,6 +403,7 @@ bool App::SyncShellState() {
     const bool changed=shell_.SyncWorkArea();
     SyncShellWatch();
     const bool hidden=shell_.TaskbarHidden();
+    if (hidden) taskbarRetry_.Cancel(board_.hwnd);
     if (model_.systemHidden==hidden && !(pending && changed)) return false;
     model_.systemHidden=hidden;
     SyncStatus();
@@ -415,6 +419,22 @@ bool App::RecheckShell() {
     return reserve;
 }
 
+// 两类重试独立计时。重复渲染、工作区通知不能提前耗尽次数或推迟已安排的重试。
+bool App::ShellRetry::Schedule(HWND board) {
+    if (pending) return true;
+    constexpr UINT delays[]{200,400,700,1200};
+    if (!board || attempts>=std::size(delays) || !SetTimer(board,timer,delays[attempts],nullptr)) return false;
+    ++attempts;
+    pending=true;
+    return true;
+}
+
+void App::ShellRetry::Cancel(HWND board) {
+    if (pending && board) KillTimer(board,timer);
+    pending=false;
+    attempts=0;
+}
+
 void App::ApplyIcons(bool hide) {
     // 桌面图标与任务栏共用一次外壳刷新，也可能在这里归还了先前超时的栏。
     const bool pending=shell_.HasPendingRelease();
@@ -426,17 +446,17 @@ void App::ApplyIcons(bool hide) {
 void App::ApplyVisibility() {
     // 新分区只能在实际创建成功之后接管桌面图标。重新协商任务栏时不提前隐藏图标。
     const bool icons=model_.showZones && model_.desktopReady && !model_.files.empty() && shell_.IconsHidden();
-    if (!shell_.Apply(model_.HideNativeTaskbar(),icons) && model_.HideNativeTaskbar() && !shell_.TaskbarHidden()) {
-        if (!FindWindowW(L"Shell_TrayWnd",nullptr) && !closing_) {
-            // 资源管理器重启期间任务栏尚未就绪，稍后重试而不改动用户隐藏偏好。
-            SetTimer(board_.hwnd,ShellRefresh,250,nullptr);
-        } else {
-            model_.Suspend(&Model::hideTaskbar);
-            shell_.Apply(false,icons);
-            NotifyProblem(L"未能安全接管任务栏，已保留系统任务栏。可在设置中重试。");
-        }
-    }
+    const bool hide=model_.HideNativeTaskbar();
+    const bool applied=shell_.Apply(hide,icons);
     model_.systemHidden=shell_.TaskbarHidden();
+    if (!hide || applied || model_.systemHidden || closing_) taskbarRetry_.Cancel(board_.hwnd);
+    else if (!taskbarRetry_.Schedule(board_.hwnd)) {
+        taskbarRetry_.Cancel(board_.hwnd);
+        model_.Suspend(&Model::hideTaskbar);
+        shell_.Apply(false,icons);
+        model_.systemHidden=shell_.TaskbarHidden();
+        NotifyProblem(L"未能安全接管任务栏，已保留系统任务栏。可在设置中重试。");
+    }
     SyncShellWatch();
     SyncStatus();
 }
@@ -1131,6 +1151,7 @@ void App::DesktopScanFailed() {
 void App::ScanFiles() {
     if (closing_) return;
     if (worker_.joinable()) { scanAgain_=true; return; }
+    zoneRetry_.Cancel(board_.hwnd);
     ++scans_;
     KillTimer(board_.hwnd,FileRefresh);
     desktopDirty_=scanFailed_=scanComplete_=false;
@@ -1522,6 +1543,27 @@ void App::Timer(UINT_PTR timer) {
     }
     case TaskMenuTimeout: CompleteTaskMenu(false,true);break;
     case StartupCheck: CheckStartup();break;
+    case ZoneIconsRetry:
+    case TaskbarRetry: {
+        auto& retry=timer==ZoneIconsRetry?zoneRetry_:taskbarRetry_;
+        if (!retry.pending || closing_) break;
+        if ((drag_.source || menuOpen_ || mission_.Active() || preparing_!=Preparing::Ready) &&
+            SetTimer(board_.hwnd,timer,180,nullptr)) break;
+        retry.pending=false;
+        if (timer==ZoneIconsRetry) RenderZones();
+        else {
+            const bool hidden=model_.systemHidden;
+            ApplyVisibility();
+            if (hidden!=model_.systemHidden) {
+                WorkArea();
+                RefreshWindows();
+            } else if (!model_.hideTaskbar) {
+                RefreshSettings();
+                Render();
+            }
+        }
+        break;
+    }
     case ShellRefresh:
     case DisplayRefresh:
         if (preparing_!=Preparing::Ready) {SetTimer(board_.hwnd,timer,180,nullptr);break;}

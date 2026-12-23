@@ -195,6 +195,37 @@ void startupMinimized() {
     remote=nullptr;
 }
 
+void startupTimeout() {
+    Windows windows;
+    focus=windows.add(L"editor.exe",32,52);
+    delayed=windows.add(L"viewer.exe",380,52);
+    testTime=1000;
+    StageManager stage;
+    stage.SetEnabled(true);
+    windows.refresh(stage);
+    StageManager::DesktopResults startup;
+    require(stage.Prepare(windows.items,desktop,focus,startup) && startup.submitted==1);
+    auto ordinary=startup;
+    testTime+=350;
+    ordinary.Observe();
+    startup.Observe(900);
+    require(ordinary.unconfirmed==1 && !ordinary.Pending() && startup.Pending());
+    auto timeout=startup;
+    testTime+=549;
+    startup.Observe(900);
+    require(startup.Pending() && queued.size()==1);
+    testTime+=1;
+    timeout.Observe(900);
+    require(timeout.unconfirmed==1 && !timeout.Pending());
+    ShowWindow(delayed,queued.front());
+    startup.Observe(900);
+    require(startup.confirmed==1 && !startup.Pending());
+    delayed=nullptr;
+    queued.clear();
+    testTime=0;
+    stage.SetEnabled(false);
+}
+
 void systemCommands() {
     Windows windows;
     focus=windows.add(L"editor.exe",32,52);
@@ -1001,7 +1032,7 @@ int main(int argc,char** argv) {
     int code{};
     try {
         fixture::staleBrowserSnapshot();fixture::browserWindows();fixture::stalledPair();fixture::splitAfterClose();
-        fixture::run();fixture::startupMinimized();fixture::systemCommands();fixture::traySwitch();fixture::rapidFolders();
+        fixture::run();fixture::startupMinimized();fixture::startupTimeout();fixture::systemCommands();fixture::traySwitch();fixture::rapidFolders();
         fixture::snapGroups();fixture::pendingSnap();fixture::settingsLifecycle(name);fixture::floatingAndHiddenExcluded();
     }
     catch (const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());code=1;}

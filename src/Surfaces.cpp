@@ -135,7 +135,10 @@ void App::RenderZones(const Surface* adjusted) {
                 const auto it=zones_.find(l.zone);
                 return it!=zones_.end() && IsWindowVisible(it->second->hwnd);
             });
+        if (ready && zoneRetry_.pending && !shell_.IconsHidden()) return;
         if (ready!=shell_.IconsHidden()) ApplyIcons(ready);
+        if (ready && !shell_.IconsHidden() && zoneRetry_.Schedule(board_.hwnd)) return;
+        zoneRetry_.Cancel(board_.hwnd);
         if (!model_.files.empty() && (!ready || !shell_.IconsHidden())) {
             model_.Suspend(&Model::showZones);
             active_=false;

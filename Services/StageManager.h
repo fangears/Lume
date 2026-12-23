@@ -57,7 +57,7 @@ public:
     struct DesktopResults {
         unsigned empty{},skipped{},submitted{},confirmed{},superseded{},unconfirmed{};
         bool Pending() const {return !waiting.empty();}
-        void Observe();
+        void Observe(ULONGLONG timeoutMs=350);
     private:
         struct Ticket { HWND hwnd; DWORD pid,thread; ULONGLONG sent; };
         std::vector<Ticket> waiting;

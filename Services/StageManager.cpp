@@ -708,14 +708,14 @@ void StageManager::Separate(const WindowItem& item, const GUID& desktop) {
     state_->last={};
 }
 
-void StageManager::DesktopResults::Observe() {
+void StageManager::DesktopResults::Observe(ULONGLONG timeoutMs) {
     if (waiting.empty()) return;
     const auto now=GetTickCount64();
     std::erase_if(waiting,[&](const Ticket& t){
         if (ThreadOf(t.hwnd,t.pid)!=t.thread || !IsWindowVisible(t.hwnd)) ++superseded;
         else if (IsIconic(t.hwnd)) ++confirmed;
         else if (GetForegroundWindow()==t.hwnd) ++superseded;
-        else if (now-t.sent>=350) ++unconfirmed;
+        else if (now-t.sent>=timeoutMs) ++unconfirmed;
         else return false;
         return true;
     });

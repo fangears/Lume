@@ -10,6 +10,15 @@
 #include <source_location>
 #include <stdexcept>
 
+// 在私有桌面控制外壳何时可用。只定位本测试创建的窗口，绝不接管资源管理器。
+namespace fixture {
+HWND host{};
+HWND shell() {return host;}
+}
+#define GetShellWindow fixture::shell
+#include "Services/ShellVisibility.cpp"
+#undef GetShellWindow
+
 namespace lume {
 namespace {
 constexpr wchar_t signalName[]=L"LUME_DOCK_TEST_CHILD";
@@ -659,6 +668,80 @@ struct PanelTest {
         m.showZones=app.watchingFiles_=m.desktopReady=true;
         app.DesktopScanFailed();
         verify(!m.showZones && !app.startupScanRetries_);
+    }
+    void shellRetries() {
+        app.settings_=settings.path.wstring();
+        app.work_={0,0,980,740};
+        app.palette_.transparent=false;
+        verify(app.Create(app.board_,L"Lume.DockCheck.Board",L""));
+        const auto board=app.board_.hwnd;
+        m.showMenuBar=m.showDock=m.hideTaskbar=false;
+        m.showZones=m.desktopReady=app.watchingFiles_=true;
+        auto& file=m.files.emplace_back();
+        file.path=L"C:\\test.txt";
+        file.name=L"test.txt";
+        file.category=L"文档";
+        m.Classify();
+        app.RenderZones();
+        verify(m.showZones && app.zoneRetry_.pending && app.zoneRetry_.attempts==1 && !app.shell_.IconsHidden());
+        for (int i=0;i<6;++i) app.RenderZones();
+        verify(m.showZones && app.zoneRetry_.attempts==1 && KillTimer(board,App::ZoneIconsRetry));
+
+        // 私有宿主稍后就绪，列表原已隐藏，确认无需启动额外保护进程。
+        auto create=[&](LPCWSTR name,HWND parent) {
+            WNDCLASSW wc{};
+            wc.hInstance=GetModuleHandleW(nullptr);
+            wc.lpszClassName=name;
+            wc.lpfnWndProc=DefWindowProcW;
+            verify(RegisterClassW(&wc) || GetLastError()==ERROR_CLASS_ALREADY_EXISTS);
+            const auto window=CreateWindowExW(0,name,L"",parent?WS_CHILD:WS_POPUP,0,0,32,32,parent,nullptr,wc.hInstance,nullptr);
+            verify(window!=nullptr);
+            return window;
+        };
+        const auto view=create(L"SHELLDLL_DefView",board);
+        const auto icons=create(L"SysListView32",view);
+        fixture::host=board;
+        app.Timer(App::ZoneIconsRetry);
+        verify(m.showZones && app.shell_.IconsHidden() && !app.zoneRetry_.attempts && !app.zoneRetry_.pending);
+        fixture::host=nullptr;
+        DestroyWindow(icons);
+        DestroyWindow(view);
+        app.RenderZones();
+        verify(app.zoneRetry_.pending);
+        m.SetPreference(&Model::showZones,false);
+        app.SyncDesktop();
+        app.Timer(App::ZoneIconsRetry);
+        verify(!m.showZones && !app.zoneRetry_.attempts && !KillTimer(board,App::ZoneIconsRetry));
+        m.SetPreference(&Model::showZones,true);
+        app.watchingFiles_=m.desktopReady=true;
+        app.RenderZones();
+        for (unsigned attempt=1;attempt<=4;++attempt) {
+            verify(m.showZones && app.zoneRetry_.attempts==attempt && app.zoneRetry_.pending);
+            app.Timer(App::ZoneIconsRetry);
+        }
+        verify(!m.showZones && !app.zoneRetry_.pending && !app.watchingFiles_ && !app.dirty_);
+
+        // 句柄已存在而外壳尚不可用时同样等待。成功后再次失败应获得完整重试次数。
+        const auto bar=create(L"Shell_TrayWnd",nullptr);
+        m.showDock=m.hideTaskbar=true;
+        app.ApplyVisibility();
+        verify(app.taskbarRetry_.pending && m.hideTaskbar && !m.systemHidden);
+        fixture::host=board;
+        app.ApplyVisibility();
+        verify(m.systemHidden && !app.taskbarRetry_.attempts && !KillTimer(board,App::TaskbarRetry));
+        fixture::host=nullptr;
+        app.ApplyVisibility();
+        for (unsigned attempt=1;attempt<=4;++attempt) {
+            verify(m.hideTaskbar && app.taskbarRetry_.pending && app.taskbarRetry_.attempts==attempt);
+            app.Timer(App::TaskbarRetry);
+        }
+        DestroyWindow(bar);
+        verify(!m.hideTaskbar && !app.taskbarRetry_.pending && !app.dirty_);
+        m.dockZoom=150;
+        app.Changed(false);
+        app.Save();
+        Model saved;
+        verify(saved.Load(app.settings_) && saved.showZones && saved.hideTaskbar && saved.dockZoom==150);
     }
     void startupChecks() {
         // 独立桌面没有外壳，在所有占位关闭的情况下重放启动中断和收窗失败。
@@ -1754,6 +1837,7 @@ int wmain(int argc,wchar_t** argv) {
             PanelTest{}.firstOpen();
             PanelTest{}.workers();
             PanelTest{}.startupScan();
+            PanelTest{}.shellRetries();
             PanelTest{}.startupChecks();
             PanelTest{}.appMenu();
             PanelTest{}.dockToggle();
