@@ -34,12 +34,12 @@ void App::RedrawButton(Surface&,int) {}
 void App::RenderZones(const Surface*){}
 void App::Changed(bool) {++moves;}
 void App::Position(Surface& s,Layout l,bool){s.layout=std::move(l);}
-bool App::SwitchTo(Surface&,int index,Box,bool join,bool,bool) {
+bool App::SwitchTo(Surface&,int index,Box,bool join,bool,bool,std::optional<HWND>) {
     if (join) {++joins;selected=index;}
     return true;
 }
 void App::QueueRefresh(bool){}
-void App::Fire(Surface&,Button b){if (b.action==Action::Switch) selected=b.index;}
+void App::Fire(Surface&,Button b,HWND){if (b.action==Action::Switch) selected=b.index;}
 void App::ToggleRail(Surface&){}
 void App::Move(Surface&,POINT){}
 void App::PresentDock(Surface&){}

@@ -421,8 +421,9 @@ private:
         for (auto& [screen,s]:sideRails_) f(*s);
     }
     void Timer(UINT_PTR timer);
-    void Fire(Surface&,Button button);
-    bool SwitchTo(Surface&,int index,Box source,bool join=false,bool exact=false,bool fromMission=false);
+    void Fire(Surface&,Button button,HWND foreground=GetForegroundWindow());
+    bool SwitchTo(Surface&,int index,Box source,bool join=false,bool exact=false,bool fromMission=false,
+                  std::optional<HWND> dockForeground=std::nullopt);
     void AnimateStageChange(WindowIdentity previous,RECT previousFrame,RECT arrival,bool wasMinimized);
     RECT CardFor(const WindowItem&,HWND target=nullptr);
     RECT DockOrigin(const Surface&,const WindowItem&,Box fallback={}) const;

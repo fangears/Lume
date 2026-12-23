@@ -779,7 +779,8 @@ void App::Menu(POINT at,Surface* source,int index,bool taskMenu,std::span<const 
     QueueRefresh();
 }
 
-bool App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fromMission) {
+bool App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fromMission,
+                   std::optional<HWND> dockForeground) {
     const auto* selected=model_.DockItem(index);
     if (!selected) return false;
     if (size_t(index)>=model_.windows.size()) {
@@ -802,6 +803,8 @@ bool App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
     const auto& apps=model_.windows;
     auto item=apps[index];
     const auto active=std::find_if(apps.begin(),apps.end(),[](auto& a){return a.isActive;});
+    // 分屏会取消手动组合，但按住 Shift 的点击始终不能变成收起。
+    const bool toggle=!exact && !join;
     if (item.snapGroup || (active!=apps.end() && active->snapGroup)) join=false;
     if (join && stage_.Enabled() && active!=apps.end()) {
         if (active->monitor!=item.monitor || switchingSpace_ || space_.id==GUID{}) return false;
@@ -812,8 +815,11 @@ bool App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
     auto intended=transitioning?local->strip.transition.Arriving():nullptr;
     // 连点时，系统的前台事件可能仍在队列里。最近一次明确点击优先于过期的快照。
     if (transitioning) item.isActive=item.handle==intended;
-    bool minimize=!exact && item.isActive && (GetKeyState(VK_MENU)&0x8000);
-    if (!exact && !minimize && item.isActive && s.view!=View::Rail && s.view!=View::Dock) {
+    const bool dock=s.view==View::Dock;
+    const bool foreground=dockForeground && ((transitioning && item.handle==intended) ||
+        item.handle==*dockForeground || (*dockForeground && GetAncestor(*dockForeground,GA_ROOTOWNER)==item.handle));
+    const bool requestMinimize=toggle && (dock ? foreground : item.isActive && (GetKeyState(VK_MENU)&0x8000));
+    if (!exact && !requestMinimize && item.isActive && s.view!=View::Rail && !dock) {
         auto next=std::find_if(apps.begin(),apps.end(),[&](auto& a){
             return a.handle!=item.handle && !a.isMinimized && SameApp(a,item) && a.monitor==item.monitor;
         });
@@ -824,8 +830,11 @@ bool App::SwitchTo(Surface& s,int index,Box source,bool join,bool exact,bool fro
         else if (transitioning) return false;
     }
     const bool minimized=IsIconic(item.handle)!=FALSE;
+    const bool minimize=requestMinimize && !minimized &&
+        (GetWindowLongPtrW(item.handle,GWL_STYLE)&WS_MINIMIZEBOX) && IsWindowEnabled(item.handle);
     if (genie_.Active()) genie_.Stop();
-    if (!fromMission && !minimize && item.stageEligible && !item.isActive && stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_) {
+    if (!fromMission && !minimize && item.stageEligible && !item.isActive &&
+        stage_.Enabled() && animations_ && model_.stageAnimations && !switchingSpace_) {
         const bool rail=s.view==View::Rail;
         const bool fromDock=s.view==View::Dock && model_.OnScreen(item,nullptr);
         auto to=rail?CardFor(item):fromDock?DockOrigin(s,item,source):CardFor(item);
@@ -899,8 +908,23 @@ bool App::ShowDesktop() {
     return sent;
 }
 
-void App::Fire(Surface& s,Button button) {
+void App::Fire(Surface& s,Button button,HWND foreground) {
     int i=button.index;
+    // 隐藏面板可能立即把焦点交回底下的应用。只允许点击前已在前台的窗口切换收起。
+    // 没有点击资格与转场中系统暂时没有前台窗口是两种情况。
+    std::optional<HWND> dockForeground;
+    if (s.view==View::Dock && (button.action==Action::Switch || button.action==Action::RestoreWindow ||
+                               button.action==Action::LaunchPin)) {
+        if (!active_ && !IsWindowVisible(control_.hwnd) && !IsWindowVisible(calendar_.hwnd) &&
+            !IsWindowVisible(downloads_.hwnd) && !IsWindowVisible(trayPanel_.hwnd))
+            dockForeground=foreground;
+        KillTimer(board_.hwnd,PreviewLeave);
+        KillTimer(board_.hwnd,TipDelay);
+        dockPreview_.Hide();
+    }
+    auto switchWindow=[&](int index) {
+        SwitchTo(s,index,button.box,!!(GetKeyState(VK_SHIFT)&0x8000),false,false,dockForeground);
+    };
     if (&s==&dock_ && alerts_.Click(model_,button)) {
         const int top=s.layout.bounds.y;
         AlertChanged();
@@ -935,7 +959,7 @@ void App::Fire(Surface& s,Button button) {
     case Action::LaunchPin:
         if (model_.Pinned(i)) {
             if (active_) Board(false);
-            if (const int window=model_.DockWindow(i);window>=0) SwitchTo(s,window,button.box);
+            if (const int window=model_.DockWindow(i);window>=0) switchWindow(window);
             else if (auto target=model_.pins[i].target;!target.Launch(s.hwnd))
                 NotifyBalloon(board_.hwnd,L"未能打开常驻应用",L"请检查应用是否仍已安装。可以右击图标取消常驻，再重新拖入。");
         }
@@ -1022,7 +1046,7 @@ void App::Fire(Surface& s,Button button) {
         folder(board_.hwnd,FOLDERID_Downloads);
         break;
     case Action::RestoreWindow: SwitchTo(s,i,button.box,false,true);break;
-    case Action::Switch: SwitchTo(s,i,button.box,!!(GetKeyState(VK_SHIFT)&0x8000));break;
+    case Action::Switch: switchWindow(i);break;
     case Action::Next: Scroll(s,1);break;
     case Action::Previous: Scroll(s,-1);break;
     case Action::Arrange: model_.Arrange();Changed();break;

@@ -1223,6 +1223,101 @@ struct PanelTest {
         verify(!tiles.Window() && !tiles.Count());
         for (const auto& w:windows) if (IsWindow(w.handle)) DestroyWindow(w.handle);
     }
+    void dockToggle() {
+        setup(96);
+        verify(app.Create(app.control_,L"Lume.DockCheck.Control",L""));
+        app.OpenSettings();
+        const auto h=app.settingsWindow_;
+        // 在私有桌面操作真实设置窗。用指定的点击前焦点模拟系统尚未送达的前台事件。
+        const auto snapshot=app.windows_.Snapshot();
+        const auto it=std::ranges::find(snapshot,h,&WindowItem::handle);
+        verify(h && it!=snapshot.end() && it->isSettings && !it->isMinimized);
+        m.SetWindows({*it});
+        const Button icon{{},Action::Switch,0};
+        auto check=[&](bool minimized,std::source_location line=std::source_location::current()) {
+            MSG msg{};
+            // 同线程的异步显示请求会在下一次读取消息时完成。
+            while (PeekMessageW(&msg,h,0,0,PM_REMOVE)) DispatchMessageW(&msg);
+            verify((IsIconic(h)!=FALSE)==minimized,line);
+        };
+
+        m.windows[0].isActive=true;
+        app.Fire(dock,icon,app.bar_.hwnd);
+        check(false);
+        app.Control(true);
+        verify(IsWindowVisible(app.control_.hwnd)!=FALSE);
+        app.Fire(dock,icon,h);
+        verify(!IsWindowVisible(app.control_.hwnd));
+        check(false);
+        app.active_=true;
+        app.Fire(dock,icon,h);
+        verify(!app.active_);
+        check(false);
+
+        // 定向还原、预览、侧栏和组合即使指向活动窗口也不能将它收起。
+        app.Fire(dock,{{},Action::RestoreWindow,0},h);
+        check(false);
+        app.PlaceDock(dock,m.Dock(),true);
+        auto& preview=app.dockPreview_;
+        verify(preview.Show(dock.hwnd,m,0,{240,400},app.work_,96,false,app.fonts_));
+        const auto picture=preview.visible_.front().picture;
+        const auto pos=MAKELPARAM((picture.left+picture.right)/2,(picture.top+picture.bottom)/2);
+        SendMessageW(preview.Window(),WM_LBUTTONDOWN,MK_LBUTTON,pos);
+        SendMessageW(preview.Window(),WM_LBUTTONUP,0,pos);
+        MSG picked{};
+        verify(PeekMessageW(&picked,dock.hwnd,previewPicked,previewPicked,PM_REMOVE)!=FALSE);
+        DispatchMessageW(&picked);
+        verify(!preview.Window());
+        check(false);
+        verify(app.SwitchTo(dock,0,{},true,false,false,h));
+        check(false);
+        m.windows[0].snapGroup=1;
+        verify(app.SwitchTo(dock,0,{},true,false,false,h));
+        m.windows[0].snapGroup=0;
+        check(false);
+        app.Fire(app.rail_,icon,h);
+        check(false);
+        EnableWindow(h,FALSE);
+        app.Fire(dock,icon,h);
+        check(false);
+        EnableWindow(h,TRUE);
+        const auto style=GetWindowLongPtrW(h,GWL_STYLE);
+        verify((style&WS_MINIMIZEBOX)!=0);
+        SetWindowLongPtrW(h,GWL_STYLE,style&~WS_MINIMIZEBOX);
+        app.Fire(dock,icon,h);
+        check(false);
+        SetWindowLongPtrW(h,GWL_STYLE,style);
+
+        // 弹窗期间主窗口仍在台前，首次点击只激活。系统已交还焦点时，快照即使滞后也应收起。
+        m.windows[0].isActive=false;
+        m.windows[0].stillOnStage=true;
+        app.Fire(dock,icon,app.board_.hwnd);
+        check(false);
+        app.Fire(dock,icon,h);
+        check(true);
+        auto next=m.windows;
+        next[0].isMinimized=true;
+        verify(m.NewlyMinimized(next)==0);
+        m.SetWindows(next);
+        verify(m.minimized==std::vector<int>{0});
+        app.Fire(dock,{{},Action::RestoreWindow,0},h);
+        check(false);
+        m.windows[0].isActive=true;
+        m.windows[0].isMinimized=false;
+        app.Fire(dock,icon,h);
+        check(true);
+        app.Fire(dock,icon,h);
+        check(false);
+
+        // 入场转场未结束时，系统可能还没有报告新前台。连点同一图标应反向收起。
+        app.rail_.band.screen=m.windows[0].monitor;
+        auto& transition=app.rail_.strip.transition;
+        verify(transition.Start(h,{120,300,176,356},false));
+        app.Fire(dock,icon,nullptr);
+        check(true);
+        verify(!transition.Active());
+        DestroyWindow(h);
+    }
     void groupedPreview() {
         setup(96);
         m.width=454;
@@ -1280,6 +1375,13 @@ struct PanelTest {
             SendMessageW(p.Window(),WM_LBUTTONDOWN,MK_LBUTTON,pos);
             SendMessageW(p.Window(),WM_LBUTTONUP,0,pos);
         };
+        // 点击应用图标和最小化缩略图都立即关闭悬停预览，并停止离开检查。
+        for (auto action:{Action::Switch,Action::RestoreWindow,Action::LaunchPin}) {
+            show(5,96,1920);
+            verify(SetTimer(app.board_.hwnd,App::PreviewLeave,80,nullptr)!=0);
+            app.Fire(dock,{{},action,5});
+            verify(!p.Window() && !KillTimer(app.board_.hwnd,App::PreviewLeave));
+        }
         show(5,96,1920);
         const auto original=p.bounds_;
         const auto first=p.visible_[0].thumb.get();
@@ -1647,6 +1749,7 @@ int wmain(int argc,wchar_t** argv) {
             PanelTest{}.startupScan();
             PanelTest{}.startupChecks();
             PanelTest{}.appMenu();
+            PanelTest{}.dockToggle();
             PanelTest{}.groupedPreview();
             PanelTest{}.minimizedPreview();
             for (int dpi:{96,120,144,192}) PanelTest{}.minimizedTiles(dpi);
