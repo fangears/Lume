@@ -4,7 +4,7 @@
 
 Launch apps from a native dock on your primary monitor. Switch windows from live previews on each display and organize desktop files into collapsible zones without moving the originals.
 
-**Source version 0.19.2** · [Dock status, sidebar scrolling and window restoration in Chinese](docs/desktop-0.17.md) · [Tab previews, file menus and gestures](docs/desktop-0.16.md) · [Split layouts](docs/desktop-0.15.md) · [Overview demo](docs/mission-0.14.mp4)
+**Source version 0.19.3** · [Dock status, sidebar scrolling and window restoration in Chinese](docs/desktop-0.17.md) · [Tab previews, file menus and gestures](docs/desktop-0.16.md) · [Split layouts](docs/desktop-0.15.md) · [Overview demo](docs/mission-0.14.mp4)
 
 **Use a local agent.** Open **设置 → [智能体](docs/agent-0.18.png)** (Settings → Agent), then choose **复制提示词** (Copy prompt). Paste it into a trusted agent that can run commands on this computer and describe what you want it to do. The prompt includes the executable’s current path and the offline help command. Agents can preview plans for preferences, displays, pinned apps and desktop zones. Immediate actions such as activating a window take effect without a preview. See the [agent guide in Chinese](docs/desktop-agent.md).
 
@@ -20,19 +20,19 @@ Click the dock icon next to Start to see every window on the current desktop, in
 
 Click the Lume icon in the top bar on the desktop to open Settings. The window participates in the dock and Stage Manager until you close it. Lume checks each display’s reserved space after an update. [Two snapped layouts and two independent windows](docs/stage-cards-0.16.png) · [Retry a failed reservation](docs/reserve-0.13.1.png)
 
-A fresh 0.19.2 profile enables the dock, top bar and sign-in startup for the current user, with desktop zones and Stage Manager turned off by default. Existing profiles keep their preferences. A first-run setup wizard opens automatically and can be reopened or reset anytime under [启动与更新](docs/startup-0.15.png). **两栏背景** (Background for both bars) applies a transparent, frosted or solid background to the dock and status bar together. Change sign-in behavior under [启动与更新](docs/startup-0.15.png). Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [agent guide](docs/desktop-agent.md) in Chinese.
+A fresh 0.19.3 profile enables the dock, top bar and sign-in startup for the current user, with desktop zones and Stage Manager turned off by default. Existing profiles keep their preferences. A first-run setup wizard opens automatically and can be reopened or reset anytime under [启动与更新](docs/startup-0.15.png). **两栏背景** (Background for both bars) applies a transparent, frosted or solid background to the dock and status bar together. Change sign-in behavior under [启动与更新](docs/startup-0.15.png). Right-click an app to request its Windows menu. Hold the Shift key to choose individual windows or manage dock pins in Lume’s [light](docs/task-menu.png) or [dark](docs/task-menu-night.png) menu. Windows 10 still needs testing on hardware. See the [trial and recovery guide](docs/desktop-0.13.md) and [agent guide](docs/desktop-agent.md) in Chinese.
 
-The downloads and quick start below cover the published 0.19.2 release for Windows 11.
+The downloads and quick start below cover the published 0.19.3 release for Windows 11.
 
-**[Download 0.19.2 portable · no installation](https://github.com/fangears/Lume/releases/download/v0.19.2/Lume-0.19.2-Portable-x64.exe)** · [Installer](https://github.com/fangears/Lume/releases/download/v0.19.2/Lume-0.19.2-Setup-x64.exe) · [SHA-256 checksums](https://github.com/fangears/Lume/releases/download/v0.19.2/SHA256SUMS.txt) · [Releases](https://github.com/fangears/Lume/releases)
+**[Download 0.19.3 portable · no installation](https://github.com/fangears/Lume/releases/download/v0.19.3/Lume-0.19.3-Portable-x64.exe)** · [Installer](https://github.com/fangears/Lume/releases/download/v0.19.3/Lume-0.19.3-Setup-x64.exe) · [SHA-256 checksums](https://github.com/fangears/Lume/releases/download/v0.19.3/SHA256SUMS.txt) · [Releases](https://github.com/fangears/Lume/releases)
 
 ![Pin an app by dragging it across the dock divider, switch windows from the sidebar, then open Control Center and the calendar.](docs/motion.gif)
 
 [60 fps video](https://github.com/fangears/Lume/raw/refs/heads/main/docs/motion.mp4) · [Desktop zones](docs/preview.png) · [Control Center](docs/control.png) · [Calendar](docs/calendar.png) · [Downloads](docs/downloads.png)
 
-## 0.19.2 installation and first launch
+## 0.19.3 installation and first launch
 
-Both [0.19.2 downloads](https://github.com/fangears/Lume/releases/tag/v0.19.2) include the same features. Run the portable executable directly or use the installer to add a Start menu shortcut and an uninstall entry for your Windows account.
+Both [0.19.3 downloads](https://github.com/fangears/Lume/releases/tag/v0.19.3) include the same features. Run the portable executable directly or use the installer to add a Start menu shortcut and an uninstall entry for your Windows account.
 
 **Upgrading from 0.11.0 or earlier?** Update manually this time. Quit Lume, then replace the portable executable or run the new installer. Both options preserve your settings.
 
@@ -42,7 +42,7 @@ Both [0.19.2 downloads](https://github.com/fangears/Lume/releases/tag/v0.19.2) i
 Save the checksum list alongside the executable. Open PowerShell in that folder and run both commands. Compare the SHA-256 hash with the entry for the same filename, ignoring letter case. If the values differ, do not run the file.
 
 ```powershell
-Get-FileHash -Path .\Lume-0.19.2-*-x64.exe -Algorithm SHA256 | Format-List Path, Hash
+Get-FileHash -Path .\Lume-0.19.3-*-x64.exe -Algorithm SHA256 | Format-List Path, Hash
 Get-Content -LiteralPath .\SHA256SUMS.txt
 ```
 
@@ -50,7 +50,7 @@ Get-Content -LiteralPath .\SHA256SUMS.txt
 
 **By default, Lume enables the dock and hides the Windows taskbar (with desktop zones and Stage Manager off).** First launch opens the setup wizard automatically, and you can reopen it or restore defaults anytime under **启动与更新** (Startup and Updates) or via `--setup` / `--reset-defaults`. Right-click a blank area of the top bar and choose **设置…** to open [Settings](docs/dock-0.18.1.png). Under **程序坞与顶栏** (Dock and Top Bar), turn off **隐藏系统任务栏** (Hide Windows taskbar). To quit and restore your desktop, click the Control Center icon next to the clock and select **退出微光并恢复系统桌面** at the bottom.
 
-## 0.19.2 quick start
+## 0.19.3 quick start
 
 - **Dock** — By default, the dock shows windows from all monitors and virtual desktops. Hover to pick a window. Hold Shift and right-click an icon to pin the app (**常驻程序坞**) or unpin it (**取消常驻**). You can also drag an icon left of the divider and release when a green plus appears. Drag it back to the right to unpin it.
 - **Stage Manager** — In Settings, open **台前调度** and turn on the switch with the same name. Open two different apps on one screen. Click a sidebar preview to bring an app forward and minimize the others on that screen. Hover over the thin strip at the screen edge to reveal a collapsed sidebar. Under **显示器** (Displays), choose **自动** (Auto), **左侧** (Left) or **右侧** (Right) per monitor. Turn off **预留空间** (Reserve space) on a secondary monitor to let maximized windows cover its sidebar.

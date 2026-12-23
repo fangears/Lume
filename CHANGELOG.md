@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [0.19.3] - 2026-12-23
+
+### Fixed
+
+- 隐藏系统任务栏时保留其系统可见状态，通过透明和鼠标穿透隐藏栏体，恢复 `Win + R`（运行）、`Win + Q`（搜索）等系统快捷键。
+- 完善退出时和运行中的任务栏归还重试，在主、副屏任务栏状态或位置漂移时自动修复。
+
+### Added
+
+- 程序坞通过 `HSHELL_FLASH`（窗口闪烁消息）和 `wpndatabase.db`（系统通知数据库）双通道检测窗口闪烁、系统通知与应用角标，显示抗锯齿红点并播放有限次阻尼双跳。应用切入前台或点击对应图标时立即清除提醒。
+
 ## [0.19.2] - 2026-12-21
 
 ### Fixed
@@ -169,7 +180,8 @@
 
 - 首次提交包含台前调度、程序坞、顶部状态栏、桌面分区、控制中心、日历和下载叠放。
 
-[Unreleased]: https://github.com/fangears/Lume/compare/v0.19.2...main
+[Unreleased]: https://github.com/fangears/Lume/compare/v0.19.3...main
+[0.19.3]: https://github.com/fangears/Lume/releases/tag/v0.19.3
 [0.19.2]: https://github.com/fangears/Lume/releases/tag/v0.19.2
 [0.19.1]: https://github.com/fangears/Lume/releases/tag/v0.19.1
 [0.19.0]: https://github.com/fangears/Lume/releases/tag/v0.19.0
